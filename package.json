@@ -35,17 +35,17 @@
 		"format:check": "prettier --check packages apps scripts integrations *.json"
 	},
 	"overrides": {
-		"@earendil-works/chord": "1.4.0",
-		"@earendil-works/pi-agent-core": "1.4.0",
-		"@earendil-works/pi-ai": "1.4.0",
-		"@earendil-works/pi-coding-agent": "1.4.0",
-		"@earendil-works/pi-tui": "1.4.0",
-		"@earendil-works/pi-mcp": "1.4.0",
-		"@earendil-works/pi-codemode": "1.4.0",
-		"@earendil-works/pi-telemetry": "1.4.0"
+		"@earendil-works/chord": "1.7.0",
+		"@earendil-works/pi-agent-core": "1.7.0",
+		"@earendil-works/pi-ai": "1.7.0",
+		"@earendil-works/pi-coding-agent": "1.7.0",
+		"@earendil-works/pi-tui": "1.7.0",
+		"@earendil-works/pi-mcp": "1.7.0",
+		"@earendil-works/pi-codemode": "1.7.0",
+		"@earendil-works/pi-telemetry": "1.7.0"
 	},
 	"dependencies": {
-		"@earendil-works/pi-durable": "file:packages/agent/vendor/earendil-works-pi-durable-1.4.0-pakka.4.tgz"
+		"@earendil-works/pi-durable": "file:packages/agent/vendor/earendil-works-pi-durable-1.7.0-pakka.1.tgz"
 	},
 	"devDependencies": {
 		"@astryxdesign/core": "0.7.15",
