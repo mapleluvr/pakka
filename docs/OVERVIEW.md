@@ -4,6 +4,8 @@ Pakka 将 Pi Durable 的 Conversation、权限、持久化与 MAS 协作能力�
 
 ## 当前工作
 
+[个人工作目录](changes/personal-directories.md)：个人模式可选择主机可访问目录，Runtime 持久化精确选择，独立前端提供目录窗口；协作与 EI 边界保持独立。
+
 [Conversation 笔记与置顶](changes/conversation-notebook.md)：顶部图标打开独立笔记和原文置顶；个人模式不装配人类聊天。当前固定应用要求 services 7 / workbench 3 / extensions 3。
 
 [Tool Calling 与共享图标](changes/tool-calling.md)：默认前端以轻量调用目录展示命令、路径与逐次展开的结果；公共 UI SDK 图标供其他 WebUI extension 复用。

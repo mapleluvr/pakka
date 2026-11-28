@@ -1,5 +1,7 @@
-import { realpath, stat, opendir } from "node:fs/promises";
-import { isAbsolute, relative, dirname, join } from "node:path";
+import { realpath, stat, opendir, access } from "node:fs/promises";
+import { constants } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, relative, dirname, join, parse } from "node:path";
 
 export interface PocketDirectories {
 	readonly path: string;
@@ -13,21 +15,21 @@ const inside = (root: string, path: string) => {
 	const part = relative(root, path);
 	return part === "" || (!part.startsWith("..") && !isAbsolute(part));
 };
-export const directoryWithin = (path: string, roots: readonly string[]) =>
-	roots.some((root) => inside(root, path));
+/** null is an explicit host-wide directory-selection scope, supplied only by trusted composition. */
+export const directoryWithin = (path: string, roots: readonly string[] | null) =>
+	roots === null || roots.some((root) => inside(root, path));
 const valid = (value: unknown): value is string =>
 	typeof value === "string" &&
 	value.length > 0 &&
 	value.length <= 8192 &&
 	isAbsolute(value) &&
 	!/[\x00-\x1f\x7f]/.test(value);
-export async function resolveDirectory(path: unknown, roots: readonly string[]): Promise<string> {
-	if (!valid(path) || !roots.some((root) => inside(root, path)))
-		throw new Error("Directory authority denied");
+export async function resolveDirectory(path: unknown, roots: readonly string[] | null): Promise<string> {
+	if (!valid(path) || !directoryWithin(path, roots)) throw new Error("Directory authority denied");
 	try {
 		const canonical = await realpath(path);
-		if (!roots.some((root) => inside(root, canonical)) || !(await stat(canonical)).isDirectory())
-			throw Error();
+		if (!directoryWithin(canonical, roots) || !(await stat(canonical)).isDirectory()) throw Error();
+		await access(canonical, constants.R_OK | constants.X_OK);
 		return canonical;
 	} catch {
 		throw new Error("Directory authority denied");
@@ -35,7 +37,7 @@ export async function resolveDirectory(path: unknown, roots: readonly string[]):
 }
 /** Read-only server navigation. Neither listing nor selecting grants file/tool access or creates folders. */
 export async function listDirectories(
-	roots: readonly string[],
+	roots: readonly string[] | null,
 	current: string,
 	input: { readonly path?: string; readonly places?: readonly string[] },
 	check: () => void,
@@ -52,10 +54,26 @@ export async function listDirectories(
 		throw new Error("Invalid directory query");
 	const path = await resolveDirectory(input.path ?? current, roots);
 	check();
+	const locations: string[] = [];
+	const candidates = roots ?? [
+		homedir(),
+		...(process.platform === "win32"
+			? Array.from({ length: 26 }, (_, index) => `${String.fromCharCode(65 + index)}:\\`)
+			: [parse(path).root]),
+	];
+	for (const candidate of candidates) {
+		try {
+			const value = await resolveDirectory(candidate, roots);
+			if (!locations.includes(value)) locations.push(value);
+		} catch {
+			/* Inaccessible drives and home directories are omitted. */
+		}
+		check();
+	}
 	const directories: string[] = [];
 	let truncated = false,
 		scanned = 0,
-		bytes = path.length + roots.join("").length;
+		bytes = path.length + locations.join("").length;
 	const stream = await opendir(path);
 	for await (const entry of stream) {
 		check();
@@ -93,8 +111,8 @@ export async function listDirectories(
 	check();
 	return Object.freeze({
 		path,
-		parent: parent !== path && roots.some((root) => inside(root, parent)) ? parent : null,
-		roots: Object.freeze([...roots]),
+		parent: parent !== path && directoryWithin(parent, roots) ? parent : null,
+		roots: Object.freeze(locations),
 		directories: Object.freeze(directories.sort((a, b) => a.localeCompare(b))),
 		places: Object.freeze(places),
 		truncated,

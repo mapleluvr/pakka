@@ -747,6 +747,9 @@ export interface CatalogOptions {
 	readonly maxDeliveries?: number;
 	/** Maximum queued/placed deliveries per recipient, independent of retained history. */
 	readonly maxPending: number;
+	/** Trusted host admission may select any accessible cwd; caller checks still authorize each mutation.
+	 * Accepted directories are retained with the Conversation and survive reopening. Default: runtime roots. */
+	readonly directoryScope?: "host";
 }
 export type MemberLifetime = "persistent" | "temporary" | "task-bound" | "background";
 export interface ConversationCreation {

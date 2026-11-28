@@ -146,16 +146,16 @@ Verification 的选用与记录按[通用方法](VERIFICATION.md#选用与记录
 
 当前模型独立显示；未选模型用 `model: ""` 表示，仍可进入设置和管理 Session。新入口另提供 `/model` 悬浮选择、完整 provider/model 准确直接选择和 `/thinking` 与点击/触控共用操作；持久配置经 Pakka 提交 pi-durable。选择器参考 pi-coding-agent 在 pi-tui 上实现的 `/model` 的输入焦点、上下键循环、高亮候选、Enter 确认、Escape 关闭及位置/匹配总数反馈。检索和键盘移动不提交配置，空结果下 Enter 无效果，中文等输入法组合期间不把 Enter 当作选择。提供商/模型参数由设置中的可视化控件及校验后的高级编辑接入原生配置；当前选择归 Conversation，显式默认归 Person 并在后端跨设备保存，实例连接定义由配置权限管理。刷新不覆盖既有选择或发送生成请求。
 
-工作目录与工具预设在 Conversation 输入工具栏的配置入口中编辑，服务器目录选择器按批准根目录浏览：
+工作目录与工具预设在 Conversation 顶部设置入口中编辑。目录选择器也用于新建 Session 和 Conversation：
 
-- Locations 是宿主批准的位置；目录浏览、面包屑、上一级和粘贴绝对路径均只在这些位置内导航。
-- 目录列表与提交路径均由服务端重新核对批准范围，越权、失效及逃出批准范围的符号链接被拒绝。
-- 浏览或关闭不会修改 Conversation；只有 **Use this directory** 明确应用。手机使用单栏滚动内容与固定确认区，默认最短目标为宽∶高 3∶5。
+- 个人模式的本人可选择 Pakka 主机上任意现存、可访问的绝对目录；位置栏提供用户主目录与可访问盘符。协作模式按 `cwdRoots` 或获准 Agent profiles 的目录范围选择。
+- 列表和保存均由服务端核对当前身份、模式、目录存在性及 realpath；协作模式拒绝逃出批准范围的 symlink/junction。主机 cwd 选择与 opt-in EI 的文件访问控制分别装配。
+- 地址输入、面包屑、返回、上一级与当前目录筛选只浏览；“选择此目录”更新表单草稿，外层保存才修改配置。取消保留旧值。桌面使用位置侧栏，手机使用横向位置栏与底部确认区。
 - 普通新建 Conversation 的模型/Thinking 缺省使用 Person 保存的默认；显式创建参数及同一基础 profile 的分叉保留所指定/来源配置。目录沿用创建入口的明确上下文；这些选择不隐式替换指令或工具。
 
 Pi Durable 公开 configure 支持 model/cwd/thinkingLevel 局部修改。Pakka 分别持久化选定字段；成功应用更换 incarnation、撤销旧绑定，保留历史和已花额度，不搬文件、不重放工作。已有工作或队列未清空时拒绝切换，不自动取消工作。未知结果保留原请求并只读查询配置回执，当前配置单独读取；旧回执与当前值分别呈现。Viewer 可查看当前配置，但不能打开配置菜单、浏览服务器目录或修改它们。
 
-目录浏览沿用服务器 roots 约束：默认使用 `runtime.cwd` 及整组 Agent 预设允许的目录作为可浏览根目录。可通过可选的 `runtime.cwdRoots` 一次批准项目根树，新子项目无需新增“模型 × 目录”profile。下面是显式 legacy JSON 宿主配置的局部片段；完整装配仍须提供其模型访问与初始 limits。无参数产品入口则由 Pi 原生模型来源和本地预设装配，无需这份 JSON：
+协作模式的目录选择沿用服务器 roots 约束：默认使用 `runtime.cwd` 及整组 Agent 预设允许的目录作为可浏览根目录。可通过可选的 `runtime.cwdRoots` 一次批准项目根树，新子项目无需新增“模型 × 目录”profile。下面是显式 legacy JSON 宿主配置的局部片段；完整装配仍须提供其模型访问与初始 limits。无参数产品入口则由 Pi 原生模型来源和本地预设装配，无需这份 JSON：
 
 ```json
 {
@@ -172,7 +172,9 @@ Pi Durable 公开 configure 支持 model/cwd/thinkingLevel 局部修改。Pakka 
 }
 ```
 
-`cwdRoots` 是宿主批准的全局目录位置，当前能够管理 Conversation 的角色可在其中选择；未显式配置时，从该角色可使用的整组 Agent 预设推导位置。它支持 JSON、ESM 与 worker 配置，必须是现有绝对目录。路径为**运行服务器上的路径**，不是手机本地路径，也不构成文件系统沙箱。Files & changes 的 roots 是独立批准的权限，切换 cwd 不会扩大它们。
+`cwdRoots` 是协作模式下宿主批准的目录位置，当前能够管理 Conversation 的角色可在其中选择；未显式配置时，从该角色可使用的整组 Agent 预设推导位置。它支持 JSON、ESM 与 worker 配置，必须是现有绝对目录。路径为**运行服务器上的路径**，不是手机本地路径，也不构成文件系统沙箱。Files & changes 的 roots 是独立批准的权限，切换 cwd 不会扩大它们。
+
+可信 Runtime catalog 可显式装配 `directoryScope: "host"`，并通过每次 mutation 的授权 callback 决定准入；默认 catalog 仍按 Runtime roots。获准的精确 cwd 与原生配置同事务保存，正常重开、查询原回执及合法配置继承读取它。个人模式退出后，已有配置继续有效，新目录选择恢复协作范围。新子 Session 将初始 cwd 固定到自身 bootstrap 身份，其人类选择范围仍由控制 Session 提供。
 
 现存 Session 的已登记 profile 与批准目录边界按原指纹核对；可登记新增预设，不能通过同名替换隐式改变已有执行权限。额度使用独立的版本政策、原请求索引和审计，允许受权调整且保留累计消费。正常重开从原生 Conversation 配置恢复模型、目录及 thinking，不从基础 profile 猜测，也不以原 bootstrap 覆盖管理调整。
 

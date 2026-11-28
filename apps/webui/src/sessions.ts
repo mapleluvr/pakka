@@ -438,8 +438,16 @@ export async function createManagedSessions(options: {
 		defaults: creationDefaults,
 		directories: async (actor, input) => {
 			const defaults = await creationDefaults(actor);
-			return listDirectories(runtime.directoryRoots(options.profiles), defaults.cwd, input, () =>
-				checkCreate(actor),
+			const mode = people.mode();
+			return listDirectories(
+				mode.personal ? null : runtime.directoryRoots(options.profiles),
+				defaults.cwd,
+				input,
+				() => {
+					checkCreate(actor);
+					if (people.mode().generation !== mode.generation)
+						throw new SessionCreationRefused("Directory scope changed");
+				},
 			);
 		},
 		create: (actor, raw) => {
@@ -452,8 +460,14 @@ export async function createManagedSessions(options: {
 				const prior = findOriginal(saved.rows, actorId, input);
 				if (prior) return publicRow(prior);
 				if (saved.rows.length >= 31) throw new SessionCreationRefused("Managed Session capacity reached");
-				await resolveDirectory(input.cwd, runtime.directoryRoots(options.profiles));
-				checkCreate(actor);
+				const mode = people.mode();
+				await resolveDirectory(input.cwd, mode.personal ? null : runtime.directoryRoots(options.profiles));
+				const admissionCheck = () => {
+					checkCreate(actor);
+					if (people.mode().generation !== mode.generation)
+						throw new SessionCreationRefused("Directory scope changed");
+				};
+				admissionCheck();
 				const row: Registration = {
 					...input,
 					id: randomUUID(),
@@ -461,9 +475,7 @@ export async function createManagedSessions(options: {
 					fingerprint: digest(input),
 					status: "unknown",
 				};
-				await store.compareAndSet(saved.version, registryData([...saved.rows, row]), () =>
-					checkCreate(actor),
-				);
+				await store.compareAndSet(saved.version, registryData([...saved.rows, row]), admissionCheck);
 				const opened = await options.open({ id: row.id, cwd: row.cwd, reopen: false });
 				try {
 					remember(row, opened);

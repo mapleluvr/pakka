@@ -229,6 +229,8 @@ export interface PocketWorkspaceOptions {
 	readonly catalog: CatalogOptions;
 	/** Host-owned selection only; the browser never supplies this ceiling. */
 	readonly profileCeiling: (person: PocketPerson) => readonly string[];
+	/** Optional shared host selection policy for collaboration across multiple Sessions. */
+	readonly directoryRoots?: (profiles: readonly string[]) => readonly string[];
 	/** First admission only; missing human defaults never redefine an original create/lookup or a fork. */
 	readonly creationDefaults?: (
 		actor: PocketAuthority,
@@ -288,7 +290,7 @@ function metadata(row: CatalogMember): PocketNavigation {
 /** Human workbench metadata composes the controlled catalog; it owns no scheduler or native handles. */
 export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWorkspace {
 	const { runtime, people } = options,
-		catalogOptions = Object.freeze({ ...options.catalog }),
+		catalogOptions = Object.freeze({ ...options.catalog, directoryScope: "host" as const }),
 		catalog = runtime.catalog(catalogOptions);
 	const sources = new Set<PocketConversationSource>();
 	let tail: Promise<unknown> = Promise.resolve();
@@ -417,7 +419,12 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 					throw new Error("Invalid profile ceiling");
 				return value;
 			};
-			const roots = () => runtime.directoryRoots(ceiling());
+			const roots = () => {
+				const person = current();
+				return people.mode().personal && person.role === "admin" && person.resources === "*"
+					? null
+					: (options.directoryRoots?.(ceiling()) ?? runtime.directoryRoots(ceiling()));
+			};
 			const sourceVisible = (ref: ConversationRef, conversationId: string) => {
 				const person = current();
 				return (
@@ -859,9 +866,13 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 					raw: ConversationRef,
 					input: { readonly path?: string; readonly places?: readonly string[] },
 				) => {
+					const generation = people.mode().generation;
 					const ref = structuredClone(raw),
 						saved = structuredClone(input),
-						authorize = () => check("manage", ref);
+						authorize = () => {
+							check("manage", ref);
+							if (people.mode().generation !== generation) denied();
+						};
 					authorize();
 					const provider = await resource(ref, authorize);
 					if (provider && !provider.canManage(ref)) denied();

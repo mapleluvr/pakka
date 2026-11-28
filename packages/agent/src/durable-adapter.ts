@@ -2108,6 +2108,16 @@ type RuntimeRecord = {
 		{ key: string; sessionId: string; conversationId: string; incarnation: string; profile: string }
 	>;
 };
+// Exact cwd admitted by a trusted catalog, committed alongside native configuration.
+const ConversationDirectoryDoc = defineDoc<{ cwd: string | null }>({
+	kind: "pakka.conversation-directory",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	checkpointWhen: () => true,
+	initial: () => ({ cwd: null }),
+});
 const RuntimeDoc = defineDoc<RuntimeRecord>({
 	kind: "pakka.runtime",
 	version: 3,
@@ -4184,6 +4194,11 @@ export class DurableAdapter {
 		);
 		if (!conversation) throw new Error("Managed Conversation is missing");
 		const agent = await conversation.agent(BACKGROUND_CONTEXT);
+		const directory = await this.#harness.snapshot(
+			ConversationDirectoryDoc,
+			conversationId(ref.conversationId),
+			BACKGROUND_CONTEXT,
+		);
 		this.#validateReference(ref);
 		if (
 			!profile.models &&
@@ -4201,7 +4216,7 @@ export class DurableAdapter {
 			...profile,
 			model: selected,
 			thinkingLevel: agent.thinkingLevel,
-			cwd: approvedDirectory(agent.cwd, managed.cwdRoots),
+			cwd: approvedDirectory(agent.cwd, directory?.cwd === agent.cwd ? undefined : managed.cwdRoots),
 		};
 	}
 	async #budgetRead<T>(check: () => void, read: () => Promise<T>): Promise<T> {
@@ -5628,6 +5643,9 @@ export class DurableAdapter {
 			rawOptions.maxPending <= 0
 		)
 			throw new Error("Invalid finite catalog options");
+		if (rawOptions.directoryScope !== undefined && rawOptions.directoryScope !== "host")
+			throw new Error("Invalid catalog directory scope");
+		const directoryRoots = rawOptions.directoryScope === "host" ? undefined : this.#managedReady().cwdRoots;
 		const options = copy({ namespace: rawOptions.namespace, maxPending: rawOptions.maxPending });
 		const seed = { ...options };
 		const optionsMatch = (state: Readonly<CatalogRecord>) => {
@@ -6070,8 +6088,7 @@ export class DurableAdapter {
 							throw new Error("Invalid initial configuration");
 						if (configuration.model !== undefined && !this.#approvedModel(configuration.model))
 							throw new Error("Unconfigured initial model");
-						if (configuration.cwd !== undefined)
-							approvedDirectory(configuration.cwd, this.#managedReady().cwdRoots);
+						if (configuration.cwd !== undefined) approvedDirectory(configuration.cwd, directoryRoots);
 						if (
 							configuration.thinkingLevel !== undefined &&
 							!this.#approvedThinking(
@@ -6136,11 +6153,18 @@ export class DurableAdapter {
 								: "";
 							if (agent.model ? !this.#approvedModel(selection) : !this.#options.models)
 								throw new MutationDenied("Unapproved inherited model");
+							const directory = await tx.doc(
+								ConversationDirectoryDoc,
+								conversationId(inheritedRef.conversationId),
+							);
 							inherited.set(spec.key, {
 								model: agent.model
 									? { provider: agent.model.provider, modelId: agent.model.modelId }
 									: undefined,
-								cwd: approvedDirectory(agent.cwd, this.#managedReady().cwdRoots),
+								cwd: approvedDirectory(
+									agent.cwd,
+									directory.cwd === agent.cwd ? undefined : this.#managedReady().cwdRoots,
+								),
 								thinkingLevel: agent.thinkingLevel,
 							});
 						}
@@ -6215,8 +6239,13 @@ export class DurableAdapter {
 								: { thinkingLevel: spec.configuration.thinkingLevel }),
 							...(spec.configuration?.cwd === undefined
 								? {}
-								: { cwd: approvedDirectory(spec.configuration.cwd, this.#managedReady().cwdRoots) }),
+								: { cwd: approvedDirectory(spec.configuration.cwd, directoryRoots) }),
 						});
+						const selectedCwd = spec.configuration?.cwd ?? inherited.get(spec.key)?.cwd;
+						if (selectedCwd !== undefined) {
+							const directory = await tx.doc(ConversationDirectoryDoc, created.id);
+							directory.cwd = approvedDirectory(selectedCwd);
+						}
 						const ref = {
 							key: resourceKey,
 							sessionId: this.#sessionId,
@@ -6268,8 +6297,7 @@ export class DurableAdapter {
 						});
 					checkAuthority(check);
 					validateRef(ref);
-					const change = copy(raw),
-						managed = this.#managedReady();
+					const change = copy(raw);
 					const route = this.#routes.get(conversationId(ref.conversationId));
 					if (!route || route.#disposed || route.#failedReason) throw new MutationDenied("Member not ready");
 					if (
@@ -6285,7 +6313,7 @@ export class DurableAdapter {
 					)
 						throw new MutationDenied("Unapproved configuration change");
 					const cwd = Object.hasOwn(change, "cwd")
-						? approvedDirectory(change.cwd, managed.cwdRoots)
+						? approvedDirectory(change.cwd, directoryRoots)
 						: undefined;
 					const configured = await this.#persist(async (tx) => {
 						const state = await mutableState(tx, check),
@@ -6301,7 +6329,7 @@ export class DurableAdapter {
 						)
 							throw new MutationDenied("Configure requires active idle member");
 						checkAuthority(check);
-						if (cwd !== undefined && approvedDirectory(cwd, managed.cwdRoots) !== cwd)
+						if (cwd !== undefined && approvedDirectory(cwd, directoryRoots) !== cwd)
 							throw new MutationDenied("Directory changed");
 						await configure(tx, to, {
 							...(change.model !== undefined
@@ -6312,6 +6340,7 @@ export class DurableAdapter {
 							...(cwd !== undefined ? { cwd } : {}),
 							...(change.thinkingLevel !== undefined ? { thinkingLevel: change.thinkingLevel } : {}),
 						});
+						if (cwd !== undefined) (await tx.doc(ConversationDirectoryDoc, to)).cwd = cwd;
 						checkAuthority(check);
 						const next = { ...ref, incarnation: randomUUID() };
 						await retainConfiguration(tx, original, next);
@@ -6383,6 +6412,7 @@ export class DurableAdapter {
 							thinkingLevel: profile.thinkingLevel,
 							cwd: profile.cwd,
 						});
+						(await tx.doc(ConversationDirectoryDoc, to)).cwd = null;
 						checkAuthority(check);
 						const next = { ...ref, incarnation: randomUUID(), profile: profileId };
 						await retainConfiguration(tx, original, next);

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { join, relative, isAbsolute } from "node:path";
 import {
 	createRuntime,
 	readStoredConversation,
@@ -10,6 +10,7 @@ import {
 } from "@pakka/agent";
 import {
 	createPocketPeople,
+	resolveDirectory,
 	createPocketWorkspace,
 	createPocketCollaboration,
 	createPocketCredentials,
@@ -32,6 +33,16 @@ import { loadWebUiAssets, type WebUiArtifactSource } from "./assets.ts";
 import { defaultWebUiArtifact } from "./default-frontend.ts";
 export type { PocketServiceContext } from "./backend.ts";
 export { openProductModels, type ProductModelSource } from "./product-models.ts";
+async function childDirectoryRoots(cwd: string, roots: readonly string[]): Promise<readonly string[]> {
+	const canonical = await resolveDirectory(cwd, null);
+	const included = roots.some((root) => {
+		const part = relative(root, canonical);
+		return part === "" || (!part.startsWith("..") && !isAbsolute(part));
+	});
+	// Existing registrations retain their original root fingerprint. A newly selected outside cwd
+	// is part of that child's fixed bootstrap identity, independent of later personal-mode changes.
+	return included ? roots : [...roots, canonical];
+}
 export interface PocketProductOptions {
 	readonly runtime: RuntimeOptions;
 	/** Trusted native configuration service, never supplied through browser RPC. */
@@ -166,12 +177,14 @@ export async function startPocket(options: PocketProductOptions) {
 				namespace: "pocket.collaboration",
 			});
 		const personDefaults = createPersonModelDefaults({ runtime, people });
+		const selectionRoots = (ceiling: readonly string[] = profiles) => runtime.directoryRoots(ceiling);
 		const workspaceFor = (runtime: Runtime) =>
 			createPocketWorkspace({
 				runtime,
 				people,
 				catalog: { namespace: "pocket.workspace", maxPending: 32 },
 				profileCeiling: () => profiles,
+				directoryRoots: selectionRoots,
 				creationDefaults: async (actor, input) => {
 					if (input.profile !== "default" || input.configuration?.model !== undefined) return undefined;
 					const value = await personDefaults.read(actor);
@@ -267,7 +280,7 @@ export async function startPocket(options: PocketProductOptions) {
 					observation: options.runtime.observation ?? "lazy",
 					dataDir: options.runtime.dataDir,
 					cwd,
-					cwdRoots: runtime.directoryRoots(profiles),
+					cwdRoots: await childDirectoryRoots(cwd, selectionRoots()),
 					reservedSessionId: id,
 					reopenSessionFile: reopen
 						? join(options.runtime.dataDir, "sessions", id, "main.sqlite")
