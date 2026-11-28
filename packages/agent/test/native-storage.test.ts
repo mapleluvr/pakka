@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { ConversationId, DocumentId, DocumentCreate } from "@earendil-works/pi-durable";
-import { readMainStorageText } from "./native-storage.ts";
+import { readMainStorageText, commitNativeBatch } from "./native-storage.ts";
 
 // This oracle must allow auxiliary Session metadata to progress, but must still
 // detect changed main records, lookalike kinds, and the same kind in a native scope.
@@ -15,7 +15,7 @@ test("main C2 comparison excludes only audited Session auxiliary metadata", asyn
 	const storage = await openNodeSqliteStorage(join(root, "storage.sqlite"));
 	try {
 		const conversationId = await storage.mintId<ConversationId>();
-		await storage.commit([{ type: "conversation", value: { id: conversationId } }], BACKGROUND_CONTEXT);
+		await commitNativeBatch(storage, [{ type: "conversation", value: { id: conversationId } }]);
 		const records: DocumentCreate[] = [];
 		for (const [kind, scope] of [
 			["pakka.strategy-head", { kind: "session" }],
@@ -29,28 +29,22 @@ test("main C2 comparison excludes only audited Session auxiliary metadata", asyn
 					? { id, kind, scope, history: "latest", fork: "initial" }
 					: { id, kind, scope };
 			records.push(record);
-			await storage.commit(
-				[
-					{
-						type: "document.create",
-						record,
-						content: { kind: "base", version: 1, value: { text: "before" } },
-					},
-				],
-				BACKGROUND_CONTEXT,
-			);
+			await commitNativeBatch(storage, [
+				{
+					type: "document.create",
+					record,
+					content: { kind: "base", version: 1, value: { text: "before" } },
+				},
+			]);
 		}
 		const change = async (record: DocumentCreate) => {
-			await storage.commit(
-				[
-					{
-						type: "document.change",
-						id: record.id,
-						content: { kind: "base", version: 1, value: { text: "after" } },
-					},
-				],
-				BACKGROUND_CONTEXT,
-			);
+			await commitNativeBatch(storage, [
+				{
+					type: "document.change",
+					id: record.id,
+					content: { kind: "base", version: 1, value: { text: "after" } },
+				},
+			]);
 		};
 		const before = await readMainStorageText(join(root, "storage.sqlite"));
 		await change(records[0]!);

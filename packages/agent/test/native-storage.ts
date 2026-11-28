@@ -4,7 +4,31 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import type { Cursor, Page, DocumentId, DocumentRecord, StoredDocument } from "@earendil-works/pi-durable";
+import type {
+	Cursor,
+	Page,
+	DocumentId,
+	DocumentRecord,
+	StoredDocument,
+	Storage,
+	StorageWrite,
+} from "@earendil-works/pi-durable";
+
+/** One owned fixture transaction, acknowledged only after Durable stores its batch. */
+export async function commitNativeBatch(storage: Storage, writes: readonly StorageWrite[]): Promise<number> {
+	let sequence: number | undefined;
+	const result = await storage.commit(
+		[writes],
+		(index, seq) => {
+			if (index !== 0) throw new Error("Unexpected fixture batch");
+			sequence = seq;
+		},
+		BACKGROUND_CONTEXT,
+	);
+	if (result.kind === "refused") throw result.refused;
+	if (result.stored !== 1 || sequence === undefined) throw new Error("Fixture batch was not stored");
+	return sequence;
+}
 
 /** Reads an actual consistent SQLite backup using public Storage queries.
  * Oracle JSONL is read unchanged; SQLite records are a readable snapshot, not
@@ -121,16 +145,13 @@ export async function markNativeCommit(file: string): Promise<number> {
 	const storage = await openNodeSqliteStorage(file);
 	try {
 		const id = await storage.mintId<DocumentId>();
-		return await storage.commit(
-			[
-				{
-					type: "document.create",
-					record: { id, kind: "test.commit-marker", key: String(id), scope: { kind: "session" } },
-					content: { kind: "base", version: 1, value: {} },
-				},
-			],
-			BACKGROUND_CONTEXT,
-		);
+		return await commitNativeBatch(storage, [
+			{
+				type: "document.create",
+				record: { id, kind: "test.commit-marker", key: String(id), scope: { kind: "session" } },
+				content: { kind: "base", version: 1, value: {} },
+			},
+		]);
 	} finally {
 		await storage.close(BACKGROUND_CONTEXT);
 	}
@@ -165,16 +186,13 @@ export async function rewriteNativeDocument(
 		const document = await storage.document(record.id, "current", BACKGROUND_CONTEXT);
 		if (!document) throw new Error("Native document incarnation is missing");
 		const value = change(structuredClone(document.value));
-		await storage.commit(
-			[
-				{
-					type: "document.change",
-					id: record.id,
-					content: { kind: "base", version: document.version, value },
-				},
-			],
-			BACKGROUND_CONTEXT,
-		);
+		await commitNativeBatch(storage, [
+			{
+				type: "document.change",
+				id: record.id,
+				content: { kind: "base", version: document.version, value },
+			},
+		]);
 	} finally {
 		await storage.close(BACKGROUND_CONTEXT);
 	}

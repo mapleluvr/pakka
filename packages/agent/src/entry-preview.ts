@@ -1,5 +1,5 @@
 import type { JsonObject } from "@earendil-works/pi-durable";
-import type { JsonValue } from "@earendil-works/chord";
+import type { JsonValue } from "@earendil-works/chord/json";
 
 /** Byte coordinates in the original immutable entry JSON, not a copy of its body. */
 export type EntryContentSpan = {
