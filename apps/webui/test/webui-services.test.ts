@@ -149,6 +149,67 @@ function result<K extends WebUiResult["kind"]>(
 	return reply.value.result as Extract<WebUiResult, { kind: K }>;
 }
 
+test("WebUI model references: management authority, query correlation and zero inference over HTTP", async () => {
+	const nativeFetch = globalThis.fetch;
+	let calls = 0;
+	globalThis.fetch = async (url, init) => {
+		if (String(url).startsWith("https://pi.dev/api/models?")) {
+			calls++;
+			assert.match(String(url), /pi-version=1\.7\.0/);
+			return Response.json({
+				upstream: {
+					reference: {
+						id: "reference",
+						provider: "upstream",
+						api: "openai-responses",
+						name: "Reference",
+						reasoning: true,
+						input: ["text"],
+						contextWindow: 200000,
+						maxTokens: 32000,
+						cost: { input: 2, output: 8 },
+						headers: { Authorization: "remote-private" },
+						baseUrl: "https://private.invalid",
+					},
+				},
+			});
+		}
+		return nativeFetch(url, init);
+	};
+	let p: Awaited<ReturnType<typeof product>> | undefined;
+	try {
+		p = await product();
+		const caps = result(await p.owner.service({ op: "capabilities" }), "capabilities");
+		assert.ok(caps.capabilities.features.includes("model-reference"));
+		const before = await readFile(p.modelsPath, "utf8");
+		const page = result(
+			await p.owner.service({ op: "model-reference.read", query: { query: "reference" } }),
+			"model-reference",
+		).page;
+		assert.equal(page.total, 1);
+		assert.equal(page.query, "reference");
+		assert.doesNotMatch(JSON.stringify(page), /remote-private|baseUrl|headers|synthetic-kept/);
+		const invite = await p.app.people.invite(p.owner.actor, {
+			requestId: "reference-viewer",
+			role: "viewer",
+			resources: "*",
+			ttlMs: 60000,
+		});
+		const guest = await p.app.people.redeem(invite.token!, "Reference viewer");
+		const viewer = await p.login(guest.token);
+		const denied = await viewer.service({ op: "model-reference.read", query: {} });
+		assert.ok("error" in denied.value);
+		assert.equal(calls, 1);
+		const invalid = await p.owner.service({ op: "model-reference.read", query: { revision: "wrong" } });
+		assert.ok("error" in invalid.value && invalid.value.error.code === "CONFLICT");
+		assert.equal(await readFile(p.modelsPath, "utf8"), before);
+		assert.equal(p.f.requests.length, 0);
+	} finally {
+		await p?.close();
+		globalThis.fetch = nativeFetch;
+	}
+});
+
 // Necessary new boundary: removing admission binding, redaction or original-operation lookup
 // must fail against the real HTTP service, native models.json and durable records, not UI layout.
 test("WebUI services: native configuration is identity-bound, private and recoverable by the original request", async () => {

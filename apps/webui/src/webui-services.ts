@@ -17,6 +17,7 @@ import {
 import type { ManagedSessions } from "./sessions.ts";
 import type { ProductModelSource } from "./product-models.ts";
 import { createModelConnections } from "./model-connections.ts";
+import { createModelReference } from "./model-reference.ts";
 import { createPersonModelDefaults, type PersonModelDefaults } from "./model-defaults.ts";
 import { WebUiServiceRefusal } from "./service-refusal.ts";
 import { createResourceHistory } from "./resource-history.ts";
@@ -49,6 +50,7 @@ export async function createWebUiServices(options: {
 	const models = options.models
 		? await createModelConnections({ runtime, people, source: options.models })
 		: undefined;
+	const reference = createModelReference();
 	const history = createResourceHistory({ runtime, people, sessions });
 	const notebook =
 		options.collaboration &&
@@ -213,7 +215,7 @@ export async function createWebUiServices(options: {
 								"resource.history",
 								"resource.content",
 								"model-defaults",
-								...(models ? ["model-connections", "model-catalog"] : []),
+								...(models ? ["model-connections", "model-catalog", "model-reference"] : []),
 							],
 						},
 					};
@@ -255,6 +257,15 @@ export async function createWebUiServices(options: {
 				case "model-connections.reload":
 					result = { kind: "model-reload", load: await modelService().reload(actor) };
 					break;
+				case "model-reference.read": {
+					modelService();
+					const check = () => {
+						current(actor);
+						people.check(actor, "extensions.install");
+					};
+					result = { kind: "model-reference", page: await reference.read(command.query, check, signal) };
+					break;
+				}
 				case "model-catalog.read":
 					result = { kind: "model-catalog", page: await modelService().catalog(actor, command.query) };
 					break;
@@ -303,6 +314,7 @@ export async function createWebUiServices(options: {
 		close: async () => {
 			if (closed) return;
 			closed = true;
+			reference.close();
 			await history.close();
 			await models?.close();
 		},
