@@ -24,11 +24,14 @@ import {
 /** Optional trusted facet root. The default Agent entry does not import this module or WebUI. */
 export const masExtensionRoot = fileURLToPath(new URL(".", import.meta.url));
 export function masWorkbenchService(
-	options: PocketServiceContext & { readonly mas: Mas },
+	options: PocketServiceContext & { readonly mas: Mas; readonly humanConfigurationMas?: Mas },
 ): ExtensionService<MasWorkbenchClient> {
-	const board = createMasWorkbench(options);
+	const board = createMasWorkbench({ runtime: options.runtime, mas: options.mas });
 	return Object.freeze({
-		conversations: masConversations({ ...options, board }),
+		conversations: masConversations({
+			...options,
+			board: options.humanConfigurationMas ? createMasWorkbench(options) : board,
+		}),
 		permission: "read" as const,
 		bind(
 			actor: Parameters<ExtensionService["bind"]>[0],

@@ -170,3 +170,176 @@ test(
 		}
 	},
 );
+
+test("MAS human directory configuration: captured owner lease, original initiator, independent Agent scope and old source capability", async () => {
+	const m = await runtimeFixture();
+	await m.runtime.close();
+	let mas!: Mas, app: Awaited<ReturnType<typeof startPocket>> | undefined;
+	let beforeConfigure: (() => Promise<void> | void) | undefined,
+		interruptRefresh = false,
+		refreshPending = false,
+		interrupted = 0,
+		legacy = false,
+		unsupportedCalls = 0;
+	try {
+		app = await startPocket({
+			runtime: { ...m.config, cwdRoots: [m.f.cwd], dataDir: join(m.f.root, "managed-directories") },
+			owner: "Owner",
+			initial: [{ name: "Work", profile: "default" }],
+			extensions: [{ root: resolve("packages/mas-devpack/dist") }],
+			extensionServices: async (context) => {
+				const catalog = { runtime: context.runtime, namespace: "directories.team", maxPending: 8 };
+				mas = await createMas(catalog);
+				await mas.bootstrap([{ key: "parent", owner: context.ownerId }]);
+				await mas.activate();
+				const parent = (await mas.view()).members[0]!.ref;
+				await mas
+					.connect({ principal: masAgentPrincipal(parent), source: parent, grants: ["spawn"] })
+					.spawn({ key: "child", lifetime: "persistent" });
+				const runtime: typeof context.runtime = {
+					...context.runtime,
+					catalog(options) {
+						const port = context.runtime.catalog(options);
+						return {
+							...port,
+							async configureAgent(...args) {
+								const hook = beforeConfigure;
+								beforeConfigure = undefined;
+								await hook?.();
+								const saved = await port.configureAgent(...args);
+								refreshPending = interruptRefresh;
+								return saved;
+							},
+						};
+					},
+				};
+				const humanConfigurationMas = await createMas({ ...catalog, runtime, directoryScope: "host" });
+				const observed: Mas = {
+					...mas,
+					view: async () => {
+						if (refreshPending) {
+							refreshPending = false;
+							interrupted++;
+							throw Error("original MAS refresh interrupted after commit");
+						}
+						return mas.view();
+					},
+				};
+				const service = masWorkbenchService({ ...context, mas: observed, humanConfigurationMas });
+				const source = service.conversations!;
+				return {
+					mas: {
+						...service,
+						conversations: {
+							bind(actor) {
+								const bound = source.bind(actor);
+								if (!legacy) return bound;
+								return {
+									...bound,
+									checksExpectedCwd: true,
+									checksProfileCwd: undefined,
+									async configure(ref, profile, check) {
+										unsupportedCalls++;
+										return bound.configure(ref, profile, check);
+									},
+									async changeConfiguration(input, check, expectedCwd) {
+										if (input.selection.kind === "profile") unsupportedCalls++;
+										return bound.changeConfiguration!(input, check, expectedCwd);
+									},
+								};
+							},
+						},
+					},
+				};
+			},
+		});
+		const actor = await app.people.authenticate(app.initialOwner!.token);
+		const client = app.workspace.bind(actor),
+			members = (await mas.view()).members;
+		const parent = members.find((row) => row.key === "parent")!.ref;
+		const child = members.find((row) => row.key === "child")!.ref;
+		const mode = async (mode: "personal" | "collaboration") => {
+			await app!.people.change(actor, {
+				requestId: crypto.randomUUID(),
+				action: { op: "mode.set", mode, expectedVersion: (await app!.people.settings(actor)).version },
+			});
+		};
+		const owner = masAgentPrincipal(parent);
+		await mode("personal");
+		const outside = (await client.directories(child, { path: m.f.root })).path;
+		const original = {
+			target: child,
+			requestId: "personal-cwd",
+			selection: { kind: "agent" as const, change: { cwd: outside } },
+		};
+		for (const [label, hook] of [
+			["owner-lease", () => mas.revoke(owner)],
+			["mode", () => mode("collaboration")],
+		] as const) {
+			const pending = { ...original, requestId: label };
+			beforeConfigure = hook;
+			await assert.rejects(client.changeConfiguration(pending));
+			assert.equal(beforeConfigure, undefined);
+			assert.equal(await client.configurationReceipt(pending), null);
+			assert.equal((await client.configuration(child)).current.cwd, m.f.cwd);
+		}
+		await mode("personal");
+		const first = await client.changeConfiguration(original);
+		assert.equal(first.actorId, actor.person.id);
+		assert.equal((await client.configuration(first.ref)).current.cwd, outside);
+		assert.equal(
+			mas
+				.connect({ principal: owner, source: parent, grants: ["discover"] })
+				.discover()
+				.find((row) => row.key === "child")!.ref.incarnation,
+			first.ref.incarnation,
+		);
+		await assert.rejects(
+			mas
+				.connect({ principal: owner, source: parent, grants: ["configure"] })
+				.configureAgent(first.ref, { cwd: outside }),
+		);
+		const profile = {
+			target: first.ref,
+			requestId: "restore-profile",
+			selection: { kind: "profile" as const, profile: "default" },
+		};
+		legacy = true;
+		await assert.rejects(client.changeConfiguration(profile), /unsupported/i);
+		await assert.rejects(client.configure(first.ref, "default"), /unsupported/i);
+		assert.equal(unsupportedCalls, 0);
+		assert.deepEqual(await client.configurationReceipt(original), first);
+		const model = await client.configureAgent(first.ref, {
+			model: (await client.configuration(first.ref)).current.model,
+		});
+		legacy = false;
+		const second = await client.changeConfiguration({ ...profile, target: model });
+		assert.notEqual(second.ref.incarnation, first.ref.incarnation);
+		assert.deepEqual(await client.configurationReceipt(original), first);
+		const lost = { ...original, target: second.ref, requestId: "interrupted" };
+		interruptRefresh = true;
+		await assert.rejects(client.changeConfiguration(lost), /unknown/i);
+		interruptRefresh = false;
+		assert.equal(interrupted, 1);
+		const recovered = await client.configurationReceipt(lost);
+		assert.ok(recovered);
+		assert.deepEqual(recovered.original, lost);
+		assert.equal((await client.configuration(recovered.ref)).current.cwd, outside);
+		beforeConfigure = () => app!.people.logout(actor);
+		const logout = { ...lost, target: recovered.ref, requestId: "logout" };
+		await assert.rejects(client.changeConfiguration(logout));
+		assert.equal(beforeConfigure, undefined);
+		const independent = mas.connect({
+			principal: owner,
+			source: null,
+			grants: ["configure"],
+			initiator: { kind: "human", id: actor.person.id },
+		});
+		assert.equal(await independent.configurationReceipt(logout), null);
+		assert.deepEqual((await mas.view()).members.find((row) => row.key === "child")!.ref, recovered.ref);
+		assert.equal(m.f.requests.length, 0);
+	} finally {
+		await app?.close();
+		await m.close();
+	}
+});

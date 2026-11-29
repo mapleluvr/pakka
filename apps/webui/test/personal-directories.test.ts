@@ -19,11 +19,17 @@ test("personal directories: outside roots, retained configuration and original r
 	const canonical = await realpath(outside);
 	const alias = join(m.f.root, "project-alias");
 	await symlink(outside, alias, "junction");
-	const config = { ...m.config, dataDir: join(m.f.root, "directory-product"), cwdRoots: [m.f.cwd] };
+	const config = {
+		...m.config,
+		dataDir: join(m.f.root, "directory-product"),
+		cwdRoots: [m.f.cwd],
+		profiles: [{ id: "approved", cwd: m.f.cwd }],
+	};
 	const boot = (reopenSessionFile?: string) =>
 		startPocket({
 			runtime: { ...config, ...(reopenSessionFile ? { reopenSessionFile } : {}) },
 			owner: "Owner",
+			profiles: ["default", "approved"],
 			initial: [{ name: "Work", profile: "default" }],
 			extensionServices(value) {
 				context = value;
@@ -119,6 +125,55 @@ test("personal directories: outside roots, retained configuration and original r
 		assert.equal((await app.sessions!.list(owner)).find((row) => row.id === parent.id)?.status, "ready");
 		assert.deepEqual(await app.sessions!.lookup(owner, originalSession), parent);
 		assert.equal(parent.cwd, canonical);
+		await setMode("collaboration");
+		const root = await realpath(m.f.cwd);
+		assert.equal((await client.configuration(child)).current.cwd, canonical);
+		await assert.rejects(client.directories(child, { path: outside }));
+		assert.equal((await client.directories(child, {})).path, root);
+		const base = { sessionId: parent.id, name: "Child work", profile: "default" };
+		const before = await client.list();
+		for (const original of [
+			{ ...base, requestId: "implicit" },
+			{ ...base, requestId: "explicit", configuration: { cwd: outside } },
+			{ ...base, requestId: "inherited", inherit: child },
+		]) {
+			await assert.rejects(client.create(original));
+			assert.equal(await client.creationReceipt(original), null);
+		}
+		assert.deepEqual(await client.list(), before);
+		const derived = {
+			...base,
+			requestId: "override-inherited",
+			inherit: child,
+			configuration: { cwd: root },
+		};
+		const selected = await client.create(derived);
+		assert.deepEqual(await client.creationReceipt(derived), selected);
+		assert.equal((await client.configuration(selected)).current.cwd, root);
+		const blocked = {
+			requestId: "implicit-profile",
+			target: selected,
+			selection: { kind: "profile" as const, profile: "default" },
+		};
+		await assert.rejects(client.changeConfiguration(blocked));
+		await assert.rejects(client.configure(selected, "default"));
+		assert.equal(await client.configurationReceipt(blocked), null);
+		assert.equal((await client.configuration(selected)).current.cwd, root);
+		const accepted = {
+			...blocked,
+			requestId: "approved-profile",
+			selection: { ...blocked.selection, profile: "approved" },
+		};
+		const applied = await client.changeConfiguration(accepted);
+		assert.notEqual(applied.ref.incarnation, selected.incarnation);
+		assert.equal((await client.configuration(applied.ref)).current.cwd, root);
+		const legacy = await client.configure(applied.ref, "approved");
+		assert.notEqual(legacy.incarnation, applied.ref.incarnation);
+		assert.deepEqual(await client.configurationReceipt(accepted), applied);
+		const retained = await client.configureAgent(child, {
+			model: (await client.configuration(child)).current.model,
+		});
+		assert.equal((await client.configuration(retained)).current.cwd, canonical);
 		assert.equal(m.f.requests.length, 0);
 	} finally {
 		await app?.close();

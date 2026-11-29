@@ -777,7 +777,7 @@ export interface CatalogSnapshot {
 	readonly members: readonly CatalogMember[];
 }
 export interface CatalogEnroll extends ConversationSpec {
-	/** Optional precondition on the resolved explicit or inherited directory of this member. */
+	/** Optional precondition on the effective explicit, inherited or profile directory of this member. */
 	readonly expectedCwd?: string;
 	/** Initial model/cwd, committed with the new Conversation; does not replace the base preset. */
 	readonly configuration?: ConversationConfigurationChange;
@@ -872,6 +872,7 @@ export interface RuntimeCatalog {
 		profile: string,
 		check: () => void,
 		request?: CatalogConfigurationIdentity,
+		expectedCwd?: string,
 	): Promise<CatalogMember>;
 	configureAgent(
 		ref: ConversationRef,
@@ -1027,6 +1028,8 @@ export interface Runtime {
 	modelAllowed(selection: string): boolean;
 	configuration(ref: ConversationRef): Promise<ConversationConfiguration>;
 	directoryRoots(profiles?: readonly string[]): readonly string[];
+	/** Native canonical selection roots fixed at startup, independent of legacy bootstrap spelling. */
+	directorySelectionRoots(profiles?: readonly string[]): readonly string[];
 	createConversation(spec: ConversationSpec): Promise<ConversationRef>;
 	catalog(options: CatalogOptions): RuntimeCatalog;
 	store(options: RuntimeStoreOptions): RuntimeStore;

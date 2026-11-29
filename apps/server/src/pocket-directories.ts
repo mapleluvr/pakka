@@ -52,14 +52,13 @@ export async function listDirectories(
 			(!Array.isArray(input.places) || input.places.length > 32 || !input.places.every(valid)))
 	)
 		throw new Error("Invalid directory query");
-	const path = await resolveDirectory(input.path ?? current, roots);
-	check();
+
 	const locations: string[] = [];
 	const candidates = roots ?? [
 		homedir(),
 		...(process.platform === "win32"
 			? Array.from({ length: 26 }, (_, index) => `${String.fromCharCode(65 + index)}:\\`)
-			: [parse(path).root]),
+			: [parse(current).root]),
 	];
 	for (const candidate of candidates) {
 		try {
@@ -70,6 +69,14 @@ export async function listDirectories(
 		}
 		check();
 	}
+	let path: string;
+	try {
+		path = await resolveDirectory(input.path ?? current, roots);
+	} catch (error) {
+		if (input.path !== undefined || !locations.length) throw error;
+		path = locations[0]!;
+	}
+	check();
 	const directories: string[] = [];
 	let truncated = false,
 		scanned = 0,

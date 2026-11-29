@@ -35,6 +35,28 @@ test("Catalog initial configuration: explicit model/cwd are committed with creat
 		const [created] = await catalog.enroll([spec], () => {});
 		assert.ok(created);
 		await assert.rejects(
+			catalog.configure(
+				created.ref,
+				"alternate",
+				() => {},
+				{ requestId: "wrong-profile-directory", principal: "owner" },
+				m.f.root,
+			),
+			/directory changed/i,
+		);
+		assert.equal(
+			await catalog.configurationReceipt(
+				{
+					target: created.ref,
+					selection: { kind: "profile", profile: "alternate" },
+					requestId: "wrong-profile-directory",
+					principal: "owner",
+				},
+				() => {},
+			),
+			null,
+		);
+		await assert.rejects(
 			catalog.configureAgent(created.ref, { cwd: m.f.cwd }, () => {}, undefined, m.f.root),
 			/directory changed/i,
 		);

@@ -2,11 +2,11 @@ import { fileURLToPath } from "node:url";
 import type { WebUiArtifactSource } from "./assets.ts";
 
 /** Product-selected static artifact; source and pairing are recorded in integrations/webui. */
-export const DEFAULT_WEBUI_ARCHIVE = "pakka-webui-app-0.1.0-c42b591927053b3c.tgz";
+export const DEFAULT_WEBUI_ARCHIVE = "pakka-webui-app-0.1.0-a1ede0ee14ec6458.tgz";
 export const DEFAULT_WEBUI_ARCHIVE_SHA256 =
-	"c42b591927053b3c5ae2e697dce5e32fa1dd1644154c1c896f6b43a66db7d96d";
+	"a1ede0ee14ec64586caae8c9ebb11e6e5d1c7717f0fa6b7a74cfb003b0c7a851";
 export const DEFAULT_WEBUI_MANIFEST_SHA256 =
-	"cddead509dbd937c5ea068919ee346390017d247519d00845db12d85a6ffb24f";
+	"1d2be5d3edd3765452c4bcf237fe11be2f6d3b483288d6f986b34be7b3c1c268";
 
 export function defaultWebUiArtifact(): WebUiArtifactSource {
 	return {

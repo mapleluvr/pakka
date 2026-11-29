@@ -495,7 +495,7 @@ export async function createManagedSessions(options: {
 			const defaults = await creationDefaults(actor);
 			const mode = people.mode();
 			return listDirectories(
-				mode.personal ? null : runtime.directoryRoots(options.profiles),
+				mode.personal ? null : runtime.directorySelectionRoots(options.profiles),
 				defaults.cwd,
 				input,
 				() => {
@@ -516,7 +516,7 @@ export async function createManagedSessions(options: {
 				if (prior) return publicRow(prior);
 				if (saved.rows.length >= 31) throw new SessionCreationRefused("Managed Session capacity reached");
 				const mode = people.mode();
-				const roots = runtime.directoryRoots(options.profiles);
+				const roots = runtime.directorySelectionRoots(options.profiles);
 				const cwd = await resolveDirectory(input.cwd, mode.personal ? null : roots);
 				const admissionCheck = () => {
 					checkCreate(actor);

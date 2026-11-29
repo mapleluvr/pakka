@@ -258,6 +258,10 @@ New Session / New Conversation 使用独立创建表单。`session.list` 对有�
 
 ### 目录提交与子 Session 重开
 
-宿主批准显式 cwd 或继承配置后，将规范路径作为本次操作的 `expectedCwd` 交给 catalog。每个 enroll 成员和 configureAgent 的实际落盘目录必须满足自己的条件；条件不是原请求的字段，不改变原发起人、目标、请求指纹或回执。只改模型或 Thinking 时不重新选择目录。外部 Conversation 来源须明确支持并传递这个条件才能接受 cwd 修改；其余配置权限、来源所有权及原回执查询不因此改变。
+创建按显式 cwd、实际继承值、完整 profile 默认目录的顺序选择；源本身的访问与继承资格仍独立核验。整组 profile 配置同样选择目录。宿主把已批准的规范路径作为 `expectedCwd` 条件交给实际提交者，不改写原发起人、目标、请求指纹或回执，也不把 profile 默认值记作显式 override。只改模型或 Thinking、重开及查询原回执不重新选择目录。外部来源通过 `checksExpectedCwd` 声明支持显式 agent cwd 条件；两种完整 profile 入口需要另行声明 `checksProfileCwd`，不支持时在调用来源 mutation 前拒绝。
+
+协作区域使用控制 Runtime 启动时固定的 `directorySelectionRoots()`；受信 profile 的初始地址可以采用 Windows 8.3 拼写，按原生规范目标比较。用户显式提供的地址先在批准根下进行词法检查，再核验实际目标；不以字符串大小写或短名替换推断等价。已打开根的别名被改向，不会成为新的选择授权。原 `directoryRoots()`、profile 哈希、旧登记及回执的身份不因展示规范化改变。
+
+目录窗口的显式地址失败时不自动跳转。“获准位置”（无 path）从当前可访问、获准的目录开始，否则打开第一个可访问的获准位置；没有位置则失败。浏览不修改草稿或已保存配置。
 
 控制 Session 的登记分别保存原创建请求与固定的 child bootstrap（初始 cwd、roots）。重开不重新解析用户当初输入的别名，也不放宽原 Runtime 指纹。schema 1 仍可读取：原身份成功重开且默认 profile 与直接规范目录吻合时可补记固定输入；旧别名只有在原 roots 指纹能够佐证其独立根外目录时才按旧方式打开，不改写旧 provenance。过去选中的目录无法证明时保留原登记和存储，显示不可用；当前 Conversation 配置不是初始选择的证据。未确认初始化不重放。

@@ -173,7 +173,8 @@ export async function startPocket(options: PocketProductOptions) {
 				namespace: "pocket.collaboration",
 			});
 		const personDefaults = createPersonModelDefaults({ runtime, people });
-		const selectionRoots = (ceiling: readonly string[] = profiles) => runtime.directoryRoots(ceiling);
+		const selectionRoots = (ceiling: readonly string[] = profiles) =>
+			runtime.directorySelectionRoots(ceiling);
 		const workspaceFor = (runtime: Runtime) =>
 			createPocketWorkspace({
 				runtime,
@@ -278,7 +279,7 @@ export async function startPocket(options: PocketProductOptions) {
 					observation: options.runtime.observation ?? "lazy",
 					dataDir: options.runtime.dataDir,
 					cwd,
-					cwdRoots: cwdRoots ?? (await childDirectoryRoots(cwd, selectionRoots())),
+					cwdRoots: cwdRoots ?? (await childDirectoryRoots(cwd, runtime.directoryRoots(profiles))),
 					reservedSessionId: id,
 					reopenSessionFile: reopen
 						? join(options.runtime.dataDir, "sessions", id, "main.sqlite")

@@ -9,3 +9,5 @@
 - [x] 保存精简验证与本地证据包。
 - [x] 用户随后授权提交：核对两仓完整差异、固定归档和源码身份，分别保存个人目录选择器；与 Durable 1.7 的本机组合安装另行记录。
 - [x] 提交的规范目录与原请求分离；子 Session 固定初始目录和 roots。覆盖实际 MAS 转交、批量成员条件、旧登记受检兼容及原子拒绝。
+
+- [x] 以实际目录为准入条件，补齐默认/profile 选择、显式覆盖继承和旧来源能力识别。沿用 personal-directories、MAS navigation、catalog initial configuration 的集成/事务分类，覆盖协作模式转换、原 lease 撤销和发布未知；未引入私有 UI 形状测试。

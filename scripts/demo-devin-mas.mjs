@@ -128,12 +128,13 @@ try {
 		transport: { host: "127.0.0.1", port: 0 },
 		extensions: [{ root: masExtensionRoot, facets: ["backend", "webui", "client"] }],
 		extensionServices: async (context) => {
-			mas = await createMas({
+			const catalog = {
 				runtime: context.runtime,
 				namespace: "devin.manual.team",
 				maxDeliveries: 1024,
 				maxPending: 16,
-			});
+			};
+			mas = await createMas(catalog);
 			await mas.bootstrap([{ key: "Coordinator", owner: context.ownerId, profile: "team" }]);
 			await mas.activate();
 			const root = (await mas.view()).members[0];
@@ -182,7 +183,13 @@ try {
 				text: "已准备真实交互示例，可进入 Conversation 或继续在 Agent controls 中输入。",
 			});
 			await responder.wait(answer.id);
-			return { mas: masWorkbenchService({ ...context, mas }) };
+			return {
+				mas: masWorkbenchService({
+					...context,
+					mas,
+					humanConfigurationMas: await createMas({ ...catalog, directoryScope: "host" }),
+				}),
+			};
 		},
 	});
 	if (!app.initialOwner) throw Error("Fresh isolated owner missing");
