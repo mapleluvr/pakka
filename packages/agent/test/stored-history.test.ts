@@ -6,6 +6,7 @@ import { createSession, LiveDoc, type ConversationId, type TaskId } from "@earen
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import * as agent from "../src/index.ts";
 import { runtimeFixture } from "./runtime-fixture.ts";
+import { commitNativeBatch } from "./native-storage.ts";
 
 const allow = () => {};
 
@@ -19,31 +20,28 @@ test("Stored history: original bounded content and saved activity remain readabl
 	try {
 		const storage = await openNodeSqliteStorage(sessionFile);
 		const taskId = await storage.mintId<TaskId<null>>();
-		await storage.commit(
-			[
-				{
-					type: "task",
-					value: {
-						id: taskId,
-						conversationId: Number(ref.conversationId) as ConversationId,
-						kind: "test.abandoned-history",
-						version: 1,
-						input: null,
-						background: false,
-						abortRequested: false,
-						restarts: 4,
-						state: { status: "running", checkpoint: null },
-					},
+		await commitNativeBatch(storage, [
+			{
+				type: "task",
+				value: {
+					id: taskId,
+					conversationId: Number(ref.conversationId) as ConversationId,
+					kind: "test.abandoned-history",
+					version: 1,
+					input: null,
+					background: false,
+					abortRequested: false,
+					restarts: 4,
+					state: { status: "running", checkpoint: null },
 				},
-			],
-			BACKGROUND_CONTEXT,
-		);
+			},
+		]);
 		const original = "ORIGINAL-FIRST\n" + '中🙂\\\"\n'.repeat(24000) + "ORIGINAL-LAST\ud800";
 		const session = createSession(storage);
 		const entry = await session.commit(async (tx) => {
 			const id = Number(ref.conversationId) as ConversationId;
 			const live = await tx.doc(LiveDoc, id);
-			live.run = { taskId, inputs: [] };
+			live.run = { taskId, inputs: [], turns: 0 };
 			live.tools = [
 				{ callId: "saved-call", name: "saved-tool", status: "running", taskId, output: "SAVED-PROGRESS" },
 			];

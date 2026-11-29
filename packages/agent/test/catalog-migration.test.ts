@@ -5,7 +5,12 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import type { StoredDocument, StorageWrite, JsonObject } from "@earendil-works/pi-durable";
 import { createRuntime } from "../src/index.ts";
 import { runtimeFixture } from "./runtime-fixture.ts";
-import { blockSqliteWrites, readNativeDocument, readStorageText } from "./native-storage.ts";
+import {
+	blockSqliteWrites,
+	readNativeDocument,
+	readStorageText,
+	commitNativeBatch,
+} from "./native-storage.ts";
 
 const allow = () => {};
 
@@ -30,26 +35,23 @@ async function legacyCatalog(file: string, namespace: string, corrupt?: "fingerp
 	}
 	const storage = await openNodeSqliteStorage(file);
 	try {
-		await storage.commit(
-			[
-				{
-					type: "document.change",
-					id: catalog.record.id,
-					content: {
-						kind: "base",
-						version: 1,
-						value: {
-							version: catalog.value.version!,
-							members: catalog.value.members!,
-							options: { namespace, maxDeliveries: 2, maxPending: 2 },
-							deliveries,
-						},
+		await commitNativeBatch(storage, [
+			{
+				type: "document.change",
+				id: catalog.record.id,
+				content: {
+					kind: "base",
+					version: 1,
+					value: {
+						version: catalog.value.version!,
+						members: catalog.value.members!,
+						options: { namespace, maxDeliveries: 2, maxPending: 2 },
+						deliveries,
 					},
 				},
-				...retired,
-			],
-			BACKGROUND_CONTEXT,
-		);
+			},
+			...retired,
+		]);
 	} finally {
 		await storage.close(BACKGROUND_CONTEXT);
 	}

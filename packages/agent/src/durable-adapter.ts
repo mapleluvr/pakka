@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve, relative, isAbsolute, dirname, basename, toNamespacedPath } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
-import type { JsonValue as ChordJsonValue, JsonRepresentation } from "@earendil-works/chord";
+import type { JsonValue as ChordJsonValue, JsonRepresentation } from "@earendil-works/chord/json";
 import {
 	Harness,
 	createSession,
@@ -33,7 +33,6 @@ import {
 	type Tx,
 	type Registry,
 	type ConversationId,
-	watchEvents,
 	type Conversation,
 	type Submission,
 	type SubmissionId,
@@ -46,8 +45,7 @@ import {
 	type TaskId,
 	type ToolExecutionApi,
 	type ConversationOwnership,
-	type AgentEvent,
-	type AgentEventStream,
+	type CommitObservation,
 	type LiveState,
 	type UsageState,
 } from "@earendil-works/pi-durable";
@@ -69,9 +67,9 @@ import {
 	type Usage,
 	type Message,
 	type AssistantMessage,
-	type TSchema,
 } from "@earendil-works/pi-ai";
 import * as oac from "@earendil-works/pi-ai/api/openai-completions";
+import type { Schema } from "@earendil-works/pi-schema";
 import { copy, hash, json } from "./artifact-journal.ts";
 import { createArtifactHistoryReader } from "./artifact-history.ts";
 import type { HistoricalEntryInput, HistoricalEntryContent } from "./types.ts";
@@ -688,7 +686,8 @@ function previewState(
 			tools: (live?.tools ?? []).map((tool) => ({
 				callId: tool.callId,
 				name: tool.name,
-				status: tool.status,
+				// A parked tool remains in progress under the existing public DTO.
+				status: tool.status === "sleeping" || tool.status === "waiting" ? "running" : tool.status,
 				...(tool.taskId === undefined ? {} : { taskId: String(tool.taskId) }),
 				...(tool.output === undefined ? {} : { output: snippet(tool.output) }),
 				...(tool.droppedBytes === undefined ? {} : { droppedBytes: tool.droppedBytes }),
@@ -1219,7 +1218,7 @@ async function createAuxiliarySession(
 				}
 				const nativeTool = defineTool({
 					...outputTool,
-					parameters: outputTool.parameters as TSchema,
+					parameters: outputTool.parameters as Schema,
 					replay: "unsafe",
 					execute: async (_args, api, context) => {
 						try {
@@ -1343,7 +1342,7 @@ async function createAuxiliarySession(
 									)
 										throw new Error("Incomplete or normalized raw JSON");
 									json(call.arguments);
-									const parameters = { ...outputTool, parameters: outputTool.parameters as TSchema };
+									const parameters = { ...outputTool, parameters: outputTool.parameters as Schema };
 									if (
 										!isDeepStrictEqual(validateToolCall([parameters], structuredClone(call)), call.arguments)
 									)
@@ -2007,7 +2006,7 @@ export async function openStorageMaintenance(
 				const end = await kernel.closed;
 				await owner?.close();
 				// A failed kernel cannot prove that its last mutation was adopted; keep ownership for explicit recovery.
-				if (end.reason === "failed" || inspectionFailed)
+				if (end.kind === "failed" || inspectionFailed)
 					throw new Error("Maintenance storage outcome unknown; writer retained");
 				await release();
 			},
@@ -2018,7 +2017,7 @@ export async function openStorageMaintenance(
 			try {
 				await session.close(BACKGROUND_CONTEXT);
 				const end = await session.closed;
-				safe = end.reason === "closed";
+				safe = end.kind === "closed";
 			} catch {
 				safe = false;
 			}
@@ -3327,7 +3326,7 @@ export class DurableAdapter {
 	#control: AdapterControl;
 	#options: HostOptions;
 	#rawModels: Models;
-	#stream: AgentEventStream | undefined;
+	#liveObservation: CommitObservation | undefined;
 	#lazyObservation = false;
 	#executionCacheLoaded = false;
 	#statusUnsubscribe: (() => void) | undefined;
@@ -3337,6 +3336,7 @@ export class DurableAdapter {
 	#previewPages = new Map<string, { value: ConversationSnapshot; bytes: number }>();
 	#previewPagesBytes = 0;
 	#previewVersion = 0;
+	#liveVersion = 0;
 	#run: Promise<void> | undefined;
 	#primary: string | undefined;
 	#runScope: RunScopeToken | undefined;
@@ -3786,12 +3786,20 @@ export class DurableAdapter {
 					state: savedRuntime!,
 					closed: false,
 				};
-				adapter.#managed.unsubscribe = harness.subscribeCommits((publication) => {
-					adapter.#previewVersion++;
-					for (const change of publication.changes)
-						if (change.type === "document" && change.record.kind === "pakka.runtime" && change.value)
-							adapter.#managed!.state = change.value as RuntimeRecord;
+				const observation = harness.observeCommits({
+					advance: (publication) => {
+						adapter.#previewVersion++;
+						for (const change of publication.changes)
+							if (
+								change.type === "document" &&
+								change.kind === "change" &&
+								change.record.kind === "pakka.runtime"
+							)
+								adapter.#managed!.state = change.value as RuntimeRecord;
+					},
+					end: () => {},
 				});
+				adapter.#managed.unsubscribe = () => observation.detach();
 			}
 
 			for (const def of options.inference?.models ?? []) {
@@ -4014,7 +4022,7 @@ export class DurableAdapter {
 		};
 		const nativeTools = (options.execution?.tools ?? []).map((name) => {
 			const tool = factories[name]();
-			return defineTool<TSchema>({
+			return defineTool<Schema>({
 				...tool,
 				execute: async (args, api, context) => {
 					const adapter = resolveAdapter(api.conversationId);
@@ -4040,7 +4048,7 @@ export class DurableAdapter {
 						name: tool.name,
 						description: tool.description,
 						// SAFETY: bootstrap tool parameters are JSON Schema; Durable validates arguments before execute.
-						parameters: tool.parameters as unknown as TSchema,
+						parameters: tool.parameters as Schema,
 						execute: async (args, api, context) => {
 							const adapter = resolveAdapter(api.conversationId);
 							const result = await adapter.#invokeExecutionTool(api, context, (invocation) =>
@@ -4462,7 +4470,8 @@ export class DurableAdapter {
 					this.#validateReference(ref);
 					check();
 				});
-				return this.#previewVersion;
+				const route = this.#routes.get(conversationId(ref.conversationId));
+				return this.#previewVersion + (route ? route.#liveVersion : 0);
 			},
 			prepareExecution: async (ref: ConversationRef, check: () => void) => {
 				const authorize = () =>
@@ -4654,7 +4663,7 @@ export class DurableAdapter {
 					tools: (live?.tools ?? []).map((tool) => ({
 						callId: tool.callId,
 						name: tool.name,
-						status: tool.status,
+						status: tool.status === "sleeping" || tool.status === "waiting" ? "running" : tool.status,
 						...(tool.taskId === undefined ? {} : { taskId: String(tool.taskId) }),
 						...(tool.output === undefined ? {} : { output: tool.output }),
 					})),
@@ -4749,7 +4758,7 @@ export class DurableAdapter {
 		authorize();
 		const route = this.#routes.get(conversationId(ref.conversationId));
 		if (!route || route.#disposed) throw new MutationDenied("Conversation observation is not bound");
-		const version = this.#previewVersion;
+		const version = this.#previewVersion + route.#liveVersion;
 		const key = JSON.stringify([ref, options, version]);
 		const cached = this.#previewPages.get(key);
 		if (cached) {
@@ -4811,7 +4820,7 @@ export class DurableAdapter {
 		};
 		const measured = Buffer.byteLength(JSON.stringify(page), "utf8");
 		if (measured > maxBytes) throw new MutationDenied("Conversation preview byte capacity exceeded");
-		if (version === this.#previewVersion && measured <= 2 * 1024 * 1024) {
+		if (version === this.#previewVersion + route.#liveVersion && measured <= 2 * 1024 * 1024) {
 			for (; this.#previewPagesBytes + measured > 2 * 1024 * 1024 && this.#previewPages.size; ) {
 				const oldest = this.#previewPages.entries().next().value;
 				if (!oldest) break;
@@ -6570,7 +6579,8 @@ export class DurableAdapter {
 								{},
 								{ ownership: { kind: "conversation" }, conversationId: to },
 							);
-							live.run = { taskId, inputs: [sub.id] };
+							live.run = { taskId, inputs: [sub.id], turns: 0, first: entry.id };
+							delete live.runFailure;
 						}
 						checkAuthority(check);
 						const record: StoredDelivery = { id, spec, fingerprint, submissionId, at: Date.now() };
@@ -6729,30 +6739,18 @@ export class DurableAdapter {
 
 	async #initStream(): Promise<void> {
 		this.#statusUnsubscribe?.();
-		this.#statusUnsubscribe = undefined;
+		this.#liveObservation?.detach();
+		this.#liveObservation = undefined;
 		const epoch = ++this.#statusEpoch;
-		if (this.#stream) {
-			await this.#stream.stop().catch(() => {});
-			this.#stream = undefined;
-		}
-		if (this.#lazyObservation) {
-			// Subscribe first, then acquire only pi.live. A later committed live revision wins the seed race.
-			// No watchEvents/viewState mount: those intentionally hydrate the full active transcript.
-			const id = this.#conversation.id;
-			let liveRevision = 0;
-			this.#statusUnsubscribe = this.#harness.subscribeCommits((publication) => {
-				if (this.#disposed || epoch !== this.#statusEpoch) return;
+		const id = this.#conversation.id;
+		const current = () => !this.#disposed && epoch === this.#statusEpoch;
+		// Receipts follow only stored commits; deferred progress never proves a durable write.
+		const commits = this.#harness.observeCommits({
+			advance: (publication) => {
+				if (!current()) return;
 				let changed = false;
 				for (const change of publication.changes) {
-					if (
-						change.type === "document" &&
-						change.conversationId === id &&
-						change.record.kind === "pi.live"
-					) {
-						liveRevision++;
-						const live = change.value as LiveState | null;
-						this.#activeRuns = live?.run === undefined ? 0 : 1;
-					} else if (change.type === "entry" && change.value.conversationId === id) changed = true;
+					if (change.type === "entry" && change.value.conversationId === id) changed = true;
 					else if (change.type === "submission" && change.value.conversationId === id)
 						this.#observeSubmission(change.value);
 					else if (
@@ -6766,31 +6764,32 @@ export class DurableAdapter {
 					}
 				}
 				if (changed) this.#notify({ type: "changed" });
-			});
-			const revision = liveRevision;
-			const live = await this.#harness.snapshot(LiveDoc, id, BACKGROUND_CONTEXT);
-			if (epoch === this.#statusEpoch && liveRevision === revision)
-				this.#activeRuns = live?.run === undefined ? 0 : 1;
+			},
+			end: () => {},
+		});
+		this.#statusUnsubscribe = () => commits.detach();
+		// Observe pi.live without hydrating a cold Conversation's transcript.
+		let advanced = false;
+		const live = await this.#harness.observeDoc(
+			LiveDoc,
+			id,
+			{
+				advance: (call) => {
+					if (!current() || call.kind !== "value") return;
+					advanced = true;
+					this.#liveVersion++;
+					this.#activeRuns = call.retired || call.value.run === undefined ? 0 : 1;
+				},
+				end: () => {},
+			},
+			BACKGROUND_CONTEXT,
+		);
+		if (!current()) {
+			live?.detach();
 			return;
 		}
-		this.#stream = await watchEvents(this.#harness, this.#conversation.id, BACKGROUND_CONTEXT);
-		this.#stream.start(async (batch) => {
-			for (const event of batch) this.#handleEvent(event);
-		});
-	}
-
-	#handleEvent(event: AgentEvent): void {
-		if (event.type === "run_start") {
-			this.#activeRuns++;
-		} else if (event.type === "run_end") {
-			if (this.#activeRuns > 0) this.#activeRuns--;
-		} else if (event.type === "message_end" || event.type === "entry_appended") {
-			this.#notify({ type: "changed" });
-		} else if (event.type === "task_failed") {
-			this.markFailed(new Error(event.message));
-		} else if (event.type === "submission") {
-			this.#observeSubmission(event.record);
-		}
+		this.#liveObservation = live;
+		if (!advanced) this.#activeRuns = live?.value.run === undefined ? 0 : 1;
 	}
 
 	#observeSubmission(sub: Awaited<ReturnType<Submission["status"]>>): void {
@@ -7429,7 +7428,7 @@ export class DurableAdapter {
 		check();
 		const model = { ...definition.model, maxTokens: Math.min(cap, definition.model.maxTokens) };
 		const outputTool = request.outputTool
-			? { ...request.outputTool, parameters: request.outputTool.parameters as TSchema }
+			? { ...request.outputTool, parameters: request.outputTool.parameters as Schema }
 			: undefined;
 		const response = this.#rawModels.streamSimple(
 			model,
@@ -7866,10 +7865,8 @@ export class DurableAdapter {
 		this.#statusEpoch++;
 		this.#statusUnsubscribe?.();
 		this.#statusUnsubscribe = undefined;
-		if (this.#stream) {
-			await this.#stream.stop().catch(() => {});
-			this.#stream = undefined;
-		}
+		this.#liveObservation?.detach();
+		this.#liveObservation = undefined;
 		await this.#conversation.abort(BACKGROUND_CONTEXT).catch(() => {});
 		await this.#closeExecution();
 		this.#previewEntries.clear();

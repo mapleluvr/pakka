@@ -873,3 +873,34 @@ Pakka `readStoredConversation` 在 adapter 内持有原生对象，核对确认�
 ### 失效与接续
 
 SDK/cohort/hash、只读连接/事务/关闭、schema/分叉/EntryArchive/document 物化或 Pakka 来源/权限/版本关联变化时，重跑受影响原生与安装路径并追加条目。上游提供等价公开 reader 且保留既有 generation/EntryArchive 契约、同一组实际消费检查通过后，才替换此源补丁；不手改已安装依赖，不把这些结果外推到不同版本或部署组合。
+
+
+## 条目 DURABLE-2026-11-28-18：Pi 1.7 配对与 Chord 公共只读连接
+
+- ID: DURABLE-2026-11-28-18；related `DURABLE-2026-11-15-17`，保留此前条目。
+- 基线/升级：Pakka `6a091a8c167f477ecda0f7c358d974a7b5d804dc` 的 Pi `1.4.0` / Durable `1.4.0-pakka.4` → Pi `1.7.0` / Durable `1.7.0-pakka.1`；上游 `fb0fe823539f6d04850f6e34748c01f01f212e1f`。
+- 状态：本地配对构建与验证；具体执行范围及限制见[验证记录](verification/DURABLE-1.7.0.md)。本轮未推送、合并或发布 npm。
+- 影响面：generation 门禁与结算、group commit、EntryArchive、Reader、活动观察、原生 Task/LiveDoc 迁移、维护终态及 Pi Schema 类型入口。
+- 归档：[1.7.0-pakka.1](../packages/agent/vendor/earendil-works-pi-durable-1.7.0-pakka.1.tgz)，SHA-256 `823d098b3132cdf42099521c78af7f35f3c4f4090cdeaa9a97756fedfda6f37c`，lock integrity `sha512-cjebCTiHN+tYuUafQip0hT+NlwlsxE3sojrQnuq4bN7rXevtwlWSxITK72C2hf7+ER8+TP0Zu6YtYyTbxn1sLg==`；source patch 和 build lock 见 [artifact](../patches/pi-durable/1.7.0-pakka.1/artifact.json)。Pi AI integrity 为 `sha512-iKryMlUYniwWbU7YU0uS7W0+cGd9c6oJ6PzRLOn8j4+1njG4c+BQq1cNawctx/npDqGeOx8ME7Gkgl6K6arPuw==`。
+- 环境：Windows x64、Node `24.15.0`、npm `11.12.1`、TypeScript `7.0.2`；隔离配置与本地确定性 HTTP provider。
+
+### 实际变化与边界
+
+安装态对照中，普通 `beforeProviderRequest` 抛错会产生 extension_error，但仍发送一次 HTTP；传入只读 Chord 连接的 `SqliteStorage.open` 仍试图初始化写入并拒绝。因此继续保留 generation block/check/settlement、EntryArchive、独立 Reader 三项能力。Chord 1.7 已公开只读连接、读事务与无 checkpoint 关闭，Reader 改用这些能力，移除旧 companion。
+
+实际依赖变化：
+
+```diff
+-"@earendil-works/pi-durable": "file:vendor/earendil-works-pi-durable-1.4.0-pakka.4.tgz",
++"@earendil-works/pi-durable": "file:vendor/earendil-works-pi-durable-1.7.0-pakka.1.tgz",
+```
+
+Pakka 移除 `watchEvents` 消费，将 `subscribeCommits` 改为 `observeCommits`，仅以 stored commit 识别持久回执；`observeDoc(LiveDoc)` 接纳内存进度并推动预览版本。两段真实流式响应复现了仅按 stored commit 失效缓存时第二段不刷新的问题；独立活动版本修正后通过。sleeping/waiting 映射为现有公共 DTO 的 running。MAS 启动 Generation 设置 `turns: 0` 和首 Entry，并清除旧 runFailure；策略拒绝保留新的原生 runFailure。
+
+真实旧版本生成的 Session 在停止后保全完整库，再由新源码构建及仓外安装各验证一次。已结束历史保留原 Session 身份且没有重放；中断的 unsafe 工具只在旧进程执行一次，升级后保存中断结果；已落盘的 Steering/Follow-up 保留 submission ID 并完成，答案引用可读。初次探针把 SDK 的 queued 返回误当成落盘，纠正后先核对持久快照再中断；不改变产品提交语义。升级后继续提交的新输入正常完成。
+
+### 验证与接续
+
+`npm run build:durable-patch -- docs/.temp/upstream 1.7.0-pakka.1`：原生 17 文件/361 项、独立安装 3 文件/11 项与声明检查通过。Pakka build/check、release、安装组合及原始失败/复验的实际结果见[验证记录](verification/DURABLE-1.7.0.md)；本地证据包保留完整输出，不上传仓库。
+
+版本、导出、锁与归档身份，或 group commit、payload hook、Reader/EntryArchive、任务恢复与观察语义改变时，需重跑受影响路径并追加账本。旧安装回退须使用对应升级前的数据副本；SQLite schema 一致不代表旧 Harness 可以接管已由新版本推进的数据。
