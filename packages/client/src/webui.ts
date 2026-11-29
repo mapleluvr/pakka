@@ -56,6 +56,7 @@ const kinds: { readonly [K in keyof WebUiResults]: WebUiResults[K]["kind"] } = {
 	"model-connections.validate": "model-validation",
 	"model-connections.write": "model-configuration-receipt",
 	"model-connections.lookup": "model-configuration-operation",
+	"model-reference.read": "model-reference",
 	"model-catalog.read": "model-catalog",
 	"model-catalog.refresh": "model-catalog-refresh",
 	"model-defaults.read": "model-defaults",
@@ -278,6 +279,13 @@ function correlate(command: WebUiCommand, result: WebUiResult, personId: string 
 				result.receipt.defaults.model?.id === original.model?.id)
 		);
 	}
+	if (command.op === "model-reference.read" && result.kind === "model-reference")
+		return (
+			result.page.query === (command.query.query ?? "") &&
+			result.page.provider === (command.query.provider ?? "") &&
+			result.page.offset === (command.query.offset ?? 0) &&
+			(!command.query.revision || result.page.revision === command.query.revision)
+		);
 	if (command.op === "model-catalog.read" && result.kind === "model-catalog")
 		return (
 			(command.query.revision === undefined || command.query.revision === result.page.revision) &&

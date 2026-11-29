@@ -1,3 +1,4 @@
+import { isAbsolute, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import {
 	StoredHistoryReadRefusal,
@@ -19,7 +20,7 @@ import type {
 	PocketWorkspace,
 	PocketWorkspaceClient,
 } from "@pakka/server/pocket";
-import { resolveDirectory, listDirectories } from "@pakka/server/pocket";
+import { resolveDirectory, listDirectories, directoryWithin } from "@pakka/server/pocket";
 
 export type ManagedSession = PocketManagedSession;
 export interface SessionCreation {
@@ -28,6 +29,7 @@ export interface SessionCreation {
 	readonly cwd: string;
 }
 interface Registration extends SessionCreation {
+	bootstrap?: { cwd: string; cwdRoots: string[] };
 	id: string;
 	actorId: string;
 	fingerprint: string;
@@ -73,7 +75,7 @@ function decode(data: JsonObject, version: number): Registration[] {
 	if (version === 0 && Object.keys(data).length === 0) return [];
 	if (
 		Object.keys(data).sort().join(",") !== "registrations,schema" ||
-		data.schema !== 1 ||
+		(data.schema !== 1 && data.schema !== 2) ||
 		!Array.isArray(data.registrations) ||
 		data.registrations.length > 31
 	)
@@ -84,7 +86,10 @@ function decode(data: JsonObject, version: number): Registration[] {
 			!raw ||
 			typeof raw !== "object" ||
 			Array.isArray(raw) ||
-			Object.keys(raw).sort().join(",") !== "actorId,cwd,fingerprint,id,name,requestId,status" ||
+			Object.keys(raw)
+				.filter((key) => !(data.schema === 2 && key === "bootstrap"))
+				.sort()
+				.join(",") !== "actorId,cwd,fingerprint,id,name,requestId,status" ||
 			!uuid(raw.id) ||
 			!id(raw.actorId) ||
 			!id(raw.requestId) ||
@@ -97,7 +102,25 @@ function decode(data: JsonObject, version: number): Registration[] {
 			!["ready", "unknown"].includes(String(raw.status))
 		)
 			throw Error("Invalid managed Session registration");
+		const fixed = raw.bootstrap;
+		const path = (v: unknown): v is string =>
+			typeof v === "string" && v.length <= 8192 && isAbsolute(v) && !/[\x00-\x1f\x7f]/.test(v);
+		if (
+			fixed !== undefined &&
+			(!fixed ||
+				typeof fixed !== "object" ||
+				Array.isArray(fixed) ||
+				Object.keys(fixed).sort().join(",") !== "cwd,cwdRoots" ||
+				!path(fixed.cwd) ||
+				!Array.isArray(fixed.cwdRoots) ||
+				!fixed.cwdRoots.length ||
+				fixed.cwdRoots.length > 64 ||
+				!fixed.cwdRoots.every(path) ||
+				!directoryWithin(fixed.cwd, fixed.cwdRoots))
+		)
+			throw Error("Invalid managed Session bootstrap");
 		rows.push({
+			...(fixed === undefined ? {} : { bootstrap: { cwd: fixed.cwd, cwdRoots: [...fixed.cwdRoots] } }),
 			id: raw.id,
 			actorId: raw.actorId,
 			requestId: raw.requestId,
@@ -117,8 +140,9 @@ function decode(data: JsonObject, version: number): Registration[] {
 
 function registryData(rows: readonly Registration[]): JsonObject {
 	return {
-		schema: 1,
+		schema: 2,
 		registrations: rows.map((row) => ({
+			...(row.bootstrap ? { bootstrap: row.bootstrap } : {}),
 			id: row.id,
 			actorId: row.actorId,
 			requestId: row.requestId,
@@ -140,6 +164,7 @@ export async function createManagedSessions(options: {
 		readonly id: string;
 		readonly cwd: string;
 		readonly reopen: boolean;
+		readonly cwdRoots?: readonly string[];
 	}) => Promise<Runtime>;
 	readonly workspaceFor: (runtime: Runtime) => PocketWorkspace;
 	/** Trusted source locator/reader; the Session directory validates registration and grant first. */
@@ -196,7 +221,37 @@ export async function createManagedSessions(options: {
 		check();
 		let opened: Runtime | undefined;
 		try {
-			opened = await options.open({ id: row.id, cwd: row.cwd, reopen: true });
+			opened = await options.open({ id: row.id, cwd: row.cwd, ...row.bootstrap, reopen: true });
+			check();
+			if (!row.bootstrap) {
+				// The legacy opener verified the original provenance, profile and roots fingerprints.
+				// A mutable Conversation configuration is not evidence of its bootstrap directory.
+				const canonical = await resolveDirectory(row.cwd, null);
+				check();
+				const cwdRoots = [...opened.directoryRoots()];
+				if (
+					resolve(row.cwd) === canonical &&
+					opened.profileChoices().some((profile) => profile.id === "default" && profile.cwd === canonical)
+				) {
+					const saved = await currentRows();
+					check();
+					const current = saved.rows.find((value) => value.id === row.id);
+					if (JSON.stringify(current) !== JSON.stringify(row)) throw Error("Session registration changed");
+					const data = registryData(
+						saved.rows.map((value) =>
+							value.id === row.id ? { ...value, bootstrap: { cwd: canonical, cwdRoots } } : value,
+						),
+					);
+					// A full legacy registry stays readable without rewriting or raising its bound.
+					if (Buffer.byteLength(JSON.stringify(data)) <= 65536)
+						await store.compareAndSet(saved.version, data, check);
+				} else if (
+					directoryWithin(canonical, runtime.directoryRoots(options.profiles)) ||
+					!cwdRoots.includes(canonical)
+				) {
+					throw Error("Legacy Session directory identity unavailable");
+				}
+			}
 			check();
 			remember(row, opened);
 		} catch {
@@ -236,7 +291,7 @@ export async function createManagedSessions(options: {
 		return Object.freeze({
 			id: row.id,
 			name: row.name,
-			cwd: row.cwd,
+			cwd: row.bootstrap?.cwd ?? row.cwd,
 			status,
 			...(problem ? { problem } : {}),
 		});
@@ -438,8 +493,16 @@ export async function createManagedSessions(options: {
 		defaults: creationDefaults,
 		directories: async (actor, input) => {
 			const defaults = await creationDefaults(actor);
-			return listDirectories(runtime.directoryRoots(options.profiles), defaults.cwd, input, () =>
-				checkCreate(actor),
+			const mode = people.mode();
+			return listDirectories(
+				mode.personal ? null : runtime.directorySelectionRoots(options.profiles),
+				defaults.cwd,
+				input,
+				() => {
+					checkCreate(actor);
+					if (people.mode().generation !== mode.generation)
+						throw new SessionCreationRefused("Directory scope changed");
+				},
 			);
 		},
 		create: (actor, raw) => {
@@ -452,19 +515,27 @@ export async function createManagedSessions(options: {
 				const prior = findOriginal(saved.rows, actorId, input);
 				if (prior) return publicRow(prior);
 				if (saved.rows.length >= 31) throw new SessionCreationRefused("Managed Session capacity reached");
-				await resolveDirectory(input.cwd, runtime.directoryRoots(options.profiles));
-				checkCreate(actor);
+				const mode = people.mode();
+				const roots = runtime.directorySelectionRoots(options.profiles);
+				const cwd = await resolveDirectory(input.cwd, mode.personal ? null : roots);
+				const admissionCheck = () => {
+					checkCreate(actor);
+					if (people.mode().generation !== mode.generation)
+						throw new SessionCreationRefused("Directory scope changed");
+				};
+				admissionCheck();
 				const row: Registration = {
 					...input,
+					bootstrap: { cwd, cwdRoots: directoryWithin(cwd, roots) ? [...roots] : [...roots, cwd] },
 					id: randomUUID(),
 					actorId,
 					fingerprint: digest(input),
 					status: "unknown",
 				};
-				await store.compareAndSet(saved.version, registryData([...saved.rows, row]), () =>
-					checkCreate(actor),
-				);
-				const opened = await options.open({ id: row.id, cwd: row.cwd, reopen: false });
+				const reserved = registryData([...saved.rows, row]);
+				decode(reserved, saved.version + 1); // Never persist a bootstrap the registry cannot reopen.
+				await store.compareAndSet(saved.version, reserved, admissionCheck);
+				const opened = await options.open({ id: row.id, cwd: row.cwd, ...row.bootstrap, reopen: false });
 				try {
 					remember(row, opened);
 				} catch (error) {

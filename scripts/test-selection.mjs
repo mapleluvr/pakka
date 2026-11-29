@@ -78,7 +78,8 @@ const lightFiles = new Set([
 export function light(file) {
 	return lightFiles.has(file);
 }
-// Notebook migration/unknown-CAS uses real Pi/SQLite: keep heavy, webui affected + release.
+// Notebook migration/unknown-CAS and personal-directories use real Pi/SQLite:
+// keep heavy, webui affected + release. Directory coverage includes Session reopen and authority.
 const scopes = {
 	// Shared DTO/runtime seams have dynamic consumers throughout the product.
 	protocol: () => true,

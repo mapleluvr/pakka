@@ -8,6 +8,7 @@ import type {
 import {
 	MasRequestDenied,
 	type Mas,
+	type MasClient,
 	type Member,
 	type SendSpec,
 	type MasConfigurationRequest,
@@ -38,11 +39,17 @@ export interface WorkbenchAuthority {
 }
 export interface MasWorkbenchClient {
 	canConfigure(ref: ConversationRef): boolean;
-	configure(ref: ConversationRef, profile: string, requestId?: string): Promise<WorkbenchMember>;
+	configure(
+		ref: ConversationRef,
+		profile: string,
+		requestId?: string,
+		expectedCwd?: string,
+	): Promise<WorkbenchMember>;
 	configureAgent(
 		ref: ConversationRef,
 		change: ConversationConfigurationChange,
 		requestId?: string,
+		expectedCwd?: string,
 	): Promise<WorkbenchMember>;
 	configurationReceipt(original: MasConfigurationRequest): Promise<CatalogConfigurationReceipt | null>;
 	view(): Promise<WorkbenchView>;
@@ -75,7 +82,11 @@ function denied(): never {
 }
 
 /** Pure controlled-service composition. This module neither starts a Web server nor installs model tools. */
-export function createMasWorkbench(options: { readonly mas: Mas; readonly runtime: Runtime }) {
+export function createMasWorkbench(options: {
+	readonly mas: Mas;
+	readonly runtime: Runtime;
+	readonly humanConfigurationMas?: Mas;
+}) {
 	const { mas, runtime } = options;
 	return Object.freeze({
 		bind(authority: WorkbenchAuthority): MasWorkbenchClient {
@@ -128,6 +139,33 @@ export function createMasWorkbench(options: { readonly mas: Mas; readonly runtim
 					);
 				if (!member || !rootOwned(member, members)) return denied();
 				return member;
+			};
+			// The trusted Conversation source alone receives the dedicated directory handle.
+			const withConfiguration = async (
+				ref: ConversationRef,
+				expectedCwd: string | undefined,
+				apply: (client: MasClient) => Promise<Member>,
+			) => {
+				const owned = authorizeOwner(ref);
+				const binding = {
+					principal: owned.owner,
+					source: null,
+					grants: ["configure"] as const,
+					initiator: { kind: "human" as const, id },
+				};
+				const lease = mas.connect(binding);
+				const service = expectedCwd !== undefined && options.humanConfigurationMas;
+				const writer = service ? service.connect(binding) : lease;
+				const member = await apply(
+					writer.withAuthority(() => {
+						lease.authorize("configure");
+						authorizeOwner(ref);
+					}),
+				);
+				if (service) await mas.view();
+				lease.authorize("configure");
+				authorizeOwner(member.ref);
+				return project(member, all());
 			};
 			const resourceSame = (a: ConversationRef, b: ConversationRef) =>
 				a.sessionId === b.sessionId && a.conversationId === b.conversationId;
@@ -349,33 +387,25 @@ export function createMasWorkbench(options: { readonly mas: Mas; readonly runtim
 						return false;
 					}
 				},
-				configure: async (ref: ConversationRef, profile: string, requestId?: string) => {
-					const owned = authorizeOwner(ref);
-					const client = mas
-						.connect({
-							principal: owned.owner,
-							source: null,
-							grants: ["configure"],
-							initiator: { kind: "human", id },
-						})
-						.withAuthority(() => authorizeOwner(ref));
-					return project(await client.configure(ref, profile, requestId), all());
+				configure: async (
+					ref: ConversationRef,
+					profile: string,
+					requestId?: string,
+					expectedCwd?: string,
+				) => {
+					return withConfiguration(ref, expectedCwd, (client) =>
+						client.configure(ref, profile, requestId, expectedCwd),
+					);
 				},
 				configureAgent: async (
 					ref: ConversationRef,
 					change: ConversationConfigurationChange,
 					requestId?: string,
+					expectedCwd?: string,
 				) => {
-					const owned = authorizeOwner(ref);
-					const client = mas
-						.connect({
-							principal: owned.owner,
-							source: null,
-							grants: ["configure"],
-							initiator: { kind: "human", id },
-						})
-						.withAuthority(() => authorizeOwner(ref));
-					return project(await client.configureAgent(ref, change, requestId), all());
+					return withConfiguration(ref, expectedCwd, (client) =>
+						client.configureAgent(ref, change, requestId, expectedCwd),
+					);
 				},
 				configurationReceipt: async (input: MasConfigurationRequest) => {
 					const original = structuredClone(input);

@@ -44,6 +44,8 @@ pakka-webui 的人类身份与权限由服务端绑定，浏览器请求按该�
 
 个人模式跳过人类 driver 领取、续期与接管，并在模式切换后使旧 driver 租约失效；原生输入队列、Steering/Follow-up、并发版本检查与原请求恢复继续生效。个人模式不装配人类聊天、提及、reaction、在场或 driver 管理，不发布其能力和事件；仅可核对历史原请求。协作模式恢复独立聊天入口以及原服务保存的聊天记录和聊天置顶。
 
+个人模式下本人可在新建 Session、创建或修改 Conversation 时选择主机上任意现存可访问目录；服务规范化 realpath 并在提交时检查当前身份和模式。选定 cwd 持久化，原 Session 重开继续生效。协作模式沿宿主 roots 范围选择。文件访问与执行隔离由 opt-in EI 独立承担；选择 cwd 不自动装配 EI 或扩大 Files 插件授权。
+
 ## Session 管理与个人导航
 
 一个 WebUI 身份可管理多个真实 Durable Session；每项各有独立 storage、writer、Runtime 和原生预算，服务按完整 Session/Conversation 地址路由。New Session 复用现有创建权限，稳定原请求登记与 native ready 确认分别核对；unknown 不自动初始化、解锁或重放。已有单 Session 的资源 grant 不向另一个 Session 的同号 Conversation 扩权。
@@ -93,3 +95,5 @@ Agent 贡献由可信启动明确批准 profiles，以 pi-durable 的公开 Regi
 顶部「我的输入」「笔记与置顶」为独立 SVG 图标按钮，有名称、提示与至少 44×44px 命中区。笔记与置顶分两页：宽屏（≥1280px）与阅读区并排，小桌面可移动，手机与搜索、输入记录共享单活动面板。关闭保留该 Conversation 的本地草稿；保存是显式操作。
 
 Note 拥有独立 ID、版本、正文、来源及归属信息；Pin 是可排序、按规范目标去重的关系。保存笔记不向 Agent 发送输入。置顶不复制目标正文；打开原消息或结果时以所读 Session/Conversation 的权限重新解析固定 Entry 与内容位置。笔记摘录是独立正文，已保存来源不可读并不禁止编辑本笔记。并发修改同一笔记保留本机草稿、原版与服务版，删除笔记同时移除它的 Pin。未确认提交只核对该对象原请求。
+
+目录授权按实际操作绑定 Runtime 采用的 canonical cwd；MAS 通过原所有者服务传递同一条件。管理子 Session 的原请求与初始目录、roots 分别保存。新登记的重开不跟随旧别名；旧登记的身份核验、可转换范围及资料不足的边界见[开发规范](../development/WEBUI-DEVELOPMENT.md#目录提交与子-session-重开)。

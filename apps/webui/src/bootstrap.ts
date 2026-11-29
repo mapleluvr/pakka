@@ -10,6 +10,8 @@ import {
 } from "@pakka/agent";
 import {
 	createPocketPeople,
+	resolveDirectory,
+	directoryWithin,
 	createPocketWorkspace,
 	createPocketCollaboration,
 	createPocketCredentials,
@@ -32,6 +34,11 @@ import { loadWebUiAssets, type WebUiArtifactSource } from "./assets.ts";
 import { defaultWebUiArtifact } from "./default-frontend.ts";
 export type { PocketServiceContext } from "./backend.ts";
 export { openProductModels, type ProductModelSource } from "./product-models.ts";
+async function childDirectoryRoots(cwd: string, roots: readonly string[]): Promise<readonly string[]> {
+	const canonical = await resolveDirectory(cwd, null);
+	// Legacy registrations did not store the fixed selection; Runtime must verify the original fingerprints.
+	return directoryWithin(canonical, roots) ? roots : [...roots, canonical];
+}
 export interface PocketProductOptions {
 	readonly runtime: RuntimeOptions;
 	/** Trusted native configuration service, never supplied through browser RPC. */
@@ -166,12 +173,15 @@ export async function startPocket(options: PocketProductOptions) {
 				namespace: "pocket.collaboration",
 			});
 		const personDefaults = createPersonModelDefaults({ runtime, people });
+		const selectionRoots = (ceiling: readonly string[] = profiles) =>
+			runtime.directorySelectionRoots(ceiling);
 		const workspaceFor = (runtime: Runtime) =>
 			createPocketWorkspace({
 				runtime,
 				people,
 				catalog: { namespace: "pocket.workspace", maxPending: 32 },
 				profileCeiling: () => profiles,
+				directoryRoots: selectionRoots,
 				creationDefaults: async (actor, input) => {
 					if (input.profile !== "default" || input.configuration?.model !== undefined) return undefined;
 					const value = await personDefaults.read(actor);
@@ -261,13 +271,15 @@ export async function startPocket(options: PocketProductOptions) {
 					},
 					query,
 				),
-			open: async ({ id, cwd, reopen }) => {
+			open: async ({ id, cwd, cwdRoots, reopen }) => {
+				if (cwdRoots && (await resolveDirectory(cwd, cwdRoots)) !== cwd)
+					throw Error("Fixed Session directory changed");
 				const child = await createRuntime({
 					...options.runtime,
 					observation: options.runtime.observation ?? "lazy",
 					dataDir: options.runtime.dataDir,
 					cwd,
-					cwdRoots: runtime.directoryRoots(profiles),
+					cwdRoots: cwdRoots ?? (await childDirectoryRoots(cwd, runtime.directoryRoots(profiles))),
 					reservedSessionId: id,
 					reopenSessionFile: reopen
 						? join(options.runtime.dataDir, "sessions", id, "main.sqlite")

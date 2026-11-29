@@ -747,6 +747,9 @@ export interface CatalogOptions {
 	readonly maxDeliveries?: number;
 	/** Maximum queued/placed deliveries per recipient, independent of retained history. */
 	readonly maxPending: number;
+	/** Trusted host admission may select any accessible cwd; caller checks still authorize each mutation.
+	 * Accepted directories are retained with the Conversation and survive reopening. Default: runtime roots. */
+	readonly directoryScope?: "host";
 }
 export type MemberLifetime = "persistent" | "temporary" | "task-bound" | "background";
 export interface ConversationCreation {
@@ -774,6 +777,8 @@ export interface CatalogSnapshot {
 	readonly members: readonly CatalogMember[];
 }
 export interface CatalogEnroll extends ConversationSpec {
+	/** Optional precondition on the effective explicit, inherited or profile directory of this member. */
+	readonly expectedCwd?: string;
 	/** Initial model/cwd, committed with the new Conversation; does not replace the base preset. */
 	readonly configuration?: ConversationConfigurationChange;
 	/** Inherit model/cwd only, without changing the approved base profile's tools or instructions. */
@@ -867,12 +872,15 @@ export interface RuntimeCatalog {
 		profile: string,
 		check: () => void,
 		request?: CatalogConfigurationIdentity,
+		expectedCwd?: string,
 	): Promise<CatalogMember>;
 	configureAgent(
 		ref: ConversationRef,
 		change: ConversationConfigurationChange,
 		check: () => void,
 		request?: CatalogConfigurationIdentity,
+		/** Canonical directory approved by the caller, independent of original request identity. */
+		expectedCwd?: string,
 	): Promise<CatalogMember>;
 	/** Exact original read; accepts its historical binding and never applies a configuration. */
 	configurationReceipt(
@@ -1020,6 +1028,8 @@ export interface Runtime {
 	modelAllowed(selection: string): boolean;
 	configuration(ref: ConversationRef): Promise<ConversationConfiguration>;
 	directoryRoots(profiles?: readonly string[]): readonly string[];
+	/** Native canonical selection roots fixed at startup, independent of legacy bootstrap spelling. */
+	directorySelectionRoots(profiles?: readonly string[]): readonly string[];
 	createConversation(spec: ConversationSpec): Promise<ConversationRef>;
 	catalog(options: CatalogOptions): RuntimeCatalog;
 	store(options: RuntimeStoreOptions): RuntimeStore;

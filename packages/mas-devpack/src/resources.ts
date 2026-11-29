@@ -70,18 +70,31 @@ export function masConversations(options: {
 					const value = await options.mas.lookupReceipt(id, current);
 					return !!value && value.source === null && value.principal === options.people.current(actor).id;
 				},
-				async configure(ref, profile, guard) {
-					return (await client(guard).configure(ref, profile)).ref;
+				async configure(ref, profile, guard, expectedCwd) {
+					return (await client(guard).configure(ref, profile, undefined, expectedCwd)).ref;
 				},
-				async configureAgent(ref, change, guard) {
-					return (await client(guard).configureAgent(ref, change)).ref;
+				checksExpectedCwd: true,
+				checksProfileCwd: true,
+				async configureAgent(ref, change, guard, expectedCwd) {
+					return (await client(guard).configureAgent(ref, change, undefined, expectedCwd)).ref;
 				},
-				async changeConfiguration(input, guard) {
+				async changeConfiguration(input, guard, expectedCwd) {
 					const original = structuredClone(input),
 						bound = client(guard);
 					if (original.selection.kind === "profile")
-						await bound.configure(original.target, original.selection.profile, original.requestId);
-					else await bound.configureAgent(original.target, original.selection.change, original.requestId);
+						await bound.configure(
+							original.target,
+							original.selection.profile,
+							original.requestId,
+							expectedCwd,
+						);
+					else
+						await bound.configureAgent(
+							original.target,
+							original.selection.change,
+							original.requestId,
+							expectedCwd,
+						);
 					const receipt = configurationReceipt(await bound.configurationReceipt(original));
 					if (!receipt) throw Error("MAS configuration receipt not confirmed");
 					return receipt;

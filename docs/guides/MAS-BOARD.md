@@ -39,3 +39,5 @@ Exchange filters 支持方向、模式、发起者和状态，Search 筛选可�
 使用 [DevPack API](../reference/MAS-DEVPack-API.md)的可选 facets 和 `masWorkbenchService`；模型工具由批准 profile 单独启用。只停用 WebUI 不删除 members、history 或已接纳工作。
 
 Conversation 归档/恢复和 MAS retirement 均保留持久历史。[MAS state](../state/mas.md)维护资源与观测关系，形成来路见[变更摘要](../changes/webui-and-mas.md)。
+
+需要让个人模式管理员选择 Runtime roots 之外的目录时，可信宿主用相同 Runtime、namespace 和 catalog 参数构造 `directoryScope: "host"` 的第二个 MAS，并作为 `humanConfigurationMas` 传给 `masWorkbenchService`。只有公共 Conversation 来源的受检目录配置走该 handle；它在原 MAS 捕获直接 owner 的 configure lease，并保留当前 People、owner 和目录检查。成功后刷新原 MAS，后续配置和原回执仍在同一工作台。未装配此参数的宿主沿用原 MAS 的目录范围。Board action、Agent、发送和 spawn 不因该装配取得额外目录能力。

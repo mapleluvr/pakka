@@ -4,6 +4,10 @@ Pakka 将 Pi Durable 的 Conversation、权限、持久化与 MAS 协作能力�
 
 ## 当前工作
 
+[模型配置参考](changes/model-reference.md)：管理者搜索独立 pi.dev 目录，核对并应用草稿；宿主按实际 Pi 版本获取兼容资料。[累计候选复验](verification/MODEL-CARD-CANDIDATE.md)覆盖目录、模型和默认前端装配。
+
+[个人工作目录](changes/personal-directories.md)：个人模式可选择主机可访问目录，Runtime 持久化精确选择，独立前端提供目录窗口；协作与 EI 边界保持独立。
+
 [Pi Durable 1.7.0](changes/durable-1-7-0.md)：迁移三项通用补丁能力，使用 Chord 公共只读接口；Pakka 观察与任务适配、旧 Session 升级及仓外消费已完成；全仓首轮与四份失败文件复验结果保存在[验证记录](verification/DURABLE-1.7.0.md)，接续见 [tasks](../openspec/changes/upgrade-durable-1-7-0/tasks.md)。
 
 [Conversation 笔记与置顶](changes/conversation-notebook.md)：顶部图标打开独立笔记和原文置顶；个人模式不装配人类聊天。当前固定应用要求 services 7 / workbench 3 / extensions 3。

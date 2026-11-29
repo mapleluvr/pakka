@@ -2107,6 +2107,16 @@ type RuntimeRecord = {
 		{ key: string; sessionId: string; conversationId: string; incarnation: string; profile: string }
 	>;
 };
+// Exact cwd admitted by a trusted catalog, committed alongside native configuration.
+const ConversationDirectoryDoc = defineDoc<{ cwd: string | null }>({
+	kind: "pakka.conversation-directory",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	checkpointWhen: () => true,
+	initial: () => ({ cwd: null }),
+});
 const RuntimeDoc = defineDoc<RuntimeRecord>({
 	kind: "pakka.runtime",
 	version: 3,
@@ -2471,6 +2481,8 @@ interface ManagedState {
 	profiles: Map<string, HostOptions>;
 	profileHashes: Record<string, string>;
 	cwdRoots: readonly string[];
+	selectionRoots: readonly string[];
+	profileSelectionRoots: ReadonlyMap<string, string>;
 	explicitCwdRoots: boolean;
 	contextSources: readonly RuntimeContextSource[];
 	jobTasks: Map<string, { definition: RuntimeJobDefinition; task: ReturnType<typeof backendJobTask> }>;
@@ -2496,6 +2508,8 @@ export interface ManagedAdapterPort {
 	optionsFor(ref: ConversationRef): Promise<HostOptions>;
 	configuration(ref: ConversationRef): Promise<ConversationConfiguration>;
 	directoryRoots(profiles?: readonly string[]): readonly string[];
+	/** Native canonical selection roots fixed at startup, independent of legacy bootstrap spelling. */
+	directorySelectionRoots(profiles?: readonly string[]): readonly string[];
 	validateReference(ref: ConversationRef): void;
 	createConversation(spec: ConversationSpec): Promise<ConversationRef>;
 	catalog(options: CatalogOptions): RuntimeCatalog;
@@ -2603,11 +2617,15 @@ function prepareContextSources(
 		}),
 	);
 }
-function approvedDirectory(value: unknown, roots?: readonly string[]): string {
+function approvedDirectory(
+	value: unknown,
+	roots?: readonly string[],
+	canonicalize: (path: string) => string = realpathSync.native,
+): string {
 	if (typeof value !== "string" || !isAbsolute(value) || value.length > 8192 || /[\x00-\x1f\x7f]/.test(value))
 		throw new MutationDenied("Unapproved working directory");
 	try {
-		const path = realpathSync(value);
+		const path = canonicalize(value);
 		if (
 			!statSync(path).isDirectory() ||
 			(roots &&
@@ -3439,14 +3457,18 @@ export class DurableAdapter {
 				managedOptions.cwdRoots.length > 64)
 		)
 			throw new Error("Invalid approved directory roots");
+		// Preserve the original bootstrap spelling used by the stored @cwdRoots fingerprint.
 		const cwdRoots = [
 			...new Set(
 				(managedOptions?.cwdRoots ?? [...profiles.values()].map((profile) => profile.cwd)).map((path) =>
-					approvedDirectory(path),
+					approvedDirectory(path, undefined, realpathSync),
 				),
 			),
 		];
-		for (const profile of profiles.values()) approvedDirectory(profile.cwd, cwdRoots);
+		const selectionRoots = [...new Set(cwdRoots.map((root) => approvedDirectory(root)))];
+		const profileSelectionRoots = new Map(
+			[...profiles].map(([id, profile]) => [id, approvedDirectory(profile.cwd, selectionRoots)]),
+		);
 		const approvedHashes = Object.fromEntries(
 			[...profiles].map(([id, profile]) => [id, profileHash(profile, contextSources, id, agentFacets)]),
 		);
@@ -3770,6 +3792,8 @@ export class DurableAdapter {
 					profiles,
 					profileHashes: hashes,
 					cwdRoots,
+					selectionRoots,
+					profileSelectionRoots,
 					explicitCwdRoots: managedOptions.cwdRoots !== undefined,
 					contextSources,
 					jobTasks,
@@ -4192,6 +4216,11 @@ export class DurableAdapter {
 		);
 		if (!conversation) throw new Error("Managed Conversation is missing");
 		const agent = await conversation.agent(BACKGROUND_CONTEXT);
+		const directory = await this.#harness.snapshot(
+			ConversationDirectoryDoc,
+			conversationId(ref.conversationId),
+			BACKGROUND_CONTEXT,
+		);
 		this.#validateReference(ref);
 		if (
 			!profile.models &&
@@ -4209,7 +4238,7 @@ export class DurableAdapter {
 			...profile,
 			model: selected,
 			thinkingLevel: agent.thinkingLevel,
-			cwd: approvedDirectory(agent.cwd, managed.cwdRoots),
+			cwd: approvedDirectory(agent.cwd, directory?.cwd === agent.cwd ? undefined : managed.selectionRoots),
 		};
 	}
 	async #budgetRead<T>(check: () => void, read: () => Promise<T>): Promise<T> {
@@ -4433,12 +4462,26 @@ export class DurableAdapter {
 								...new Set(
 									[...managed.profiles]
 										.filter(([id]) => !ids || ids.includes(id))
-										.map(([, profile]) => approvedDirectory(profile.cwd)),
+										.map(([, profile]) => approvedDirectory(profile.cwd, undefined, realpathSync)),
 								),
 							],
 				);
 			},
 			validateReference: (ref: ConversationRef) => this.#validateReference(ref),
+			directorySelectionRoots: (ids?: readonly string[]) => {
+				const managed = this.#managedReady();
+				return copy(
+					managed.explicitCwdRoots
+						? managed.selectionRoots
+						: [
+								...new Set(
+									[...managed.profileSelectionRoots]
+										.filter(([id]) => !ids || ids.includes(id))
+										.map(([, root]) => root),
+								),
+							],
+				);
+			},
 			catalog: (options: CatalogOptions) => this.#catalog(options),
 			store: (options: RuntimeStoreOptions) => this.#store(options),
 			records: (options: RuntimeRecordsOptions) => this.#records(options),
@@ -5637,6 +5680,10 @@ export class DurableAdapter {
 			rawOptions.maxPending <= 0
 		)
 			throw new Error("Invalid finite catalog options");
+		if (rawOptions.directoryScope !== undefined && rawOptions.directoryScope !== "host")
+			throw new Error("Invalid catalog directory scope");
+		const directoryRoots =
+			rawOptions.directoryScope === "host" ? undefined : this.#managedReady().selectionRoots;
 		const options = copy({ namespace: rawOptions.namespace, maxPending: rawOptions.maxPending });
 		const seed = { ...options };
 		const optionsMatch = (state: Readonly<CatalogRecord>) => {
@@ -6079,8 +6126,7 @@ export class DurableAdapter {
 							throw new Error("Invalid initial configuration");
 						if (configuration.model !== undefined && !this.#approvedModel(configuration.model))
 							throw new Error("Unconfigured initial model");
-						if (configuration.cwd !== undefined)
-							approvedDirectory(configuration.cwd, this.#managedReady().cwdRoots);
+						if (configuration.cwd !== undefined) approvedDirectory(configuration.cwd, directoryRoots);
 						if (
 							configuration.thinkingLevel !== undefined &&
 							!this.#approvedThinking(
@@ -6099,6 +6145,7 @@ export class DurableAdapter {
 						source: s.source ? copy(s.source) : undefined,
 						invocation: s.invocation,
 						fork: s.fork ? copy(s.fork) : undefined,
+						expectedCwd: s.expectedCwd,
 						inherit: s.inherit ? copy(s.inherit) : undefined,
 						configuration,
 					};
@@ -6145,11 +6192,18 @@ export class DurableAdapter {
 								: "";
 							if (agent.model ? !this.#approvedModel(selection) : !this.#options.models)
 								throw new MutationDenied("Unapproved inherited model");
+							const directory = await tx.doc(
+								ConversationDirectoryDoc,
+								conversationId(inheritedRef.conversationId),
+							);
 							inherited.set(spec.key, {
 								model: agent.model
 									? { provider: agent.model.provider, modelId: agent.model.modelId }
 									: undefined,
-								cwd: approvedDirectory(agent.cwd, this.#managedReady().cwdRoots),
+								cwd: approvedDirectory(
+									agent.cwd,
+									directory.cwd === agent.cwd ? undefined : this.#managedReady().selectionRoots,
+								),
 								thinkingLevel: agent.thinkingLevel,
 							});
 						}
@@ -6207,13 +6261,20 @@ export class DurableAdapter {
 						const extension = this.#registry!.snapshot().extension(
 							spec.profile === "default" ? "pakka-core-extension" : "pakka-profile-" + spec.profile,
 						)!;
+						const selectedCwd =
+							spec.configuration?.cwd === undefined
+								? inherited.get(spec.key)?.cwd
+								: approvedDirectory(spec.configuration.cwd, directoryRoots);
+						const cwd = selectedCwd ?? approvedDirectory(profile.cwd, directoryRoots);
+						if (spec.expectedCwd !== undefined && cwd !== spec.expectedCwd)
+							throw new MutationDenied("Directory changed");
 						await configure(tx, created.id, {
 							model: modelReference(profile, profile.model),
 							extensions: [extension],
 							instructions: profile.systemPrompt,
 							thinkingLevel: profile.thinkingLevel,
-							cwd: profile.cwd,
 							...(inherited.get(spec.key) ?? {}),
+							cwd,
 							...(spec.configuration?.model === undefined
 								? {}
 								: {
@@ -6222,10 +6283,13 @@ export class DurableAdapter {
 							...(spec.configuration?.thinkingLevel === undefined
 								? {}
 								: { thinkingLevel: spec.configuration.thinkingLevel }),
-							...(spec.configuration?.cwd === undefined
-								? {}
-								: { cwd: approvedDirectory(spec.configuration.cwd, this.#managedReady().cwdRoots) }),
 						});
+						if (selectedCwd !== undefined) {
+							const directory = await tx.doc(ConversationDirectoryDoc, created.id);
+							if (approvedDirectory(selectedCwd) !== selectedCwd)
+								throw new MutationDenied("Directory changed");
+							directory.cwd = selectedCwd;
+						}
 						const ref = {
 							key: resourceKey,
 							sessionId: this.#sessionId,
@@ -6252,6 +6316,9 @@ export class DurableAdapter {
 						members.push(member);
 					}
 					checkAuthority(check);
+					for (const { expectedCwd } of specs)
+						if (expectedCwd !== undefined && approvedDirectory(expectedCwd, directoryRoots) !== expectedCwd)
+							throw new MutationDenied("Directory changed");
 					state.version++;
 					return copy(members);
 				});
@@ -6264,6 +6331,7 @@ export class DurableAdapter {
 				raw: ConversationConfigurationChange,
 				check: () => void,
 				request?: CatalogConfigurationIdentity,
+				expectedCwd?: string,
 			) => {
 				let committed = false;
 				try {
@@ -6277,8 +6345,7 @@ export class DurableAdapter {
 						});
 					checkAuthority(check);
 					validateRef(ref);
-					const change = copy(raw),
-						managed = this.#managedReady();
+					const change = copy(raw);
 					const route = this.#routes.get(conversationId(ref.conversationId));
 					if (!route || route.#disposed || route.#failedReason) throw new MutationDenied("Member not ready");
 					if (
@@ -6294,7 +6361,7 @@ export class DurableAdapter {
 					)
 						throw new MutationDenied("Unapproved configuration change");
 					const cwd = Object.hasOwn(change, "cwd")
-						? approvedDirectory(change.cwd, managed.cwdRoots)
+						? approvedDirectory(change.cwd, directoryRoots)
 						: undefined;
 					const configured = await this.#persist(async (tx) => {
 						const state = await mutableState(tx, check),
@@ -6310,7 +6377,10 @@ export class DurableAdapter {
 						)
 							throw new MutationDenied("Configure requires active idle member");
 						checkAuthority(check);
-						if (cwd !== undefined && approvedDirectory(cwd, managed.cwdRoots) !== cwd)
+						if (
+							(expectedCwd !== undefined && expectedCwd !== cwd) ||
+							(cwd !== undefined && approvedDirectory(cwd, directoryRoots) !== cwd)
+						)
 							throw new MutationDenied("Directory changed");
 						await configure(tx, to, {
 							...(change.model !== undefined
@@ -6321,6 +6391,7 @@ export class DurableAdapter {
 							...(cwd !== undefined ? { cwd } : {}),
 							...(change.thinkingLevel !== undefined ? { thinkingLevel: change.thinkingLevel } : {}),
 						});
+						if (cwd !== undefined) (await tx.doc(ConversationDirectoryDoc, to)).cwd = cwd;
 						checkAuthority(check);
 						const next = { ...ref, incarnation: randomUUID() };
 						await retainConfiguration(tx, original, next);
@@ -6351,6 +6422,7 @@ export class DurableAdapter {
 				profileId: string,
 				check: () => void,
 				request?: CatalogConfigurationIdentity,
+				expectedCwd?: string,
 			) => {
 				let committed = false;
 				try {
@@ -6385,27 +6457,33 @@ export class DurableAdapter {
 						const extension = this.#registry!.snapshot().extension(
 							profileId === "default" ? "pakka-core-extension" : "pakka-profile-" + profileId,
 						)!;
+						const cwd = approvedDirectory(profile.cwd, directoryRoots);
+						if (expectedCwd !== undefined && expectedCwd !== cwd)
+							throw new MutationDenied("Directory changed");
 						await configure(tx, to, {
 							model: modelReference(profile, profile.model),
 							extensions: [extension],
 							instructions: profile.systemPrompt,
 							thinkingLevel: profile.thinkingLevel,
-							cwd: profile.cwd,
+							cwd,
 						});
+						(await tx.doc(ConversationDirectoryDoc, to)).cwd = null;
 						checkAuthority(check);
 						const next = { ...ref, incarnation: randomUUID(), profile: profileId };
 						await retainConfiguration(tx, original, next);
 						checkAuthority(check);
+						if (expectedCwd !== undefined && approvedDirectory(cwd, directoryRoots) !== cwd)
+							throw new MutationDenied("Directory changed");
 						runtime.resources[ref.key] = next;
 						state.members[found.key]!.ref = next;
 						state.version++;
-						return storedJson<StoredMember>(state.members[found.key]);
+						return { member: storedJson<StoredMember>(state.members[found.key]), cwd };
 					});
 					committed = true;
-					route.#options = profile;
+					route.#options = { ...profile, cwd: configured.cwd };
 					route.#control.configurationChanged();
 					await route.refreshCache();
-					return configured;
+					return configured.member;
 				} catch (error) {
 					if (!committed && error instanceof MutationDenied)
 						throw new ConfigurationChangeRefusedError(error.message);

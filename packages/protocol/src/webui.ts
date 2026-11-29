@@ -1,5 +1,23 @@
 import { identity } from "./index.ts";
 import {
+	checkModelReferencePage,
+	checkModelReferenceQuery,
+	type ModelReferenceQuery,
+	type ModelReferencePage,
+} from "./webui-model-reference.ts";
+export {
+	MODEL_REFERENCE_FIELDS,
+	checkModelReferenceItem,
+	checkModelReferencePage,
+	checkModelReferenceQuery,
+} from "./webui-model-reference.ts";
+export type {
+	ModelReferenceField,
+	ModelReferenceItem,
+	ModelReferencePage,
+	ModelReferenceQuery,
+} from "./webui-model-reference.ts";
+import {
 	decodeConversationConfigurationView,
 	decodeConversationConfigurationRequest,
 	decodeConversationConfigurationReceipt,
@@ -318,6 +336,7 @@ export type WebUiCommand =
 	| { readonly op: "model-connections.validate"; readonly change: ModelConfigurationChange }
 	| { readonly op: "model-connections.write"; readonly change: ModelConfigurationChange }
 	| { readonly op: "model-connections.lookup"; readonly original: ModelConfigurationChange }
+	| { readonly op: "model-reference.read"; readonly query: ModelReferenceQuery }
 	| { readonly op: "model-catalog.read"; readonly query: ModelCatalogQuery }
 	| { readonly op: "model-catalog.refresh"; readonly provider?: string; readonly allowNetwork: boolean }
 	| { readonly op: "model-defaults.read" }
@@ -420,6 +439,7 @@ export interface WebUiResults extends NotebookResults {
 		readonly kind: "model-configuration-operation";
 		readonly receipt: ModelConfigurationReceipt | null;
 	};
+	"model-reference.read": { readonly kind: "model-reference"; readonly page: ModelReferencePage };
 	"model-catalog.read": { readonly kind: "model-catalog"; readonly page: ModelCatalogPage };
 	"model-catalog.refresh": {
 		readonly kind: "model-catalog-refresh";
@@ -724,6 +744,10 @@ export function decodeWebUiCommand(command: unknown): WebUiCommand {
 			shape(command, ["op", "original"]);
 			decodeModelDefaultsChange(command.original);
 			break;
+		case "model-reference.read":
+			shape(command, ["op", "query"]);
+			checkModelReferenceQuery(command.query);
+			break;
 		case "model-catalog.read": {
 			shape(command, ["op", "query"]);
 			const query = command.query;
@@ -1018,6 +1042,10 @@ export function decodeWebUiResult(value: unknown): WebUiResult {
 		case "model-catalog-refresh":
 			shape(value, ["kind", "status"]);
 			if (!member(value.status, ["ready", "unavailable"])) throw new Error("Invalid catalog refresh status");
+			break;
+		case "model-reference":
+			shape(value, ["kind", "page"]);
+			checkModelReferencePage(value.page);
 			break;
 		case "model-catalog": {
 			shape(value, ["kind", "page"]);

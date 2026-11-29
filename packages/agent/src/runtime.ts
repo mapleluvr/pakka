@@ -90,6 +90,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 		modelAllowed: (selection: string) => port.modelAllowed(selection),
 		configuration: (ref: ConversationRef) => port.configuration(ref),
 		directoryRoots: (profiles?: readonly string[]) => port.directoryRoots(profiles),
+		directorySelectionRoots: (profiles?: readonly string[]) => port.directorySelectionRoots(profiles),
 		conversation: attach,
 		store: (options: RuntimeStoreOptions) => port.store(options),
 		records: (options: RuntimeRecordsOptions) => port.records(options),
@@ -131,8 +132,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 					change: ConversationConfigurationChange,
 					check: () => void,
 					request?: CatalogConfigurationIdentity,
+					expectedCwd?: string,
 				) => {
-					const member = await catalog.configureAgent(ref, change, check, request);
+					const member = await catalog.configureAgent(ref, change, check, request, expectedCwd);
 					await attach(member.ref);
 					return member;
 				},
@@ -141,8 +143,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 					profile: string,
 					check: () => void,
 					request?: CatalogConfigurationIdentity,
+					expectedCwd?: string,
 				) => {
-					const member = await catalog.configure(ref, profile, check, request);
+					const member = await catalog.configure(ref, profile, check, request, expectedCwd);
 					await attach(member.ref);
 					return member;
 				},
