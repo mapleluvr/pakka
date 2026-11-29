@@ -43,6 +43,7 @@ export interface MasWorkbenchClient {
 		ref: ConversationRef,
 		change: ConversationConfigurationChange,
 		requestId?: string,
+		expectedCwd?: string,
 	): Promise<WorkbenchMember>;
 	configurationReceipt(original: MasConfigurationRequest): Promise<CatalogConfigurationReceipt | null>;
 	view(): Promise<WorkbenchView>;
@@ -365,6 +366,7 @@ export function createMasWorkbench(options: { readonly mas: Mas; readonly runtim
 					ref: ConversationRef,
 					change: ConversationConfigurationChange,
 					requestId?: string,
+					expectedCwd?: string,
 				) => {
 					const owned = authorizeOwner(ref);
 					const client = mas
@@ -375,7 +377,7 @@ export function createMasWorkbench(options: { readonly mas: Mas; readonly runtim
 							initiator: { kind: "human", id },
 						})
 						.withAuthority(() => authorizeOwner(ref));
-					return project(await client.configureAgent(ref, change, requestId), all());
+					return project(await client.configureAgent(ref, change, requestId, expectedCwd), all());
 				},
 				configurationReceipt: async (input: MasConfigurationRequest) => {
 					const original = structuredClone(input);

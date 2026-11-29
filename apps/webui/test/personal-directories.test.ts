@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, writeFile, realpath } from "node:fs/promises";
+import { mkdir, writeFile, realpath, symlink, unlink } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { createRuntime } from "@pakka/agent";
 import { join, dirname } from "node:path";
 import { runtimeFixture } from "../../../packages/agent/test/runtime-fixture.ts";
 import { startPocket } from "../src/bootstrap.ts";
@@ -15,6 +17,8 @@ test("personal directories: outside roots, retained configuration and original r
 	const outside = join(m.f.root, "另一个项目 with spaces");
 	await mkdir(outside);
 	const canonical = await realpath(outside);
+	const alias = join(m.f.root, "project-alias");
+	await symlink(outside, alias, "junction");
 	const config = { ...m.config, dataDir: join(m.f.root, "directory-product"), cwdRoots: [m.f.cwd] };
 	const boot = (reopenSessionFile?: string) =>
 		startPocket({
@@ -79,12 +83,18 @@ test("personal directories: outside roots, retained configuration and original r
 		await setMode("collaboration");
 		await assert.rejects(client.directories(ref, { path: outside }), /denied/i);
 		assert.equal((await client.configuration(ref)).current.cwd, canonical);
+		const sameModel = await client.configureAgent(ref, {
+			model: (await client.configuration(ref)).current.model,
+		});
+		assert.equal((await client.configuration(sameModel)).current.cwd, canonical);
+		ref = sameModel;
 		await setMode("personal");
-		const parent = await app.sessions!.create(owner, {
+		const originalSession = {
 			requestId: "outside-session",
 			name: "Outside Session",
-			cwd: outside,
-		});
+			cwd: alias,
+		};
+		const parent = await app.sessions!.create(owner, originalSession);
 		assert.equal(parent.status, "ready");
 		const child = await client.create({
 			requestId: "child-outside",
@@ -97,6 +107,8 @@ test("personal directories: outside roots, retained configuration and original r
 		const sessionFile = app.runtime.view().sessionFile;
 		await app.close();
 		app = undefined;
+		await unlink(alias);
+		await symlink(m.f.cwd, alias, "junction");
 		app = await boot(sessionFile);
 		owner = await context.people.authenticate(token);
 		client = context.workspace.bind(owner);
@@ -105,6 +117,96 @@ test("personal directories: outside roots, retained configuration and original r
 		assert.equal((await client.configuration(inherited)).current.cwd, canonical);
 		assert.equal((await client.configuration(child)).current.cwd, canonical);
 		assert.equal((await app.sessions!.list(owner)).find((row) => row.id === parent.id)?.status, "ready");
+		assert.deepEqual(await app.sessions!.lookup(owner, originalSession), parent);
+		assert.equal(parent.cwd, canonical);
+		assert.equal(m.f.requests.length, 0);
+	} finally {
+		await app?.close();
+		await m.close();
+	}
+});
+
+test("legacy Session bootstrap: convert a verified direct identity, never infer a missing selection from the current Conversation", async () => {
+	const m = await runtimeFixture();
+	await m.runtime.close();
+	const config = { ...m.config, dataDir: join(m.f.root, "legacy-registry"), cwdRoots: [m.f.cwd] };
+	const outside = join(m.f.root, "outside"),
+		alias = join(m.f.root, "old-alias");
+	await mkdir(outside);
+	await symlink(outside, alias, "junction");
+	const boot = (file?: string) =>
+		startPocket({
+			runtime: { ...config, ...(file ? { reopenSessionFile: file } : {}) },
+			owner: "Owner",
+			initial: [{ name: "Work", profile: "default" }],
+		});
+	let app: Awaited<ReturnType<typeof boot>> | undefined;
+	try {
+		app = await boot();
+		const token = app.initialOwner!.token,
+			actor = await app.people.authenticate(token);
+		const registry = app.runtime.store({ namespace: "pocket.sessions", maxBytes: 65536 });
+		const rows: {
+			requestId: string;
+			name: string;
+			cwd: string;
+			id: string;
+			actorId: string;
+			fingerprint: string;
+			status: string;
+		}[] = [];
+		for (const [requestId, cwd] of [
+			["direct", m.f.cwd],
+			["alias", alias],
+		] as const) {
+			const original = { requestId, name: requestId, cwd },
+				id = randomUUID();
+			const child = await createRuntime({
+				...config,
+				cwd,
+				cwdRoots: requestId === "alias" ? [m.f.cwd, await realpath(outside)] : [m.f.cwd],
+				reservedSessionId: id,
+			});
+			try {
+				const catalog = child.catalog({ namespace: "legacy-history", maxPending: 2 });
+				const [member] = await catalog.enroll([{ key: "work", data: { phase: "active" } }], () => {});
+				await catalog.configureAgent(member!.ref, { cwd: m.f.cwd }, () => {});
+			} finally {
+				await child.close();
+			}
+			rows.push({
+				...original,
+				id,
+				actorId: actor.person.id,
+				fingerprint: createHash("sha256").update(JSON.stringify(original)).digest("hex"),
+				status: "ready",
+			});
+		}
+		await registry.compareAndSet(0, { schema: 1, registrations: rows }, () => {});
+		const file = app.runtime.view().sessionFile;
+		await app.close();
+		app = undefined;
+		await unlink(alias);
+		await symlink(m.f.cwd, alias, "junction");
+		app = await boot(file);
+		const owner = await app.people.authenticate(token),
+			list = await app.sessions!.list(owner);
+		assert.equal(list.find((r) => r.id === rows[0]!.id)?.status, "ready");
+		assert.equal(list.find((r) => r.id === rows[1]!.id)?.status, "unavailable");
+		const saved = await app.runtime.store({ namespace: "pocket.sessions", maxBytes: 65536 }).snapshot();
+		assert.equal(saved.data.schema, 2);
+		assert.deepEqual(saved.data.registrations, [
+			{ ...rows[0], bootstrap: { cwd: m.f.cwd, cwdRoots: [m.f.cwd] } },
+			rows[1],
+		]);
+		for (const row of rows) {
+			const found = await app.sessions!.lookup(owner, {
+				requestId: row.requestId,
+				name: row.name,
+				cwd: row.cwd,
+			});
+			assert.equal(found?.id, row.id);
+		}
 		assert.equal(m.f.requests.length, 0);
 	} finally {
 		await app?.close();

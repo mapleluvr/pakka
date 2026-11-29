@@ -131,8 +131,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 					change: ConversationConfigurationChange,
 					check: () => void,
 					request?: CatalogConfigurationIdentity,
+					expectedCwd?: string,
 				) => {
-					const member = await catalog.configureAgent(ref, change, check, request);
+					const member = await catalog.configureAgent(ref, change, check, request, expectedCwd);
 					await attach(member.ref);
 					return member;
 				},

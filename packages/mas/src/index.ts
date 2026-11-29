@@ -499,6 +499,7 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 				ref: ConversationRef,
 				change: import("@pakka/agent").ConversationConfigurationChange,
 				requestId?: string,
+				expectedCwd?: string,
 			) => {
 				const saved = dto(ref),
 					selection = dto(change);
@@ -509,6 +510,7 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 					selection,
 					() => owner(saved, "configure"),
 					requestId === undefined ? undefined : { requestId, principal: configurationPrincipal },
+					expectedCwd,
 				);
 				revision.bump();
 				await refresh();

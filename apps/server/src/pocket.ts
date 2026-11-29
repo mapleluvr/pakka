@@ -126,7 +126,7 @@ export type {
 	PocketCredentialWrite,
 	PocketCredentialClient,
 } from "./pocket-credentials.js";
-export { resolveDirectory, listDirectories } from "./pocket-directories.js";
+export { resolveDirectory, listDirectories, directoryWithin } from "./pocket-directories.js";
 export type { PocketDirectories } from "./pocket-directories.js";
 export {
 	createPocketWorkspace,

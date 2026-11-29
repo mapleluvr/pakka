@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { resolve, join } from "node:path";
+import type { PocketConversationSource } from "@pakka/server/pocket";
 import { createMas, type Mas } from "@pakka/mas";
 import { masWorkbenchService } from "../../../packages/mas-devpack/src/backend.ts";
 import { masAgentPrincipal } from "../../../packages/mas-devpack/src/ownership.ts";
@@ -18,7 +19,9 @@ test(
 			],
 		});
 		await m.runtime.close();
-		let app: Awaited<ReturnType<typeof startPocket>> | undefined, mas: Mas | undefined;
+		let app: Awaited<ReturnType<typeof startPocket>> | undefined,
+			mas: Mas | undefined,
+			source: PocketConversationSource | undefined;
 		try {
 			app = await startPocket({
 				runtime: { ...m.config, dataDir: join(m.f.root, "product") },
@@ -39,7 +42,9 @@ test(
 					await mas
 						.connect({ principal: masAgentPrincipal(parent.ref), source: parent.ref, grants: ["spawn"] })
 						.spawn({ key: "child", profile: "plain", lifetime: "persistent" });
-					return { mas: masWorkbenchService({ ...context, mas }) };
+					const service = masWorkbenchService({ ...context, mas });
+					source = service.conversations;
+					return { mas: service };
 				},
 			});
 			assert.ok(mas);
@@ -85,9 +90,16 @@ test(
 			const configuration = {
 				requestId: "member-model",
 				target: child,
-				selection: { kind: "agent" as const, change: { model: config.configuration.current.model } },
+				selection: {
+					kind: "agent" as const,
+					change: { model: config.configuration.current.model, cwd: config.configuration.current.cwd },
+				},
 			};
 			assert.equal(await client.configurationReceipt(configuration), null);
+			assert.ok(source);
+			const mismatched = { ...configuration, requestId: "member-expectation-mismatch" };
+			await assert.rejects(source.bind(actor).changeConfiguration!(mismatched, () => {}, m.f.root));
+			assert.equal(await client.configurationReceipt(mismatched), null);
 			const configured = await client.changeConfiguration(configuration);
 			assert.equal(configured.actorId, actor.person.id);
 			assert.equal(configured.ref.conversationId, child.conversationId);

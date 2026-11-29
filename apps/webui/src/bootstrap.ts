@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { join, relative, isAbsolute } from "node:path";
+import { join } from "node:path";
 import {
 	createRuntime,
 	readStoredConversation,
@@ -11,6 +11,7 @@ import {
 import {
 	createPocketPeople,
 	resolveDirectory,
+	directoryWithin,
 	createPocketWorkspace,
 	createPocketCollaboration,
 	createPocketCredentials,
@@ -35,13 +36,8 @@ export type { PocketServiceContext } from "./backend.ts";
 export { openProductModels, type ProductModelSource } from "./product-models.ts";
 async function childDirectoryRoots(cwd: string, roots: readonly string[]): Promise<readonly string[]> {
 	const canonical = await resolveDirectory(cwd, null);
-	const included = roots.some((root) => {
-		const part = relative(root, canonical);
-		return part === "" || (!part.startsWith("..") && !isAbsolute(part));
-	});
-	// Existing registrations retain their original root fingerprint. A newly selected outside cwd
-	// is part of that child's fixed bootstrap identity, independent of later personal-mode changes.
-	return included ? roots : [...roots, canonical];
+	// Legacy registrations did not store the fixed selection; Runtime must verify the original fingerprints.
+	return directoryWithin(canonical, roots) ? roots : [...roots, canonical];
 }
 export interface PocketProductOptions {
 	readonly runtime: RuntimeOptions;
@@ -274,13 +270,15 @@ export async function startPocket(options: PocketProductOptions) {
 					},
 					query,
 				),
-			open: async ({ id, cwd, reopen }) => {
+			open: async ({ id, cwd, cwdRoots, reopen }) => {
+				if (cwdRoots && (await resolveDirectory(cwd, cwdRoots)) !== cwd)
+					throw Error("Fixed Session directory changed");
 				const child = await createRuntime({
 					...options.runtime,
 					observation: options.runtime.observation ?? "lazy",
 					dataDir: options.runtime.dataDir,
 					cwd,
-					cwdRoots: await childDirectoryRoots(cwd, selectionRoots()),
+					cwdRoots: cwdRoots ?? (await childDirectoryRoots(cwd, selectionRoots())),
 					reservedSessionId: id,
 					reopenSessionFile: reopen
 						? join(options.runtime.dataDir, "sessions", id, "main.sqlite")

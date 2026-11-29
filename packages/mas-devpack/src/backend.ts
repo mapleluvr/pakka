@@ -67,9 +67,9 @@ export function masWorkbenchService(
 					selected(ref);
 					return bound.configure(ref, profile, requestId);
 				},
-				configureAgent: (ref, change, requestId) => {
+				configureAgent: (ref, change, requestId, expectedCwd) => {
 					selected(ref);
-					return bound.configureAgent(ref, change, requestId);
+					return bound.configureAgent(ref, change, requestId, expectedCwd);
 				},
 				configurationReceipt: (original) => {
 					selected(original.target, true);

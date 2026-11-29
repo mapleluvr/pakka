@@ -2,15 +2,15 @@
 
 ## 默认完整应用
 
-默认 `pakka` 启动消费 `app/pakka-webui-app-0.1.0-10cba42562ad9540.tgz`。完整 SHA-256：
+默认 `pakka` 启动消费 `app/pakka-webui-app-0.1.0-da3a9b3d4c4d0162.tgz`。完整 SHA-256：
 
-`10cba42562ad95400ed356b48dee858f6cbda3702374e7488f520a7533b6dda8`
+`da3a9b3d4c4d01620f4af30de8c975a50b7adb21bbe62f294b73a19f2a1d0b68`
 
-归档为 1,369,936 字节，manifest SHA-256：
+归档为 1,370,310 字节，manifest SHA-256：
 
-`60d473ac8faa80f9cf3bf83d6492cd28c15525b48a6023c8d442de921d83817f`
+`f4630c1af8f42b58ef946e903929350cad69c8b0551f63a029bf3af7315611c2`
 
-它包含 716 项声明资产及 npm/manifest 元数据，要求 services 7 / workbench 3 / extensions 3、资产 schema 2 和 `react19-astryx0.7.15` runtime。应用源码与安装后端的固定包身份见 [配对记录](pairings/app-10cba42562ad9540.json)。版本名 `0.1.0` 之外，实际交付以归档与 manifest 摘要定位。
+它包含 716 项声明资产及 npm/manifest 元数据，要求 services 7 / workbench 3 / extensions 3、资产 schema 2 和 `react19-astryx0.7.15` runtime。应用源码与安装后端的固定包身份见 [配对记录](pairings/app-da3a9b3d4c4d0162.json)。版本名 `0.1.0` 之外，实际交付以归档与 manifest 摘要定位。
 
 Pakka 构建先核对固定归档摘要、完整成员及每项资产，再把已验证字节放入 `@pakka/webui/dist/frontend`。包的安装和启动无需独立前端源码、前端编译或额外下载。`startPocket` 未指定 `frontend` 时使用随包产物，并在打开 Session 前重新验证资产与服务兼容性。选择常量由 `apps/webui/src/default-frontend.ts` 维护。
 
@@ -19,8 +19,8 @@ Pakka 构建先核对固定归档摘要、完整成员及每项资产，再把�
 从受信配对记录取得预期摘要，核对完整归档后解包到新的空目录。例如在本目录执行：
 
 ```powershell
-$archive = 'app/pakka-webui-app-0.1.0-10cba42562ad9540.tgz'
-$expected = '10cba42562ad95400ed356b48dee858f6cbda3702374e7488f520a7533b6dda8'
+$archive = 'app/pakka-webui-app-0.1.0-da3a9b3d4c4d0162.tgz'
+$expected = 'da3a9b3d4c4d01620f4af30de8c975a50b7adb21bbe62f294b73a19f2a1d0b68'
 if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) {
     throw 'Frontend archive identity mismatch'
 }

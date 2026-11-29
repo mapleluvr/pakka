@@ -176,10 +176,13 @@ export interface PocketConversationSource {
 	bind(actor: PocketAuthority): {
 		navigation(): Promise<readonly PocketNavigation[]>;
 		canManage(ref: ConversationRef): boolean;
+		/** Both configuration mutators enforce expectedCwd on the actual native selection. */
+		readonly checksExpectedCwd?: true;
 		/** Explicit opt-in: the owning source commits a receipt with its native configuration. */
 		changeConfiguration?(
 			original: ConversationConfigurationRequest,
 			check: () => void,
+			expectedCwd?: string,
 		): Promise<ConversationConfigurationReceipt>;
 		configurationReceipt?(
 			original: ConversationConfigurationRequest,
@@ -191,6 +194,7 @@ export interface PocketConversationSource {
 			ref: ConversationRef,
 			change: ConversationConfigurationChange,
 			check: () => void,
+			expectedCwd?: string,
 		): Promise<ConversationRef>;
 		submit(ref: ConversationRef, input: PocketInput, check: () => void): Promise<PocketInputReceipt>;
 		/** Sources opt in to their own persistent request identity; unsupported is never a false miss. */
@@ -540,7 +544,7 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 						const inherited = await runtime.configuration(inheritedRef);
 						inheritedConfiguration = inherited;
 						if (inherited.model !== "" && !runtime.modelAllowed(inherited.model)) denied();
-						await resolveDirectory(inherited.cwd, roots());
+						initialDirectory = await resolveDirectory(inherited.cwd, roots());
 						authorize();
 					}
 					if (effectiveConfiguration?.cwd !== undefined)
@@ -562,6 +566,7 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 								},
 								...(from ? { fork: { source: from, entryId: entryId! } } : {}),
 								...(saved.inherit ? { inherit: saved.inherit } : {}),
+								...(initialDirectory !== undefined ? { expectedCwd: initialDirectory } : {}),
 								...(effectiveConfiguration ? { configuration: effectiveConfiguration } : {}),
 							},
 						],
@@ -777,13 +782,15 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 						if (selection.kind === "agent" && selection.change.cwd !== undefined)
 							cwd = await resolveDirectory(selection.change.cwd, roots());
 						admissionCheck();
+						if (cwd !== undefined && provider && !provider.checksExpectedCwd)
+							throw new PocketConfigurationRefused("UNSUPPORTED");
 						entered = true;
-						if (provider) receipt = await provider.changeConfiguration!(original, admissionCheck);
+						if (provider) receipt = await provider.changeConfiguration!(original, admissionCheck, cwd);
 						else {
 							const identity = { requestId: original.requestId, principal: actorId };
 							if (selection.kind === "profile")
 								await catalog.configure(ref, selection.profile, admissionCheck, identity);
-							else await catalog.configureAgent(ref, selection.change, admissionCheck, identity);
+							else await catalog.configureAgent(ref, selection.change, admissionCheck, identity, cwd);
 							const saved = await catalog.configurationReceipt(
 								{ ...original, principal: actorId },
 								authorize,
@@ -895,8 +902,9 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 						const provider = await resource(ref, authorize);
 						if (change?.cwd !== undefined) validatedCwd = await resolveDirectory(change.cwd, roots());
 						authorize();
-						if (provider) return provider.configureAgent(ref, change, authorize);
-						const result = await catalog.configureAgent(ref, change, authorize);
+						if (provider && validatedCwd !== undefined && !provider.checksExpectedCwd) denied();
+						if (provider) return provider.configureAgent(ref, change, authorize, validatedCwd);
+						const result = await catalog.configureAgent(ref, change, authorize, undefined, validatedCwd);
 						authorize();
 						return result.ref;
 					}),

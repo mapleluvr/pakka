@@ -106,6 +106,7 @@ export interface MasClient {
 		ref: ConversationRef,
 		change: ConversationConfigurationChange,
 		requestId?: string,
+		expectedCwd?: string,
 	): Promise<Member>;
 	/** Reads this bound initiator's exact original under current owner authority, including historical bindings. */
 	configurationReceipt(original: MasConfigurationRequest): Promise<CatalogConfigurationReceipt | null>;

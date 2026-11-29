@@ -6116,6 +6116,7 @@ export class DurableAdapter {
 						source: s.source ? copy(s.source) : undefined,
 						invocation: s.invocation,
 						fork: s.fork ? copy(s.fork) : undefined,
+						expectedCwd: s.expectedCwd,
 						inherit: s.inherit ? copy(s.inherit) : undefined,
 						configuration,
 					};
@@ -6231,6 +6232,12 @@ export class DurableAdapter {
 						const extension = this.#registry!.snapshot().extension(
 							spec.profile === "default" ? "pakka-core-extension" : "pakka-profile-" + spec.profile,
 						)!;
+						const selectedCwd =
+							spec.configuration?.cwd === undefined
+								? inherited.get(spec.key)?.cwd
+								: approvedDirectory(spec.configuration.cwd, directoryRoots);
+						if (spec.expectedCwd !== undefined && selectedCwd !== spec.expectedCwd)
+							throw new MutationDenied("Directory changed");
 						await configure(tx, created.id, {
 							model: modelReference(profile, profile.model),
 							extensions: [extension],
@@ -6246,14 +6253,13 @@ export class DurableAdapter {
 							...(spec.configuration?.thinkingLevel === undefined
 								? {}
 								: { thinkingLevel: spec.configuration.thinkingLevel }),
-							...(spec.configuration?.cwd === undefined
-								? {}
-								: { cwd: approvedDirectory(spec.configuration.cwd, directoryRoots) }),
+							...(selectedCwd === undefined ? {} : { cwd: selectedCwd }),
 						});
-						const selectedCwd = spec.configuration?.cwd ?? inherited.get(spec.key)?.cwd;
 						if (selectedCwd !== undefined) {
 							const directory = await tx.doc(ConversationDirectoryDoc, created.id);
-							directory.cwd = approvedDirectory(selectedCwd);
+							if (approvedDirectory(selectedCwd) !== selectedCwd)
+								throw new MutationDenied("Directory changed");
+							directory.cwd = selectedCwd;
 						}
 						const ref = {
 							key: resourceKey,
@@ -6293,6 +6299,7 @@ export class DurableAdapter {
 				raw: ConversationConfigurationChange,
 				check: () => void,
 				request?: CatalogConfigurationIdentity,
+				expectedCwd?: string,
 			) => {
 				let committed = false;
 				try {
@@ -6338,7 +6345,10 @@ export class DurableAdapter {
 						)
 							throw new MutationDenied("Configure requires active idle member");
 						checkAuthority(check);
-						if (cwd !== undefined && approvedDirectory(cwd, directoryRoots) !== cwd)
+						if (
+							(expectedCwd !== undefined && expectedCwd !== cwd) ||
+							(cwd !== undefined && approvedDirectory(cwd, directoryRoots) !== cwd)
+						)
 							throw new MutationDenied("Directory changed");
 						await configure(tx, to, {
 							...(change.model !== undefined
