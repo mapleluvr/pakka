@@ -1,3 +1,4 @@
+export type { ProviderAccount, ProviderCommand, ProviderFlow, ProviderResult } from './webui-provider-auth.ts';
 import { identity } from "./index.ts";
 import {
 	checkModelReferencePage,

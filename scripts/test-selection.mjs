@@ -52,6 +52,10 @@ export function inventory(root) {
 // Explicitly audited list: adding a new test never silently admits a heavy
 // dependency into the parallel pool. client.test.ts creates a real Runtime.
 const lightFiles = new Set([
+	// Pure bounded plugin UI manifest decoder, no Runtime or storage.
+	"packages/protocol/test/extension-ui.test.ts",
+	// Pure report projection; no Runtime, SQLite or HTTP provider.
+	"packages/agent/test/model-call-metadata.test.ts",
 	"packages/client/test/pocket-configuration.test.ts",
 	"packages/client/test/pocket-content.test.ts",
 	"packages/client/test/webui-services.test.ts",
@@ -104,6 +108,8 @@ const scopes = {
 		f === "packages/agent/test/conversation-preview.test.ts" ||
 		f === "packages/agent/test/agent-facet.test.ts" ||
 		f === "packages/agent/test/runtime-configuration.test.ts" ||
+		// Lifecycle/configured-inference use real Pi/SQLite and remain heavy.
+		/model-call-metadata|runtime-setup|strategy-configured-models/.test(f) ||
 		/webui.test/.test(f),
 };
 export function select(files, args) {

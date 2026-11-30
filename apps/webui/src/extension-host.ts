@@ -547,17 +547,19 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 					const actions = entry.view.facet === "backend" ? manifest.actions.filter(can) : [],
 						interfaces =
 							entry.view.facet === "webui"
-								? manifest.interfaces.filter((row) => row.scope === "app" || target)
+								? manifest.interfaces.filter((row) => manifest.facets.webui?.api === 2 || row.scope === "app" || target)
 								: [];
 					return {
 						...entry.view,
 						manifest: {
 							...manifest,
 							actions,
+							...(manifest.entries ? { entries: entry.view.facet === "webui" ? manifest.entries : [] } : {}),
+							...(manifest.residents ? { residents: entry.view.facet === "webui" ? manifest.residents : [] } : {}),
 							commands: manifest.commands.filter((command) =>
 								command.action
 									? actions.some((action) => action.id === command.action)
-									: interfaces.some((view) => view.id === command.interface),
+									: interfaces.some((view) => view.id === command.interface && (view.scope === "app" || target)),
 							),
 							interfaces,
 						},

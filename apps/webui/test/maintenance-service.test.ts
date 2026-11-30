@@ -48,6 +48,31 @@ async function maintenanceFixture() {
 	}
 }
 
+test("backup includes schema-2 managed Sessions and still refuses a missing registered child", async () => {
+	const m = await maintenanceFixture();
+	try {
+		const owner = await m.app.people.authenticate(m.app.initialOwner!.token);
+		const child = await m.app.sessions!.create(owner, {
+			requestId: "backup-child",
+			name: "Child",
+			cwd: m.f.cwd,
+		});
+		const registry = await m.app.runtime.store({ namespace: "pocket.sessions", maxBytes: 65536 }).snapshot();
+		assert.equal(registry.data.schema, 2);
+		await m.app.close();
+		const backup = await createProductBackup(m.target, join(m.f.root, "schema2-backup"));
+		assert.ok(backup.domains.some((domain) => domain.sessionId === child.id));
+		await rename(join(m.target.dataDir, "sessions", child.id), join(m.f.root, "preserved-child"));
+		await assert.rejects(
+			createProductBackup(m.target, join(m.f.root, "missing-child-backup")),
+			/Registered child Session missing/,
+		);
+		assert.equal(m.f.requests.length, 0);
+	} finally {
+		await m.close();
+	}
+});
+
 // These conditions require real SQLite/files, but no new process per CLI flag.
 for (const condition of ["missing database", "missing data root"]) {
 	test("maintenance restores " + condition + " and preserves the original bytes or absence", async () => {

@@ -22,6 +22,8 @@ import type {
 /** Trusted product-service binding, isolated from executable/router and browser imports. */
 export interface PocketServiceContext {
 	readonly runtime: Runtime;
+	/** Trusted composition lookup for an already-open original Session. */
+	readonly runtimeFor?: (target: ConversationRef) => Runtime;
 	readonly people: PocketPeople;
 	readonly workspace: PocketWorkspace;
 	/** Trusted event producer only; frontend handlers receive no publication or recipient-selection port. */

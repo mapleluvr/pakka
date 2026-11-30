@@ -96,7 +96,7 @@ class Kernel {
 		this.#options = { prepareInput: options.prepareInput };
 		this.#control = new StrategyControl(
 			options.dataDir,
-			options.inference?.policies ?? [],
+			[...(options.inference?.policies ?? []), ...(options.inference?.configured?.policies ?? [])],
 			{
 				ready: () => this.#ready(),
 				phase: () => this.#phase,

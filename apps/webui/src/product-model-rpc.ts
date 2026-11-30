@@ -11,7 +11,8 @@ import type { AuthType } from "@earendil-works/pi-ai";
 
 type Target = Pick<ConversationRef, "sessionId" | "conversationId">;
 export type ProductModelCommand =
-	| { readonly op: "status" | "refresh" }
+	| { readonly op: "status" | "refresh" | "providers" }
+	| { readonly op:'defaults';readonly provider:string;readonly model:string }
 	| { readonly op: "catalog"; readonly query: ProductModelQuery; readonly target?: Target }
 	| { readonly op: "auth.prepare"; readonly provider: string; readonly type: AuthType }
 	| { readonly op: "auth.start" | "auth.state" | "auth.cancel"; readonly id: string }
@@ -61,13 +62,15 @@ const text = (value: unknown, max: number) =>
 	typeof value === "string" &&
 	value.length > 0 &&
 	value.length <= max &&
-	!/[\u0000-\u001f\u007f]/.test(value);
+	Array.from(value).every(c => c.charCodeAt(0)>=32 && c.charCodeAt(0)!==127);
 const integer = (value: unknown, minimum = 0, maximum = Number.MAX_SAFE_INTEGER) =>
 	Number.isSafeInteger(value) && (value as number) >= minimum && (value as number) <= maximum;
 function command(value: unknown): value is ProductModelCommand {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
 	const v = value as Record<string, unknown>;
 	switch (v.op) {
+		case 'defaults': return shape(v,['op','provider','model'])&&text(v.provider,256)&&text(v.model,256);
+		case 'providers':
 		case "status":
 		case "refresh":
 			return shape(v, ["op"]);
@@ -238,6 +241,8 @@ export async function executeProductModelRequest(
 		if (!source) throw new Error("Native model configuration unavailable");
 		const bound = source.bind({ id: scope.id, check, signal, release: () => scope.close() });
 		switch (input.op) {
+			case 'providers': return {kind:'providers',providers:await bound.auth.accounts()};
+			case 'defaults': return {kind:'defaults',...await bound.baseline(input.provider,input.model)};
 			case "status":
 				return { kind: "status", status: bound.status(), providers: bound.auth.providers() };
 			case "refresh":

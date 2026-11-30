@@ -92,3 +92,6 @@ tmp/
 !integrations/webui/app/pakka-webui-app-0.1.0-da3a9b3d4c4d0162.tgz
 !integrations/webui/app/pakka-webui-app-0.1.0-c42b591927053b3c.tgz
 !integrations/webui/app/pakka-webui-app-0.1.0-a1ede0ee14ec6458.tgz
+# Fixed application and independent product plugin for the cumulative WebUI delivery.
+!integrations/webui/app/pakka-webui-app-0.1.0-cfedf4487c22bf24.tgz
+!integrations/extensions/pakka-dynamite-4a9a10adcac10f31.tgz

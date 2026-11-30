@@ -58,6 +58,12 @@ pakka-webui 的人类身份与权限由服务端绑定，浏览器请求按该�
 
 浏览与执行分别操作。已加载历史通过原 owner 的公开服务读取；未加载的已知来源由受权后端通过原生只读 reader 读取。后端核对原 Session/Conversation 身份和当前权限，读取后重验并输出 DTO。导航保持 writer/Runtime 所有权和恢复停机状态；原 Session 的进入不提交模型工作、重派任务、清锁或以替代对象冒充原身份。保存的执行状态与当前 live 绑定分别表达。
 
+## 插件自主交互
+
+WebUI API 2 的 manifest 包含必填用途、发布方、声明来源、交互说明和能力/数据用途；entries 与 residents 均为可选声明，可不提供任何 view。Conversation 菜单与工作台按插件登记呈现，设置页由宿主统一生成元信息与能力控制。声明的 app/conversation 作用域保持原语义；API 2 实例级发现保留对话 UI 描述，打开与服务调用再按目标重新授权。API 1 保留可读与控制，缺失元信息标为待完善。
+
+独立 WebUI SDK 提供驻留生命周期、当前阅读上下文和 custom 浮层。领域交互、订阅与数据解释由所属插件维护；宿主按 publication 和身份释放实例。公开协议只声明通用能力，Memo/Patchouli 等业务对象不进入宿主。具体接口见独立 WebUI 的 UI-SDK 文档；采用记录见[插件自主交互](../changes/plugin-ui.md)。
+
 ## 服务与可选 facets
 
 HTTP listener 自动分配端口时，仅发布 Fetch 与浏览器可访问的端口；遇到被 Fetch 禁用的临时端口先关闭该监听再有限重选。显式指定禁用端口时拒绝，不擅自改端口，不修改系统范围或关闭浏览器保护。

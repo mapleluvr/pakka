@@ -101,7 +101,15 @@ export type PocketPart = (
 			readonly arguments: PocketJsonObject;
 	  }
 ) & { readonly contentReference?: PocketContentReference };
+export interface PocketModelCall {
+	readonly model: string | null;
+	readonly provider: string | null;
+	readonly timestamp: number | null;
+	readonly inherited: boolean;
+	readonly usage: PocketSnapshot["usage"] | null;
+}
 export interface PocketMessage {
+	readonly call?: PocketModelCall;
 	readonly role: "user" | "assistant" | "toolResult";
 	readonly content: string | readonly PocketPart[];
 	readonly toolCallId?: string;
@@ -672,6 +680,12 @@ const part = (v: unknown): v is PocketPart => {
 			return false;
 	}
 };
+const modelCall = (v: unknown): v is PocketModelCall =>
+	shape(v,["model","provider","timestamp","inherited","usage"]) &&
+	(v.model === null || string(v.model,512)) &&
+	(v.provider === null || string(v.provider,512)) &&
+	(v.timestamp === null || (typeof v.timestamp === "number" && Number.isFinite(v.timestamp) && v.timestamp >= 0)) &&
+	typeof v.inherited === "boolean" && (v.usage === null || isPocketUsage(v.usage));
 const message = (v: unknown): v is PocketMessage => {
 	if (
 		!record(v) ||
@@ -685,7 +699,8 @@ const message = (v: unknown): v is PocketMessage => {
 	if (v.role === "user") return shape(v, ["role", "content"], ["contentReference"]);
 	if (v.role === "assistant")
 		return (
-			shape(v, ["role", "content"], ["stopReason", "errorMessage", "contentReference", "errorReference"]) &&
+			shape(v, ["role", "content"], ["stopReason", "errorMessage", "contentReference", "errorReference", "call"]) &&
+			(v.call === undefined || modelCall(v.call)) &&
 			(v.errorMessage === undefined || string(v.errorMessage)) &&
 			(v.stopReason === undefined ||
 				["stop", "length", "toolUse", "error", "aborted"].includes(v.stopReason as string))

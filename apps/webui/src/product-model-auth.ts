@@ -1,3 +1,5 @@
+import { nativeProvider } from './provider-routes.ts';
+import type { ProviderAccount } from '@pakka/protocol/webui';
 import { randomUUID } from "node:crypto";
 import type { AuthEvent, AuthPrompt, AuthType } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
@@ -28,6 +30,7 @@ export interface ProductAuthFlow {
 }
 export interface ProductAuthControl {
 	providers(): readonly ProductProvider[];
+	accounts(): Promise<readonly ProviderAccount[]>;
 	/** Preparation has no provider/auth write effects; start requires this existing identity. */
 	prepare(provider: string, type: AuthType): ProductAuthFlow;
 	start(id: string): ProductAuthFlow;
@@ -68,6 +71,7 @@ type Flow = {
 
 /** Uses the native authentication/storage implementation, never a parallel credential schema. */
 export function createProductAuth(options: {
+	blocked(id:string):boolean;
 	runtime(): ModelRuntime | undefined;
 	signal: AbortSignal;
 	changed(): void;
@@ -206,6 +210,12 @@ export function createProductAuth(options: {
 							};
 						}),
 					);
+				},
+				accounts: async () => {
+					check(authority);
+					const rt=native(), credentials=new Map((await rt.listCredentials({signal:authority.signal})).map(c=>[c.providerId,c.type]));
+					check(authority);
+					return detached(rt.getProviders().map(p=>{const s=rt.getProviderAuthStatus(p.id); return {id:p.id,name:p.name,builtin:!!nativeProvider(p.id),configured:!options.blocked(p.id)&&s.configured,source:options.blocked(p.id)?'connection_review':s.source,stored:credentials.get(p.id),methods:[...(p.auth.oauth?[{type:'oauth' as const,name:p.auth.oauth.loginLabel??p.auth.oauth.name}]:[]),...(p.auth.apiKey?.login?[{type:'api_key' as const,name:p.auth.apiKey.name}]:[])]};}));
 				},
 				prepare: (provider: string, type: AuthType) => {
 					const scope = liveSignal(authority);
