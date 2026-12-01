@@ -341,7 +341,7 @@ test("upgrade accepts only a pinned local release and rejects archive tampering 
 		const folder = join(f.root, "release");
 		await mkdir(folder);
 		const packages = [];
-		for (const name of ["agent", "mas", "mas-devpack", "protocol", "client", "cli", "server", "webui"]) {
+		for (const name of ["agent", "mas", "protocol", "client", "cli", "server", "webui"]) {
 			const file = "pakka-" + name + ".tgz",
 				content = "synthetic-rejected-archive-" + name;
 			await writeFile(join(folder, file), content);

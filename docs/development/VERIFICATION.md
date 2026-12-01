@@ -43,7 +43,7 @@ git diff --check
 npm test -- --list
 npm test -- --files packages/agent/test/runtime-records.test.ts
 npm run test:affected -- --scope maintenance
-npm run test:affected -- --scope rsi --list
+npm run test:affected -- --scope records --list
 npm run test:release
 ```
 
@@ -52,7 +52,7 @@ npm run test:release
 | 变化                                         | 选用入口                                                      |
 | -------------------------------------------- | ------------------------------------------------------------- |
 | 日常反馈                                     | core默认集合：权限、身份、records、MAS查询、恢复、并发边界    |
-| 工单服务或扩展消费                           | affected rsi，含协议/client和扩展接缝                         |
+| 领域服务或扩展消费                           | 所属独立仓库回归，加 Pakka 协议/client 与通用扩展接缝       |
 | 维护、备份、恢复、CLI入口                    | affected maintenance                                          |
 | WebUI/server/CLI消费与浏览器                 | affected webui                                                |
 | 共享协议/Runtime或无法确定影响面的跨切面变化 | affected protocol/runtime或test:release，覆盖全部剩余源码测试 |
@@ -69,15 +69,15 @@ npm run test:release
 
 浏览器检查需要实际 Chrome/Chromium。非标准安装设置绝对路径 `PAKKA_TEST_CHROME`；使用新 profile，不读用户 Cookie、模型凭据或付费服务。已选用浏览器检查而缺少必要浏览器时，将该次检查记录为 BLOCKED；未选用的活动由本任务的选用记录承接。
 
-Windows 独立命令需重新设置隔离 HOME/USERPROFILE/PI_CODING_AGENT_DIR、PI_OFFLINE，并将 TEMP/TMP 规范为 `fs.realpathSync.native(os.tmpdir())`；工具调用间不继承上一条命令的设置。局部浏览器回归可使用隔离 runner：
+Windows 独立命令需重新设置隔离 HOME/USERPROFILE/PI_CODING_AGENT_DIR、PI_OFFLINE，并将 TEMP/TMP 规范为 `fs.realpathSync.native(os.tmpdir())`；工具调用间不继承上一条命令的设置。局部浏览器回归使用当前隔离 runner，例如：
 
 ```powershell
-./scripts/test-devin-r2.ps1 -EvidencePath artifacts/devin-r2/new-run -TestFiles apps/webui/test/mas-stylesheet-browser.test.ts
+npm test -- --files apps/webui/test/extension-host.test.ts
 ```
 
 局部脚本的结果仅覆盖其实际范围；完整检查与独立 GUI 使用各自的执行流程。视口与触达目标见[前端声明](../state/frontend.md#响应式与可访问性)，不要用固定页面比例裁切真实画面。
 
-界面功能取证同时保存实际触发动作、原生结果/拒绝与请求/效果计数；零额外请求只能支持相应无副作用判断，不能单独证明功能已触发。Team 样式回归通过受控挂起和错误响应核对加载边界，不以固定等待时长代替就绪判断。视觉取证保存相同 viewport 的参考/候选直接检查、几何与完整差图；差图指标按实际定义解释，不换算为“还原率”。
+界面功能取证同时保存实际触发动作、原生结果/拒绝与请求/效果计数；零额外请求只能支持相应无副作用判断，不能单独证明功能已触发。插件加载检查通过受控挂起和错误响应核对边界，以真实就绪信号推进。视觉取证保存相同 viewport 的参考/候选直接检查、几何与完整差图；差图指标按实际定义解释，不换算为“还原率”。
 
 ## 仓库外安装与产物身份
 

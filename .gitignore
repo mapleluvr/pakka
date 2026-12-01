@@ -34,7 +34,7 @@ artifacts/
 # Current fixed product inputs; superseded archives remain in Git history.
 !product/vendor/pakka-webui-sdk-3f669b8af0d7af4c.tgz
 !product/vendor/pakka-webui-app-0.1.0-cfedf4487c22bf24.tgz
-!product/vendor/pakka-dynamite-4a9a10adcac10f31.tgz
+!product/vendor/pakka-dynamite-0452adb8ef5489eb.tgz
 
 # --- Pakka runtime state -----------------------------------------------------
 .pakka/
@@ -83,3 +83,8 @@ tmp/
 *.tmp
 # Local plans, drafts and experiments; durable decisions/evidence live outside.
 /docs/.temp/
+
+# Fixed external domain packages for product composition acceptance.
+!product/vendor/pakka-memo-0.1.0-8ba7cb205eb27eae.tgz
+!product/vendor/pakka-rsi-0.1.0-b38dfd55b211e89c.tgz
+!product/vendor/pakka-mas-devpack-0.3.0-60b7bb4c9cb6f0e5.tgz

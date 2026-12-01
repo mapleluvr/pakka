@@ -4,7 +4,7 @@
 
 ## 1. 代码入口
 
-Pakka 维护 Node 装配、服务与业务插件；独立 pakka-webui 维护浏览器应用、通用宿主、UI SDK 与 Pakka 接入层。两仓通过公开包和固定归档配对。
+Pakka 维护通用 Node 装配与服务；各领域仓库维护业务插件；独立 pakka-webui 维护浏览器应用、通用宿主、UI SDK 与 Pakka 接入层。两仓通过公开包和固定归档配对。
 
 | 职责                         | 仓库与入口                                                                                                    |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------------- |
@@ -19,7 +19,7 @@ Pakka 维护 Node 装配、服务与业务插件；独立 pakka-webui 维护浏�
 | 人类身份与设置               | pakka-webui `src/features/identity/`、`src/features/settings/`                                                |
 | 公共 UI 类型与 React context | pakka-webui `src/sdk/contracts.ts`、`index.ts`、`react.tsx`                                                   |
 | 共享模块、应用与归档         | pakka-webui `scripts/build-runtime.mjs`、`build-app.mjs`、`pack-app.mjs`                                      |
-| 业务 React 页面              | Pakka `packages/rsi/src/browser/`、`packages/mas-devpack/src/browser/`、`apps/webui/contributions/*/browser/` |
+| 业务 React 页面              | 独立 `pakka-rsi/src/browser/`、`pakka-dynamite/src/webui/`；通用贡献在 Pakka `apps/webui/contributions/` |
 | 固定应用与 SDK 配对          | Pakka `product/`                                                                                   |
 
 `@pakka/webui` 构建清空自己的 dist，校验并装入固定前端，再编译所属 Backend 与普通贡献。独立前端归档已包含共享 runtime、应用、worker 和上游许可，消费者启动直接装载经过 manifest 校验的字节。

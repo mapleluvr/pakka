@@ -19,7 +19,7 @@ import { POCKET_VERSION, decodePocketRequest, decodePocketResponse } from "@pakk
 import { createClient, type ClientResult, type ClientOptions, RemoteError } from "@pakka/client";
 import { decodeRequest, decodeResponse, type AgentRef, type Command } from "@pakka/protocol";
 export function publicMasBrowser(value: unknown) {
-	const view = masBrowser.readBoard(value);
+	const view = masBrowser.readWorkbenchView(value);
 	// @ts-expect-error The browser-only MAS DTO is not a Runtime or a native command capability.
 	view.runtime.createConversation({ key: "forged" });
 	// @ts-expect-error Agent profile/tool composition does not belong to the browser export graph.

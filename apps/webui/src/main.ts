@@ -307,5 +307,5 @@ export async function runPocket(args: readonly string[]): Promise<number> {
 	}
 }
 const invokedFile = process.argv[1] ? await realpath(process.argv[1]).catch(() => undefined) : undefined;
-if (invokedFile && pathToFileURL(invokedFile).href === import.meta.url)
-	process.exitCode = await runPocket(process.argv.slice(2));
+const moduleFile = await realpath(new URL(import.meta.url));
+if (invokedFile && invokedFile === moduleFile) process.exitCode = await runPocket(process.argv.slice(2));

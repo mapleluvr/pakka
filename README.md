@@ -74,11 +74,12 @@ Prompt、Steer 和 Follow up 使用原生调度。停止等待、请求 abort、
 | --------------------------------------- | ----------------------------------------------- |
 | `@pakka/agent`                          | Pi 适配、身份授权、输入、上下文、受控存储与推理 |
 | `@pakka/mas`                            | 成员 catalog、所有权策略、投递、回复与 Broker   |
-| `@pakka/mas-devpack`                    | 批准的模型工具、指令与可选 Team facets          |
+| `@pakka/mas-devpack`                    | 独立仓库中的模型工具、Telegraph 与用户适配          |
 | `@pakka/protocol` / `@pakka/client`     | 有界协议与共享远端 client                       |
 | server / CLI                            | 受信任服务装配及命令行客户端                    |
 | `@pakka/webui`                          | Node 装配、HTTP、Backend SDK 与固定前端消费     |
 | 独立 `pakka-webui` / `@pakka/webui-sdk` | 浏览器工作台、通用 UI host、React 插件 SDK      |
+| `@pakka/memo` / `@pakka/rsi` | 独立知识、Patchouli / 工单、工作与报告服务 |
 | `@pakka/dynamite`                       | 独立仓库中的上下文策略、产物与宿主端口适配      |
 
 默认 `pakka` 产品通过 [product](product/README.md) 装配固定 Dynamite 插件；配置与 History Book 页面由独立包维护。独立 SDK/headless 宿主选择自己的策略装配，程序化 SQLite 接入和 headless server 贡献各遵循自己的公开契约。历史配对与来源见 [archive](docs/archive/integrations/README.md)。

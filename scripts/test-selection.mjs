@@ -17,11 +17,7 @@ const core = new Set([
 	"packages/agent/test/sqlite-persistence.test.ts",
 	"packages/agent/test/storage-maintenance.test.ts",
 	"packages/mas/test/lookup.test.ts",
-	"packages/rsi/test/concurrency.test.ts",
-	"packages/rsi/test/recovery.test.ts",
-	"packages/rsi/test/review-boundaries.test.ts",
-	// Short real-SQLite boundary: trusted original work, report-local CAS and state separation.
-	"packages/rsi/test/work-reports.test.ts",
+	"apps/server/test/runtime-contributions.test.ts",
 	"apps/webui/test/extension-host.test.ts",
 	"packages/agent/test/record-work.test.ts",
 ]);
@@ -88,20 +84,18 @@ const scopes = {
 	// Shared DTO/runtime seams have dynamic consumers throughout the product.
 	protocol: () => true,
 	runtime: () => true,
-	memo: (f) => f.startsWith("packages/memo/"),
 	history: (f) =>
 		/artifact-history|historical-entry|historical-publication|historian|compresser|source-work|sqlite-journal|strategy-adoption|native-storage/.test(
 			f,
 		),
-	rsi: (f) =>
-		f.startsWith("packages/rsi/") ||
+	records: (f) =>
 		f.startsWith("packages/protocol/") ||
 		f.startsWith("packages/client/") ||
 		/runtime-records|record-work|records-migration|lookup|extension/.test(f),
-	maintenance: (f) => /maintenance|writer-recovery|launcher|private-files/.test(f),
+	// CLI alias and release-cohort regressions remain heavy; both also belong to webui/release.
+	maintenance: (f) => /maintenance|writer-recovery|launcher|private-files|extension-config/.test(f),
 	webui: (f) =>
 		f.startsWith("apps/") ||
-		f.startsWith("packages/mas-devpack/") ||
 		f.startsWith("packages/client/") ||
 		f.startsWith("packages/protocol/") ||
 		f === "packages/agent/test/stored-history.test.ts" ||

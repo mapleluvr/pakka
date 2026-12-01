@@ -313,7 +313,7 @@ export function createWorkerManager(rawOptions: WorkerManagerOptions): WorkerMan
 					{
 						runtime: config.runtime,
 						catalog: config.catalog,
-						...(config.devpack ? { devpack: config.devpack } : {}),
+						...(config.contributions ? { contributions: config.contributions } : {}),
 					},
 					undefined,
 					true,

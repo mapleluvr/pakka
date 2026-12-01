@@ -204,7 +204,16 @@ async function fixture(name, { auto = false, cap = 64, devpack = false, dropSumm
 				},
 			})),
 		},
-		...(devpack ? { devpack: { profiles: { default: ["discover", "observe"] } } } : {}),
+		...(devpack
+			? {
+					contributions: [
+						{
+							module: import.meta.resolve("@pakka/mas-devpack/server"),
+							options: { profiles: { default: ["discover", "observe"] } },
+						},
+					],
+				}
+			: {}),
 	};
 	let app, owned, client, snapshot;
 	async function start(executable = false) {

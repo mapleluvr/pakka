@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { startPocket } from "../src/bootstrap.ts";
-import { createLocalProduct } from "../src/product-runtime.ts";
+// Full product composition consumes the build-owned extension index and fixed plugin packages.
+import { createLocalProduct } from "../dist/product-runtime.js";
 import { isolated, configuration } from "./product-model-fixture.ts";
 import { text } from "../../../packages/agent/test/fixture.ts";
 

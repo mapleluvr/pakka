@@ -5,7 +5,7 @@ import { readFile, mkdir, open, lstat } from "node:fs/promises";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const names = ["agent", "mas", "mas-devpack", "protocol", "client", "cli", "server", "webui"];
+const names = ["agent", "mas", "protocol", "client", "cli", "server", "webui"];
 export async function writeReleaseManifest(directory) {
 	const packages = [];
 	for (const name of names) {

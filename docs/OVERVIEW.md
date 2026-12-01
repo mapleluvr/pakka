@@ -4,6 +4,8 @@ Pakka 将 Pi Durable 的 Conversation、权限、持久化与 MAS 协作能力�
 
 ## 当前工作
 
+[领域独立仓库](changes/domain-repositories.md)：Memo、RSI、MAS DevPack 独立维护，Pakka 保留 MAS 基本能力、通用 Runtime contribution 与固定产品装配。旧 Board 退出，原成员 Conversation、历史与回执沿公开资源服务保留。
+
 [integrations 工程入口退出](changes/integrations-exit.md)：产品固定输入集中到 product/，Memo 组合测试和 Dynamite 独立 Book 检查归属各自消费者；历史来源原样归档。
 
 [插件自主交互](changes/plugin-ui.md)：UI API 2 元信息、可选入口与驻留声明，默认产品采用独立 WebUI 管理页与 Dynamite 对话入口。
