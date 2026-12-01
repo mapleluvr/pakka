@@ -10,4 +10,4 @@
 
 原安装验收证据包 SHA-256：`c0d024cedc6dda55813b89e71ff8413efb415cb5184bdf0ef7fccd5162a32e8f`。提交准备证据包：`webui-pr-evidence.tgz`；SHA-256：`30dcbad91773eb40a5f8bcb5795ed78967d39953f2c78c58fc81f0e25359ba37`。两份包均仅保存在本机，原始日志、截图和逐文件清单未上传。
 
-当前最终制品见 [前端配对](../../integrations/webui/pairings/app-cfedf4487c22bf24.json)、[独立插件](../../integrations/extensions/default.json)及[插件安装验证](PLUGIN-UI.md)。
+当前最终制品见 [前端配对](../../product/webui-pairing.json)、[独立插件](../../product/extensions.json)及[插件安装验证](PLUGIN-UI.md)。

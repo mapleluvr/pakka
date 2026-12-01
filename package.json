@@ -28,11 +28,9 @@
 		"pack:agent": "npm run build && node scripts/pack-agent.mjs",
 		"pack:release": "npm run build && node scripts/pack-release.mjs",
 		"smoke:package": "npm run build && node scripts/pack-smoke.mjs",
-		"smoke:history": "node scripts/pack-history-smoke.mjs",
+		"smoke:history": "node packages/memo/scripts/history-smoke.mjs",
 		"smoke:memo": "npm run build --workspace=@pakka/memo && node scripts/pack-memo-smoke.mjs",
-		"test:dynamite": "node integrations/dynamite/run.mjs",
-		"test:dynamite:product": "npm run build && node integrations/dynamite/product-run.mjs",
-		"format:check": "prettier --check packages apps scripts integrations *.json"
+		"format:check": "prettier --check packages apps scripts product *.json"
 	},
 	"overrides": {
 		"@earendil-works/chord": "1.7.0",
@@ -49,7 +47,7 @@
 	},
 	"devDependencies": {
 		"@astryxdesign/core": "0.7.15",
-		"@pakka/webui-sdk": "file:integrations/webui/sdk/pakka-webui-sdk-3f669b8af0d7af4c.tgz",
+		"@pakka/webui-sdk": "file:product/vendor/pakka-webui-sdk-3f669b8af0d7af4c.tgz",
 		"@types/node": "26.6.4",
 		"@types/react": "19.3.0",
 		"esbuild": "0.28.2",

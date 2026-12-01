@@ -4,6 +4,8 @@ Pakka 将 Pi Durable 的 Conversation、权限、持久化与 MAS 协作能力�
 
 ## 当前工作
 
+[integrations 工程入口退出](changes/integrations-exit.md)：产品固定输入集中到 product/，Memo 组合测试和 Dynamite 独立 Book 检查归属各自消费者；历史来源原样归档。
+
 [插件自主交互](changes/plugin-ui.md)：UI API 2 元信息、可选入口与驻留声明，默认产品采用独立 WebUI 管理页与 Dynamite 对话入口。
 
 [紧凑对话目录](changes/conversation-directory.md)：默认应用采用逐行摘要、身份展开和按需管理窗口，沿已有工作区与原请求服务。

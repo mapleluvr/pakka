@@ -45,7 +45,7 @@
 		"@pakka/protocol": "0.1.0"
 	},
 	"peerDependencies": {
-		"@pakka/dynamite": "0.2.1"
+		"@pakka/dynamite": "0.5.0"
 	},
 	"peerDependenciesMeta": {
 		"@pakka/dynamite": {

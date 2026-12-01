@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { writeReleaseManifest } from "./pack-release.mjs";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -13,8 +15,7 @@ try {
 	throw new Error("Invalid workspace package metadata", { cause });
 }
 const sdkArchive = workspace.devDependencies["@pakka/webui-sdk"];
-if (!sdkArchive.startsWith("file:integrations/webui/sdk/"))
-	throw new Error("Expected fixed WebUI SDK archive");
+if (!sdkArchive.startsWith("file:product/vendor/")) throw new Error("Expected fixed WebUI SDK archive");
 copyFileSync(join(root, sdkArchive.slice(5)), join(consumer, "pakka-webui-sdk.tgz"));
 const versions = Object.fromEntries(
 	["agent", "mas", "mas-devpack", "protocol", "client", "cli", "server", "webui", "rsi", "memo"].map(
@@ -140,6 +141,8 @@ writeFileSync(
 		2,
 	),
 );
+for (const name of ["consumer-dynamite-missing.mjs", "consumer-dynamite-product.test.mjs"])
+	copyFileSync(join(root, "scripts", name), join(consumer, name));
 copyFileSync(join(root, "scripts", "consumer-smoke.mjs"), join(consumer, "smoke.mjs"));
 copyFileSync(
 	join(root, "scripts", "consumer-native-storage.mjs"),
@@ -274,4 +277,35 @@ console.log(run("pocket-notifications", [join(consumer, "pocket-notifications.mj
 console.log(run("pocket-schedules", [join(consumer, "pocket-schedules.mjs")], consumer));
 console.log(run("pocket-memory", [join(consumer, "pocket-memory.mjs")], consumer));
 console.log(run("pocket-hooks", [join(consumer, "pocket-hooks.mjs")], consumer));
+console.log(run("dynamite-missing-peer", [join(consumer, "consumer-dynamite-missing.mjs")], consumer));
+const dynamite = JSON.parse(readFileSync(join(root, "product/extensions.json"), "utf8")).find(
+	(item) => item.name === "@pakka/dynamite",
+);
+assert.ok(dynamite, "Default product must select a fixed Dynamite archive");
+const dynamiteArchive = join(root, "product/vendor", dynamite.archive);
+assert.equal(createHash("sha256").update(readFileSync(dynamiteArchive)).digest("hex"), dynamite.sha256);
+copyFileSync(dynamiteArchive, join(consumer, dynamite.archive));
+run(
+	"install-dynamite",
+	[npmCli, "install", "--ignore-scripts", "--no-audit", "--no-fund", "--save-exact", "./" + dynamite.archive],
+	consumer,
+);
+const dynamiteOutput = run(
+	"dynamite-product",
+	["--test", "--test-concurrency=1", "--test-reporter=tap", "consumer-dynamite-product.test.mjs"],
+	consumer,
+);
+for (const [key, expected] of Object.entries({
+	tests: 5,
+	pass: 5,
+	fail: 0,
+	cancelled: 0,
+	skipped: 0,
+	todo: 0,
+})) {
+	const matches = [...dynamiteOutput.matchAll(new RegExp("^# " + key + " (\\d+)$", "gm"))];
+	assert.equal(matches.length, 1, "Missing or duplicate Dynamite test count: " + key);
+	assert.equal(Number(matches[0][1]), expected, "Incomplete Dynamite product acceptance: " + key);
+}
+console.log(dynamiteOutput);
 writeFileSync(join(artifacts, "consumer-path.txt"), consumer + "\n");

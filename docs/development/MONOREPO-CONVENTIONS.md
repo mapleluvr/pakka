@@ -20,8 +20,8 @@ pakka/
 │   ├── server/                装配、认证、transport 与 worker 启动
 │   ├── cli/                   操作员命令入口
 │   └── webui/                 @pakka/webui：pakka-webui 工作台与公开扩展 SDK
-├── integrations/
-│   └── dynamite/              固定外部版本的跨包验收
+├── product/                  固定外部交付物与显式产品装配清单
+│   └── vendor/               当前 frontend、SDK 与扩展归档
 ├── patches/
 │   └── pi-durable/<revision>/ 固定基线、源码 patch、构建锁与产物身份
 ├── scripts/                   仓库构建、打包与验证工具
@@ -168,7 +168,7 @@ Durable ownership 是生命周期关系，不是 ACL。应用 ownership 变更�
 
 `@pakka/dynamite` 继续位于 [mapleluvr/pakka-dynamite](https://github.com/mapleluvr/pakka-dynamite)。其 engine/ports 与 Pakka adapter 可以在同一包内分层；engine 与 adapter 使用明确端口分层；算法通过宿主 inference/source 端口取得批准能力。
 
-`integrations/dynamite` 保存可执行消费者测试和版本配对规则。外部 checkout 放在被忽略的 `artifacts/` 或显式 sibling 路径；固定 git commit，禁止浮动 HEAD 作为放行输入，不提交机器绝对路径、共享 node_modules 链接或开发 tarball。现有已审计 Durable vendor tarball 是明确例外。
+`product/` 保存当前产品所需的固定外部归档和清单。Dynamite 领域测试在独立仓库维护，Memo 的 Book 组合用例位于 `packages/memo/consumer/history`；产品安装验证由 `scripts/pack-smoke.mjs` 承担。历史来源与许可见 `docs/archive/integrations/`。外部 checkout 位于忽略目录或显式 sibling 路径；固定源码和归档摘要，避免浮动 HEAD、机器绝对路径与共享 node_modules。经核对的产品 vendor 与 Durable vendor 按各自交付契约纳入 Git。
 
 必须同时保留 source/workspace 回归与仓库外安装验收。安装消费者不携带根 overrides、不解析 workspace 私有源码、不加载 oracle；检查实际 exports/声明/依赖，并对本地确定性 HTTP 与真实 storage 断言效果。
 

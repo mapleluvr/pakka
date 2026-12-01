@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
-const root = dirname(dirname(fileURLToPath(import.meta.url))),
+const memoRoot = dirname(dirname(fileURLToPath(import.meta.url))),
+	root = resolve(memoRoot, "../.."),
 	npm = process.env.npm_execpath;
 if (!npm) throw new Error("Run through npm run smoke:history -- --agent <archive> --dynamite <archive>");
 const args = process.argv.slice(2);
@@ -80,17 +81,13 @@ manifest();
 save("running");
 for (const file of [
 	"history-fixture.mjs",
-	"history-standalone.mjs",
 	"history-library.mjs",
 	"history-source-fixture.mjs",
 	"history-source.test.mjs",
 	"history-source-boundaries.test.mjs",
 	"history-memo-boundaries.test.mjs",
 ])
-	copyFileSync(join(root, "integrations/dynamite", file), join(consumer, file));
-run("install-standalone", [npm, "install", "--ignore-scripts", "--no-audit", "--no-fund"]);
-run("standalone", ["history-standalone.mjs", join(consumer, "standalone")]);
-run("book-example", ["node_modules/@pakka/dynamite/examples/history-book.mjs"]);
+	copyFileSync(join(memoRoot, "consumer/history", file), join(consumer, file));
 for (const name of ["memo", "mas"]) {
 	run("build-" + name, [npm, "run", "build", "--workspace=@pakka/" + name], root);
 	const output = run(
@@ -110,7 +107,7 @@ for (const name of ["memo", "mas"]) {
 manifest();
 run("install-library", [npm, "install", "--ignore-scripts", "--no-audit", "--no-fund"]);
 copyFileSync(
-	join(root, "integrations/dynamite/history-consumer.ts.txt"),
+	join(memoRoot, "consumer/history/history-consumer.ts.txt"),
 	join(consumer, "history-consumer.ts"),
 );
 run("consumer-types", [

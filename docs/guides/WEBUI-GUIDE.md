@@ -13,7 +13,7 @@ npm link --workspace @pakka/cli --ignore-scripts
 pakka
 ```
 
-`pakka` 默认提供随包固定的独立前端，并打开浏览器。无需预先选择模型或填写宿主 JSON；`--no-open` 只启动服务，Ctrl+C 正常停止。未链接 shell 命令时，可运行 `node apps/cli/dist/main.js`。这些私有 workspace 包通过源码或固定归档安装，安装渠道见[固定前端配对](../../integrations/webui/README.md)与[本机交付](LOCAL-MAINTENANCE.md)。
+`pakka` 默认提供随包固定的独立前端，并打开浏览器。无需预先选择模型或填写宿主 JSON；`--no-open` 只启动服务，Ctrl+C 正常停止。未链接 shell 命令时，可运行 `node apps/cli/dist/main.js`。这些私有 workspace 包通过源码或固定归档安装，安装渠道见[固定前端配对](../../product/README.md)与[本机交付](LOCAL-MAINTENANCE.md)。
 
 产品定位与数据使用 `PAKKA_HOME`，默认 `~/.pakka`。首次启动绑定当前项目目录，后续启动重开该工作区与原控制 Session。Pi 模型配置使用 `PI_CODING_AGENT_DIR`，默认 `~/.pi/agent`。
 
@@ -107,4 +107,4 @@ pakka --config-module /absolute/private/config.mjs --owner-file /absolute/privat
 
 默认监听 loopback HTTP。远程入口明确配置 `transport.publicOrigin`、受信代理 peer、TLS 终止和 SSE 转发；请求继续受 Host、Origin、Cookie、CSRF 与身份绑定约束。开发前端使用保持这些关系的同源代理。代理的 SSE 支持与连接期限须按实际部署检查；Cloudflare Quick Tunnel 不作为 SSE 正向验收环境。
 
-前端替换使用获准归档与 manifest pin，正常停止并重开原 Session。兼容回退只选择前端字节，数据库与未知效果继续保留。操作和支持组合见[固定制品](../../integrations/webui/README.md)。
+前端替换使用获准归档与 manifest pin，正常停止并重开原 Session。兼容回退只选择前端字节，数据库与未知效果继续保留。操作和支持组合见[固定制品](../../product/README.md)。

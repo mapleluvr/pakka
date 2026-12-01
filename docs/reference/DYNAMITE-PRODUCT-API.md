@@ -1,8 +1,8 @@
 # Optional Dynamite product configuration
 
-> This page describes the bounded headless server contribution. Select its exact archive pair from [core-m6-pairing.json](../../integrations/dynamite/core-m6-pairing.json). Programmatic SQLite work and recovery use the separate [persistence contract](../state/dynamite-persistence.md) and its fixed pairing.
+> This page describes the bounded headless server contribution. Current archives are selected in [product](../../product/README.md); the original M6 environment remains in [core-m6-pairing.json](../archive/integrations/dynamite/core-m6-pairing.json). Programmatic SQLite work and recovery follow the [persistence contract](../state/dynamite-persistence.md).
 
-The supported installation target is the packaged `@pakka/server` bootstrap with an explicit, exact `@pakka/dynamite@0.2.1` optional peer and the paired `@pakka/agent@0.5.0` archive. Omitting `dynamite` keeps native context and imports no strategy. Explicit selection without the peer refuses before opening storage. See [application setup](../guides/MAS-APPLICATION-API.md) for the existing server, connection-file and CLI startup path; authentication and resource references do not change.
+The installation target is the packaged `@pakka/server` bootstrap with an explicit optional Dynamite peer. The linked M6 record describes `@pakka/dynamite@0.2.1 × @pakka/agent@0.5.0`; current product inputs are selected in [product](../../product/README.md). Omitting `dynamite` keeps native context and imports no strategy. Explicit selection without the peer refuses before opening storage. See [application setup](../guides/MAS-APPLICATION-API.md) for the existing server, connection-file and CLI startup path; authentication and resource references do not change.
 
 ## Host-owned selection
 
@@ -49,6 +49,6 @@ Shutdown cancels and drains owned strategy work before closing the runtime, incl
 
 ## Composition and checks
 
-Acceptance requires the compiled executable and CLI/client, exact archives, native tool call/result IDs, real HTTP, terminal receipts and original storage—not only library/service calls. The product gate is `npm run test:dynamite:product -- <agent-archive.tgz> <dynamite-archive.tgz>`. It rejects changed archives, missing/skipped/cancelled cases, workspace/sibling shortcuts and oracle production dependencies.
+Acceptance requires the compiled executable and CLI/client, exact archives, native tool call/result IDs, real HTTP, terminal receipts and original storage—not only library/service calls. The current product gate is `npm run smoke:package`: it installs the fixed product archive and checks the missing-peer path and five executable/CLI composition cases. The former M6 command and exact historical environment are retained at the [fixed source revision](https://github.com/mapleluvr/pakka/tree/7f4bd2e0557d0277aa0cedc5ad88af20ebc01acc/integrations/dynamite); its recorded results retain that version's scope.
 
 The server contribution applies to the configured initial persistent members. Private-worker and dynamic-child strategies require their own explicit host service; model selection or profile inheritance does not install one. The transport is the configured OpenAI-completions interface; summary quality is evaluated on the actual task.

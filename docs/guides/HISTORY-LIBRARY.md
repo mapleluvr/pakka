@@ -59,7 +59,7 @@ Memo 搜索的展示标题按完整 Unicode 码点截到 512 个 UTF-8 字节；
 
 来源结果的 `publicationCheck` 由 Memo 在复制 DTO 前取得，再传过 Memo、Patchouli 和原生工具的最后异步边界；它只保存本次实际读集与授权，不是持久权利或知识污染规则。外部异步消费者按 [Memo API](../reference/MEMO-API.md) 保留原结果检查。Memo Wiki 仍使用独立书库权限。
 
-[完整组合示例](../../integrations/dynamite/history-library.mjs)执行以下可核对的工作：
+[完整组合示例](../../packages/memo/consumer/history/history-library.mjs)执行以下可核对的工作：
 
 1. 业务 Conversation 产生原文，真实 Compresser 发布结构化局部产物，Historian 发布 Book。
 2. 建立 Memo 书库、授予 Patchouli 编辑权，登记固定 Book 版本。
