@@ -11,7 +11,8 @@
 - [x] RSI、DevPack 仓外 headless/服务/安装消费。
 - [x] Pakka 切换固定外部包；删除原目录、专有配置和 runner，更新依赖锁、产品装配与文档。
 - [x] AST/声明/安装边界检查；核心回归、产品安装和升级；Dynamite 配对检查。结果见 [verification](../../../docs/verification/DOMAIN-REPOSITORIES.md)。
-- [ ] 固定本地证据并仅提交关键 verification；完整公开内容检查；提交推送/PR。
-- [ ] 条件满足后置 public，回读远端可见性与提交身份。
+- [x] 固定本地证据并仅提交关键 verification；完整公开内容检查；提交推送/PR。
+- [x] Memo、RSI、MAS DevPack 置 public，回读远端可见性与提交身份；三仓 PR #1 均待审。
+- [ ] Dynamite 旧历史中的原始证据清理后公开。完整本地备份与清理预览已生成；远端改写尚未授权，仓库保持 private。
 
 新宿主测试归 affected/release，资源级 heavy 直到验证其实际成本。迁出的现有领域测试保持 distinct failure detection；不以迁仓为由跳过权限、持久化、回执或恢复断言。
