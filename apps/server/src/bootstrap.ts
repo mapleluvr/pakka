@@ -2,9 +2,11 @@ import { createRuntime } from "@pakka/agent";
 import type { CatalogOptions, RuntimeOptions } from "@pakka/agent";
 import { createMas } from "@pakka/mas";
 import type { Mas, MasGrant } from "@pakka/mas";
-import { profileDevPacks, retainedProductRoots } from "./profile-devpack.ts";
-import type { ProfileDevPackConfig } from "./profile-devpack.ts";
-import { validateMasProfileTelegraph } from "@pakka/mas-devpack/agent";
+import {
+	loadRuntimeContributions,
+	validateRuntimeContributions,
+	type RuntimeContributionSpec,
+} from "./runtime-contributions.ts";
 import { productDynamite, validProductDynamite } from "./product-dynamite.ts";
 import type { ProductDynamiteConfig } from "./product-dynamite.ts";
 import { identity } from "@pakka/protocol";
@@ -25,7 +27,7 @@ export interface BootstrapConfig {
 	readonly mas: CatalogOptions;
 	readonly members: readonly { readonly key: string; readonly owner: string; readonly profile?: string }[];
 	readonly roles: readonly RoleConfig[];
-	readonly devpack?: ProfileDevPackConfig;
+	readonly contributions?: readonly RuntimeContributionSpec[];
 	readonly dynamite?: ProductDynamiteConfig;
 	readonly http?: {
 		readonly port?: number;
@@ -165,7 +167,7 @@ const grants: readonly MasGrant[] = [
 ];
 export function decodeBootstrap(value: unknown): BootstrapConfig {
 	if (
-		!shape(value, ["schema", "runtime", "mas", "members", "roles"], ["http", "devpack", "dynamite"]) ||
+		!shape(value, ["schema", "runtime", "mas", "members", "roles"], ["http", "contributions", "dynamite"]) ||
 		value.schema !== "pakka.server.v1" ||
 		!runtimeConfig(value.runtime) ||
 		!shape(value.mas, ["namespace", "maxPending"], ["maxDeliveries"]) ||
@@ -199,37 +201,7 @@ export function decodeBootstrap(value: unknown): BootstrapConfig {
 		)
 	)
 		throw new Error("Invalid explicit server configuration");
-	if (value.devpack !== undefined) {
-		const pack = value.devpack;
-		const approvedProfiles = new Set([
-			"default",
-			...(value.runtime.profiles ?? []).map((profile) => profile.id),
-		]);
-		if (
-			!shape(pack, ["profiles"], ["operationTimeoutMs", "telegraphByProfile"]) ||
-			!record(pack.profiles) ||
-			Object.keys(pack.profiles).length === 0 ||
-			Object.keys(pack.profiles).length > 128 ||
-			Object.entries(pack.profiles).some(
-				([id, allowed]) =>
-					!identity(id) ||
-					!approvedProfiles.has(id) ||
-					!Array.isArray(allowed) ||
-					allowed.some((grant) => !grants.includes(grant)),
-			) ||
-			(pack.operationTimeoutMs !== undefined &&
-				(!positive(pack.operationTimeoutMs) || Number(pack.operationTimeoutMs) > 60000))
-		)
-			throw new Error("Invalid approved product DevPack configuration");
-		validateMasProfileTelegraph(pack.telegraphByProfile, pack.profiles);
-		// Remote profile selection cannot mint a model's root authority in this mode.
-		if (
-			value.roles.some((role) =>
-				role.grants.some((grant: MasGrant) => ["spawn", "configure", "fork"].includes(grant)),
-			)
-		)
-			throw new Error("RPC profile management with DevPack is unsupported");
-	}
+	validateRuntimeContributions(value.contributions);
 	if (value.dynamite !== undefined) {
 		// Root/member shape above is checked before this identity/selection validation.
 		if (!validProductDynamite(value.dynamite, value.members))
@@ -266,8 +238,22 @@ export async function bootstrapServer(config: BootstrapConfig): Promise<{
 }> {
 	const approved = decodeBootstrap(config);
 	let mas: Mas | undefined;
-	const dynamite = await productDynamite(approved);
-	const packs = profileDevPacks(approved.devpack, () => mas),
+	const contributions = await loadRuntimeContributions(approved.contributions, {
+		profiles: ["default", ...(approved.runtime.profiles ?? []).map((profile) => profile.id)],
+		getMas: () => mas,
+	});
+	if (
+		contributions.fixedProfileAuthority &&
+		approved.roles.some((role) => role.grants.some((grant) => ["spawn", "configure", "fork"].includes(grant)))
+	) {
+		await contributions.close();
+		throw new Error("RPC profile management conflicts with fixed contribution authority");
+	}
+	const dynamite = await productDynamite(approved).catch(async (error) => {
+		await contributions.close();
+		throw error;
+	});
+	const packs = contributions.profiles,
 		main = packs.get("default");
 	const tools = (profile: string) => {
 		const selected = [...(packs.get(profile)?.tools ?? []), ...(dynamite?.tools(profile) ?? [])];
@@ -275,30 +261,39 @@ export async function bootstrapServer(config: BootstrapConfig): Promise<{
 			throw new Error("Conflicting approved product tools");
 		return selected;
 	};
-	const runtime = await createRuntime({
-		...approved.runtime,
-		...(main || dynamite ? { tools: tools("default") } : {}),
-		...(main ? { systemPrompt: [approved.runtime.systemPrompt, main.instructions].join("\n\n") } : {}),
-		profiles: approved.runtime.profiles?.map((profile) => {
-			const pack = packs.get(profile.id);
-			return pack
-				? {
-						...profile,
-						tools: tools(profile.id),
-						systemPrompt: [profile.systemPrompt, pack.instructions].join("\n\n"),
-					}
-				: { ...profile, tools: dynamite ? tools(profile.id) : (profile.tools ?? []) };
-		}),
+	// Include synchronous option composition in the acquired-contribution cleanup boundary.
+	const runtime = await (async () =>
+		createRuntime({
+			...approved.runtime,
+			...(main || dynamite ? { tools: tools("default") } : {}),
+			...(main ? { systemPrompt: [approved.runtime.systemPrompt, main.instructions].join("\n\n") } : {}),
+			profiles: approved.runtime.profiles?.map((profile) => {
+				const pack = packs.get(profile.id);
+				return pack
+					? {
+							...profile,
+							tools: tools(profile.id),
+							systemPrompt: [profile.systemPrompt, pack.instructions].join("\n\n"),
+						}
+					: { ...profile, tools: dynamite ? tools(profile.id) : (profile.tools ?? []) };
+			}),
+		}))().catch(async (error) => {
+		try {
+			await dynamite?.close();
+		} finally {
+			await contributions.close();
+		}
+		throw error;
 	});
 	try {
 		mas = await createMas({ ...approved.mas, runtime });
 		const existing = await mas.view();
 		if (
-			approved.devpack &&
+			contributions.hasRetainedMemberPolicy &&
 			approved.runtime.reopenSessionFile &&
 			existing.members.length > approved.members.length
 		) {
-			retainedProductRoots(existing.members, approved.members);
+			contributions.validateRetainedMembers?.(existing.members, approved.members);
 			const catalog = runtime.catalog(approved.mas);
 			for (const member of existing.members) {
 				if (
@@ -345,7 +340,11 @@ export async function bootstrapServer(config: BootstrapConfig): Promise<{
 						try {
 							await dynamite?.close();
 						} finally {
-							await runtime.close();
+							try {
+								await runtime.close();
+							} finally {
+								await contributions.close();
+							}
 						}
 					}
 				})()),
@@ -354,7 +353,11 @@ export async function bootstrapServer(config: BootstrapConfig): Promise<{
 		try {
 			await dynamite?.close();
 		} finally {
-			await runtime.close();
+			try {
+				await runtime.close();
+			} finally {
+				await contributions.close();
+			}
 		}
 		throw error;
 	}

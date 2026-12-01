@@ -3,19 +3,21 @@ import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { startPocket } from "../src/bootstrap.ts";
-import { createLocalProduct } from "../src/product-runtime.ts";
+// Full product composition consumes the build-owned extension index and fixed plugin packages.
+import { createLocalProduct } from "../dist/product-runtime.js";
 import { isolated, configuration } from "./product-model-fixture.ts";
 import { text, type Answer, type Payload } from "../../../packages/agent/test/fixture.ts";
 
 async function local(reply?: (payload: Payload, n: number) => Answer) {
 	const p = await isolated(reply);
-	await configuration(p.agentDir, p.f.endpoint);
-	const options = await createLocalProduct({ cwd: p.f.cwd, dataDir: p.f.dataDir, agentDir: p.agentDir });
+	let options: Awaited<ReturnType<typeof createLocalProduct>> | undefined;
 	let app: Awaited<ReturnType<typeof startPocket>> | undefined;
 	try {
+		await configuration(p.agentDir, p.f.endpoint);
+		options = await createLocalProduct({ cwd: p.f.cwd, dataDir: p.f.dataDir, agentDir: p.agentDir });
 		app = await startPocket(options);
 	} catch (error) {
-		await options.modelConfiguration?.close();
+		await options?.modelConfiguration?.close();
 		await p.f.close();
 		throw error;
 	}

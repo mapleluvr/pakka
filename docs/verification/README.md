@@ -4,6 +4,8 @@
 
 | 核对对象                        | 记录                                                                                                         |
 | ------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| 领域仓库迁出 | [独立安装、宿主拔线与恢复复验](DOMAIN-REPOSITORIES.md) |
+| integrations 退出 | [产品装配、领域安装检查与保全](INTEGRATIONS-EXIT.md) |
 | Pi Durable 1.7.0 配对           | [补丁、活动观察、旧 Session 接续与安装消费](DURABLE-1.7.0.md)                                                |
 | 独立 WebUI 阶段 5 默认交付      | [默认安装、覆盖接续、兼容回退与部署边界](INDEPENDENT-WEBUI-PHASE-5.md)                                       |
 | 独立 WebUI 阶段 4 候选          | [功能/主界面、原生通知与固定候选](INDEPENDENT-WEBUI-PHASE-4.md)                                              |
@@ -38,7 +40,7 @@
 | Compresser native 第一版试行    | [隔离修正后的固定配对](COMPRESSER-SESSION-TRIAL-ISOLATION.md)                                                |
 | Compresser native 会话调查      | [固定基础设施刻画](COMPRESSOR-SESSION-FEASIBILITY.md)                                                        |
 | Dynamite Tool Calling 库候选    | [受控输出验证](AUXILIARY-TOOL-OUTPUT.md)                                                                     |
-| Dynamite 已接受的有界配对       | [配对记录](DYNAMITE-PRODUCT-ACCEPTANCE.md)、[机器配对身份](../../integrations/dynamite/core-m6-pairing.json) |
+| Dynamite 已接受的有界配对       | [配对记录](DYNAMITE-PRODUCT-ACCEPTANCE.md)、[机器配对身份](../../docs/archive/integrations/dynamite/core-m6-pairing.json) |
 | 2026-10-21 文档清理与外置恢复   | [清理记录](DOCUMENTATION-CLEANUP.md)                                                                         |
 | 更早阶段                        | [历史资料索引](../archive/README.md)                                                                         |
 

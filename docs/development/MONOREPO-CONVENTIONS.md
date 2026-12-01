@@ -13,15 +13,14 @@ pakka/
 ├── packages/
 │   ├── agent/                 @pakka/agent：受控运行时与权限执行边界
 │   ├── mas/                   @pakka/mas：资源、所有权策略、A2A 与恢复
-│   ├── mas-devpack/            @pakka/mas-devpack：可选 Agent contribution 和公开 Web facets
 │   ├── protocol/              @pakka/protocol：browser-safe schemas
 │   └── client/                @pakka/client：共享连接与受控请求
 ├── apps/
 │   ├── server/                装配、认证、transport 与 worker 启动
 │   ├── cli/                   操作员命令入口
 │   └── webui/                 @pakka/webui：pakka-webui 工作台与公开扩展 SDK
-├── integrations/
-│   └── dynamite/              固定外部版本的跨包验收
+├── product/                  固定外部交付物与显式产品装配清单
+│   └── vendor/               当前 frontend、SDK 与扩展归档
 ├── patches/
 │   └── pi-durable/<revision>/ 固定基线、源码 patch、构建锁与产物身份
 ├── scripts/                   仓库构建、打包与验证工具
@@ -46,7 +45,7 @@ RSI、MAS、Memo 经自身插件实现可视化、控制和业务管线，按公
 | -------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
 | `@pakka/agent`       | Pi 适配、身份与 capability、admission、生命周期、请求授权、受控存储和 inference | MAS 算法、Dynamite 算法、产品 UI 和默认装配                         |
 | `@pakka/mas`         | 资源登记、membership、所有权策略、消息路由、投递恢复与编排                      | 原始 Pi handles、模型凭据、另一个权限内核或复制的 Durable scheduler |
-| `@pakka/mas-devpack` | 工具、指令、调用 scope 与可选公开 Web facets/Board                              | 自行授予权限、开启任意 endpoint、直接管理 storage/进程              |
+| `@pakka/mas-devpack` | 独立仓库中的工具、指令、调用 scope 与公开资源服务                              | 自行授予权限、开启任意 endpoint、直接管理 storage/进程              |
 | `@pakka/dynamite`    | 编号、窗口、reduce、摘要计划、策略记录及 Pakka binding adapter                  | 直接发送主输入、获取凭据、绕过 inference 预算或依赖 MAS CLI         |
 | server / CLI / GUI   | 产品装配或客户端入口                                                            | 在客户端重建权限、直接读写宿主内部文件或修改 Pi 对象                |
 | Durable patch        | 下游 Durable 契约与可重建产物                                                   | 安装后动态修改另一份 Durable、MAS 产品逻辑                          |
@@ -93,7 +92,7 @@ MAS policy 决定资源关系和可授予的动作；agent 在实际效果边界
 
 生产 Pi 执行和存储的可变对象继续封装在 `packages/agent/src/durable-adapter.ts`；多 Conversation/Session 支持也经过该适配边界。可信 bootstrap 可以构造或注入原生 `Models`/getter，WebUI 产品通过公开 Coding Agent `ModelRuntime` 加载模型与认证配置，但不构造 `AgentSession`；独立 agent SDK 不依赖 Coding Agent。操作型调用方接收冻结 DTO 与身份绑定的命令 closure，不能读回凭据或原生可变对象。测试 oracle 不进入生产 graph、声明或安装产物。
 
-[WebUI/扩展契约](WEBUI-DEVELOPMENT.md)定义可选 Agent、Backend、WebUI、Client facets，包含版本、激活/卸载、受限服务端口与 generation/invocation 生命周期。用户授权安装插件即确认代码可信，不代表每个被邀请人获得其业务权限，也不构成恶意插件沙箱。MAS Board 必须通过和另一份普通扩展相同的公开插槽实现；WebUI-only 不自动安装模型工具，Agent-only 不依赖 Web 产品启动。包入口不得通过自动发现、import 副作用或直接注册原生 Pi hook 绕过受控接口。
+[WebUI/扩展契约](WEBUI-DEVELOPMENT.md)定义可选 Agent、Backend、WebUI、Client facets，包含版本、激活/卸载、受限服务端口与 generation/invocation 生命周期。用户授权安装插件即确认代码可信，不代表每个被邀请人获得其业务权限，也不构成恶意插件沙箱。领域插件通过相同的公开插槽实现；WebUI-only 不自动安装模型工具，Agent-only 不依赖 Web 产品启动。包入口不得通过自动发现、import 副作用或直接注册原生 Pi hook 绕过受控接口。
 
 普通 hook 抛错仍可能被 Durable report-and-skip。拒绝生成使用受支持的 block/check 路径，在全部 hook 之后和 provider payload 边界重验；不以错误日志代替零 HTTP 证据。
 
@@ -168,7 +167,7 @@ Durable ownership 是生命周期关系，不是 ACL。应用 ownership 变更�
 
 `@pakka/dynamite` 继续位于 [mapleluvr/pakka-dynamite](https://github.com/mapleluvr/pakka-dynamite)。其 engine/ports 与 Pakka adapter 可以在同一包内分层；engine 与 adapter 使用明确端口分层；算法通过宿主 inference/source 端口取得批准能力。
 
-`integrations/dynamite` 保存可执行消费者测试和版本配对规则。外部 checkout 放在被忽略的 `artifacts/` 或显式 sibling 路径；固定 git commit，禁止浮动 HEAD 作为放行输入，不提交机器绝对路径、共享 node_modules 链接或开发 tarball。现有已审计 Durable vendor tarball 是明确例外。
+`product/` 保存当前产品所需的固定外部归档和清单。Dynamite 领域测试在独立仓库维护，Memo 的 Book 组合用例位于独立 `pakka-memo/consumer/history`；产品安装验证由 `scripts/pack-smoke.mjs` 承担。历史来源与许可见 `docs/archive/integrations/`。外部 checkout 位于忽略目录或显式 sibling 路径；固定源码和归档摘要，避免浮动 HEAD、机器绝对路径与共享 node_modules。经核对的产品 vendor 与 Durable vendor 按各自交付契约纳入 Git。
 
 必须同时保留 source/workspace 回归与仓库外安装验收。安装消费者不携带根 overrides、不解析 workspace 私有源码、不加载 oracle；检查实际 exports/声明/依赖，并对本地确定性 HTTP 与真实 storage 断言效果。
 
@@ -180,7 +179,8 @@ Durable ownership 是生命周期关系，不是 ACL。应用 ownership 变更�
 | ----------------------------------- | ------------------------------------- | ----------------------------------------------- |
 | agent / gate 职责 / Durable adapter | 同仓、同包                            | 存在真实独立消费者、稳定端口和独立发布需要      |
 | Durable patch                       | Pakka 内版本化 patch                  | 有其他 downstream 消费者和独立发布/回归流程     |
-| MAS 服务与 DevPack                  | 同仓、分包                            | 契约稳定且能够适配其他宿主                      |
+| MAS 基本能力 / DevPack              | MAS 留 Pakka；DevPack 独立仓库        | 按公开能力、工具与用户交互职责维护               |
+| Memo / RSI                          | 各自独立仓库                          | 领域服务、适配、工具和 UI 由各自仓库维护          |
 | Dynamite                            | 保持现有独立仓库                      | 通过固定版本的跨仓验收维护兼容                  |
 | pakka-webui                         | 独立前端仓库；Node 产品装配留在 Pakka | 先独立消费/最小真实切片，再搬仓并按固定制品验收 |
 | CLI / server                        | 同仓应用                              | 出现独立维护、发布或部署需求                    |

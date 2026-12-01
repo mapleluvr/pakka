@@ -144,7 +144,7 @@ export class PiAdapter {
 			modelKeys.add(model.key);
 		}
 		for (const policy of options.inference?.policies ?? [])
-			if (policy.modelKeys.some((key) => !modelKeys.has(key)))
+			if (policy.modelKeys === null || policy.modelKeys.some((key) => !modelKeys.has(key)))
 				throw new Error("Inference model policy is not allowlisted");
 		await mkdir(options.dataDir, { recursive: true });
 		const settingsManager = SettingsManager.inMemory(

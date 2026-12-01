@@ -1,6 +1,6 @@
 {
 	"name": "@pakka/server",
-	"version": "0.5.0",
+	"version": "0.6.0",
 	"private": true,
 	"type": "module",
 	"exports": {
@@ -19,6 +19,10 @@
 		"./http": {
 			"types": "./dist/http-server.d.ts",
 			"import": "./dist/http-server.js"
+		},
+		"./contributions": {
+			"types": "./dist/runtime-contributions.d.ts",
+			"import": "./dist/runtime-contributions.js"
 		},
 		"./bootstrap": {
 			"types": "./dist/bootstrap.d.ts",
@@ -41,11 +45,10 @@
 	"dependencies": {
 		"@pakka/agent": "0.7.0",
 		"@pakka/mas": "0.4.0",
-		"@pakka/mas-devpack": "0.2.0",
 		"@pakka/protocol": "0.1.0"
 	},
 	"peerDependencies": {
-		"@pakka/dynamite": "0.2.1"
+		"@pakka/dynamite": "0.5.0"
 	},
 	"peerDependenciesMeta": {
 		"@pakka/dynamite": {

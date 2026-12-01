@@ -1,0 +1,26 @@
+[
+  {
+    "name": "@pakka/memo",
+    "version": "0.1.0",
+    "archive": "pakka-memo-0.1.0-8ba7cb205eb27eae.tgz",
+    "sha256": "8ba7cb205eb27eae5558e994fafcc51b3acbcf91d369a502a1617130b0433b79",
+    "repository": "https://github.com/mapleluvr/pakka-memo",
+    "scope": "optional product composition acceptance"
+  },
+  {
+    "name": "@pakka/rsi",
+    "version": "0.1.0",
+    "archive": "pakka-rsi-0.1.0-b38dfd55b211e89c.tgz",
+    "sha256": "b38dfd55b211e89cc3c2927dc38b04479f6a02e5ad5e9e874ecdfe3c66e7246a",
+    "repository": "https://github.com/mapleluvr/pakka-rsi",
+    "scope": "optional product composition acceptance"
+  },
+  {
+    "name": "@pakka/mas-devpack",
+    "version": "0.3.0",
+    "archive": "pakka-mas-devpack-0.3.0-60b7bb4c9cb6f0e5.tgz",
+    "sha256": "60b7bb4c9cb6f0e50a2104ff763c52971fa81ab95eefb13d6775b825e1075734",
+    "repository": "https://github.com/mapleluvr/pakka-mas-devpack",
+    "scope": "optional product composition acceptance"
+  }
+]

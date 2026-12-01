@@ -48,7 +48,7 @@ async function product(configured = true) {
 		const actor = await app.people.authenticate(/pakka_pocket=([^;]+)/.exec(cookie)![1]!);
 		return {
 			actor,
-			async rpc(command: object, options: { requestId?: string; csrf?: string; path?: string } = {}) {
+			async rpc(command: object, options: { requestId?: string; csrf?: string; path?: string; binding?: boolean } = {}) {
 				const requestId = options.requestId ?? crypto.randomUUID();
 				const response = await fetch(origin + (options.path ?? "/pocket/models/rpc"), {
 					method: "POST",
@@ -56,6 +56,7 @@ async function product(configured = true) {
 						Origin: origin,
 						Cookie: cookie,
 						"X-Pakka-CSRF": options.csrf ?? csrf,
+						...(options.binding ? {"X-Pakka-Person": app.people.current(actor).id, "X-Pakka-Server": app.http.serverId} : {}),
 						"Content-Type": "application/json",
 					},
 					body: JSON.stringify({
@@ -170,6 +171,25 @@ test("Product model HTTP: native authentication is login-bound and persists only
 	} finally {
 		await p.close();
 	}
+});
+
+test("Independent provider directory is bound, separates native methods and omits private status paths", async () => {
+	const p = await product();
+	try {
+		const path = '/pakka-webui/provider-auth';
+		assert.equal((await p.owner.rpc({op:'providers'}, {path})).status,403);
+		const got = await p.owner.rpc({op:'providers'}, {path,binding:true});
+		assert.equal(got.status,200);
+		assert.equal(got.headers.get('cache-control'),'no-store');
+		const rows: {id:string; builtin:boolean; stored?:string; methods:{type:string}[]}[] = got.value.result.providers;
+		assert.deepEqual(rows.find(x=>x.id==='openai')?.methods.map(x=>x.type).sort(),['api_key','oauth']);
+		assert.deepEqual(rows.find(x=>x.id==='openai-codex')?.methods.map(x=>x.type),['oauth']);
+		assert.equal(rows.find(x=>x.id==='alpha')?.builtin,false);
+		assert.equal(rows.find(x=>x.id==='alpha')?.stored,'api_key');
+		assert.ok(!JSON.stringify(got.value).includes(p.agentDir));
+		assert.equal((await p.owner.rpc({op:'status'}, {path,binding:true})).status,400);
+		assert.equal(p.f.requests.length,0);
+	} finally { await p.close(); }
 });
 
 test("Product model HTTP: budget changes bind the actual owner, require live permission and reconcile the original request", async () => {

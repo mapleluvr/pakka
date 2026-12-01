@@ -316,7 +316,7 @@ export async function startPocket(options: PocketProductOptions) {
 		services =
 			typeof options.extensionServices === "function"
 				? await options.extensionServices(
-						Object.freeze({ runtime, people, workspace, notifications, ownerId }),
+						Object.freeze({ runtime, runtimeFor, people, workspace, notifications, ownerId }),
 					)
 				: options.extensionServices;
 		ready();

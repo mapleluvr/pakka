@@ -435,8 +435,9 @@ export interface InferenceModelDefinition {
 }
 export interface InferencePolicy {
 	readonly strategyId: string;
-	readonly modelKeys: readonly string[];
-	/** Durable lifetime limit per strategy+Session, including failed/unknown sent calls. Managed multi-Conversation runtimes enforce this through the Session aggregate; legacy Host has one Conversation. */
+	/** null accepts configured models; an array is an explicit administrator restriction. */
+	readonly modelKeys: readonly string[] | null;
+	/** Durable lifetime limit per strategy+Session; zero leaves this dimension unlimited. */
 	readonly maxCalls: number;
 	readonly maxJobCalls: number;
 	readonly maxOutputTokens: number;
@@ -521,6 +522,11 @@ export type ConversationConfigurationChange = {
 	readonly thinkingLevel?: ModelThinkingLevel;
 };
 export interface RuntimeOptions extends HostOptions {
+	/** Trusted composition before a new/reopened/configured Conversation is returned.
+	 * Use the supplied Host; do not recursively request the same Conversation.
+	 * The callback must undo partial installation when it throws. Cleanup runs on identity rotation and close. */
+	readonly setupConversation?: (context: Readonly<{runtime: Runtime; target: ConversationRef; host: Host}>) =>
+		void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>;
 	/** Fixed, trusted Agent contributions; each explicitly selects its allowed profiles and starts disabled. */
 	readonly agentFacets?: readonly import("./agent-facet.ts").AgentFacet[];
 	/** Product cold browsing is opt-in; independent SDK hosts keep the existing eager frame behavior. */
@@ -631,6 +637,8 @@ export interface ConversationContentChunk {
 	readonly complete: boolean;
 }
 export interface TranscriptMessage {
+	/** Committed provider-attempt metadata; absent on live previews and older transports. */
+	readonly call?: import("./model-call-metadata.ts").ModelCallMetadata;
 	readonly role: "user" | "assistant" | "toolResult";
 	readonly content:
 		| string
@@ -1087,6 +1095,12 @@ export interface HostOptions {
 	inference?: {
 		readonly models: readonly InferenceModelDefinition[];
 		readonly policies: readonly InferencePolicy[];
+		/** Trusted current model access and policies, independent of historical profile identity.
+		 * Like primary Models, this source is resolved again at request time. */
+		readonly configured?: {
+			readonly models: Models | (() => Models);
+			readonly policies: readonly InferencePolicy[];
+		};
 		/** Explicit shared Compresser container; source jobs retain all inference authority/budgets. */
 		readonly compresserSession?: CompresserSession;
 	};

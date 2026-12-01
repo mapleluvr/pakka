@@ -31,6 +31,7 @@ import {
 	publicModelDocument,
 	type ModelFileSnapshot,
 } from "./model-configuration-file.ts";
+import { untrustedProviders } from './provider-routes.ts';
 import { WebUiServiceRefusal } from "./service-refusal.ts";
 
 export interface ModelConnections {
@@ -160,6 +161,7 @@ export async function createModelConnections({
 	} catch {
 		/* Invalid native files do not prevent the rest of the workbench from starting. */
 	}
+	let projectionRevision='';
 	let rows: readonly ModelCatalogItem[] = [],
 		catalogStatus: "ready" | "unavailable" = "unavailable";
 	function authority(actor: PocketAuthority, manage = false) {
@@ -196,7 +198,11 @@ export async function createModelConnections({
 			throw new WebUiServiceRefusal("CONFLICT");
 		return { record, meta, file, version: version(record, meta, file) };
 	}
-	async function prepareFile(file: ModelFileSnapshot) {
+	async function prepareFile(file: ModelFileSnapshot, before:ModelFileSnapshot) {
+		for (const id of untrustedProviders(file.document)) {
+			const providers=(doc:ModelFileSnapshot)=>doc.document.providers as Record<string,unknown>|undefined;
+			if(JSON.stringify(providers(file)?.[id])!==JSON.stringify(providers(before)?.[id]))throw new WebUiServiceRefusal('FORBIDDEN');
+		}
 		await mkdir(dirname(path), { recursive: true, mode: 0o700 });
 		await assertPlainPath(dirname(path));
 		await privateDirectory(staging);
@@ -280,6 +286,7 @@ export async function createModelConnections({
 			);
 		owner.check();
 		rows = next;
+		projectionRevision=source.bind(owner).catalog({limit:1}).revision;
 	}
 	async function reloadNative(owner: { id: string; check(): void }): Promise<"ready" | "unavailable"> {
 		owner.check();
@@ -325,7 +332,7 @@ export async function createModelConnections({
 				state = await current(owner.check);
 			if (state.version !== input.expectedVersion) throw new WebUiServiceRefusal("CONFLICT");
 			const candidate = editModelFile(state.file, input),
-				temporary = await prepareFile(candidate);
+				temporary = await prepareFile(candidate,state.file);
 			try {
 				const valid = await validateFile(temporary);
 				if ((await current(owner.check)).version !== state.version) throw new WebUiServiceRefusal("CONFLICT");
@@ -351,7 +358,7 @@ export async function createModelConnections({
 				if (state.meta.pending) throw new WebUiServiceRefusal("UNKNOWN");
 				if (state.version !== input.expectedVersion) throw new WebUiServiceRefusal("CONFLICT");
 				const candidate = editModelFile(state.file, input),
-					temporary = await prepareFile(candidate);
+					temporary = await prepareFile(candidate,state.file);
 				const lockPath = join(staging, "writer.lock");
 				let lock: Awaited<ReturnType<typeof open>> | undefined,
 					prepared = false;
@@ -446,7 +453,7 @@ export async function createModelConnections({
 		catalog: async (actor: PocketAuthority, query: ModelCatalogQuery): Promise<ModelCatalogPage> => {
 			decodeWebUiCommand({ op: "model-catalog.read", query });
 			const owner = authority(actor);
-			if (nativeReady(owner) && catalogStatus !== "ready") {
+			if (nativeReady(owner) && projectionRevision!==source.bind(owner).catalog({limit:1}).revision) {
 				publishCatalog(owner);
 				catalogStatus = "ready";
 			}
@@ -485,16 +492,19 @@ export async function createModelConnections({
 				const owner = authority(actor, true);
 				if (input.provider && !source.models().getProvider(input.provider))
 					throw new WebUiServiceRefusal("INVALID_REQUEST");
+				const grant=people.lease(actor,'extensions.install',{ttlMs:30000});
+				try{
 				const result = await source.models().refresh({
-					allowNetwork: input.allowNetwork,
+					allowNetwork: input.allowNetwork && process.env.PI_OFFLINE===undefined,
 					force: input.allowNetwork,
 					...(input.provider ? { providers: [input.provider] } : {}),
-					signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(10000)]),
+					signal: AbortSignal.any([grant.signal,lifetime.signal, AbortSignal.timeout(10000)]),
 				});
-				owner.check();
+				grant.check();owner.check();
 				catalogStatus = result.aborted || result.errors.size ? "unavailable" : "ready";
 				if (catalogStatus === "ready") publishCatalog(owner);
 				return catalogStatus;
+				}finally{grant.close();}
 			}),
 		close: async () => {
 			if (closed) return;

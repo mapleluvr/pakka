@@ -57,6 +57,8 @@ import {
 } from "@earendil-works/pi-durable/storage/sqlite/node";
 import {
 	createModels,
+	createAssistantMessageEventStream,
+	type Provider,
 	createProvider,
 	validateToolCall,
 	getSupportedThinkingLevels,
@@ -790,7 +792,7 @@ const CompresserJobDoc = defineDoc<CompresserJobState>({
 		incidents: {},
 	}),
 });
-type AuxiliaryModel = { model: Model<Api>; apiKey: string; headers?: Record<string, string> };
+type AuxiliaryModel = { model: Model<Api>; apiKey?: string; headers?: Record<string, string>; registry?: Models };
 const CompressorPolicy = CompresserPolicyDoc,
 	CompressorJob = CompresserJobDoc;
 const HistorianPolicyDoc = defineDoc<CompresserPolicy>({
@@ -1090,7 +1092,47 @@ async function createAuxiliarySession(
 						});
 					},
 				};
-				models.setProvider(
+				if (definition.registry) {
+					const source = definition.registry;
+					const stream: Provider["streamSimple"] = (_model, transcript, streamOptions) => {
+						raw.clear();
+						const incoming = source.streamSimple({...definition.model, maxTokens: input.cap}, transcript, {
+							...streamOptions, apiKey: undefined, headers: undefined,
+							maxRetries: 0, timeoutMs: input.timeoutMs,
+							onPayload: async (payload, model) => {
+								const adjusted = await streamOptions?.onPayload?.(payload, model);
+								input.check();
+								if (source.getModel(definition.model.provider, definition.model.id) !== definition.model)
+									throw new Error("Configured inference model changed before request");
+								return adjusted;
+							},
+						});
+						const outgoing = createAssistantMessageEventStream();
+						void (async () => {
+							for await (const event of incoming) {
+								if (event.type === "toolcall_start" || event.type === "toolcall_delta") {
+									const part = event.partial.content[event.contentIndex];
+									const value = raw.get(event.contentIndex) ?? {id:"", text:"", bytes:0};
+									if (part?.type === "toolCall") value.id = part.id;
+									if (event.type === "toolcall_delta") {
+										value.bytes += Buffer.byteLength(event.delta, "utf8");
+										if (value.bytes <= 262144) value.text += event.delta;
+									}
+									raw.set(event.contentIndex, value);
+								}
+								outgoing.push(event);
+							}
+							outgoing.end(await incoming.result());
+						})();
+						return outgoing;
+					};
+					models.setProvider({
+						id:providerId, name:definition.model.name,
+						auth:{apiKey:{name:"Configured auxiliary model",resolve:async()=>({auth:{apiKey:"internal-forwarded"}})}},
+						getModels:()=>[{...definition.model, provider:providerId, maxTokens:input.cap}],
+						stream: () => {throw new Error("Governed auxiliary Conversations use streamSimple");}, streamSimple:stream,
+					});
+				} else models.setProvider(
 					createProvider({
 						id: providerId,
 						name: providerId,
@@ -3415,6 +3457,7 @@ export class DurableAdapter {
 				? {
 						...structuredClone({ models: options.inference.models, policies: options.inference.policies }),
 						compresserSession: options.inference.compresserSession,
+						configured: options.inference.configured ? {models: options.inference.configured.models, policies: structuredClone(options.inference.configured.policies)} : undefined,
 					}
 				: undefined,
 		};
@@ -3494,7 +3537,7 @@ export class DurableAdapter {
 			modelKeys.add(model.key);
 		}
 		for (const policy of options.inference?.policies ?? []) {
-			if (policy.modelKeys.some((key) => !modelKeys.has(key)))
+			if (policy.modelKeys === null || policy.modelKeys.some((key) => !modelKeys.has(key)))
 				throw new Error("Inference model policy is not allowlisted");
 		}
 
@@ -5040,10 +5083,10 @@ export class DurableAdapter {
 			maxAttempts: options.maxAttempts,
 		});
 		const policy = (plan: HistoricalPlan) => {
-			const selected = this.#options.inference?.policies.find((p) => p.strategyId === plan.strategyId);
+			const selected = [...(this.#options.inference?.policies ?? []), ...(this.#options.inference?.configured?.policies ?? [])].find((p) => p.strategyId === plan.strategyId);
 			if (
 				!selected ||
-				!selected.modelKeys.includes(plan.request.modelKey) ||
+				(selected.modelKeys !== null && !selected.modelKeys.includes(plan.request.modelKey)) ||
 				plan.maxCalls > selected.maxJobCalls ||
 				!plan.request.outputTool
 			)
@@ -5076,7 +5119,7 @@ export class DurableAdapter {
 				},
 				run: async (plan, callbacks, validateCall, signal) => {
 					const approved = policy(plan),
-						definition = this.#inferenceModels.get(plan.request.modelKey);
+						definition = this.#inferenceModel(plan.request.modelKey);
 					if (!definition) throw new MutationDenied("Historical model unavailable");
 					const controller = new AbortController(),
 						abort = () => controller.abort(signal?.reason);
@@ -6757,7 +6800,7 @@ export class DurableAdapter {
 				if (strategy) {
 					const key = hash(strategy.strategyId),
 						spent = state.strategyAttempts[key] ?? 0;
-					if (spent >= strategy.maxCalls) return false;
+					if (strategy.maxCalls > 0 && spent >= strategy.maxCalls) return false;
 					state.strategyAttempts[key] = spent + 1;
 				}
 				state.budget[field]++;
@@ -7419,9 +7462,23 @@ export class DurableAdapter {
 		});
 	}
 
+	#configuredModels(): Models | undefined {
+		const source = this.#options.inference?.configured?.models;
+		return typeof source === "function" ? source() : source;
+	}
+	#inferenceModel(key: string): AuxiliaryModel | undefined {
+		const fixed = this.#inferenceModels.get(key);
+		if (fixed) return fixed;
+		const registry = this.#configuredModels();
+		if (!registry) return undefined;
+		const reference = modelReference({...this.#options, models: registry}, key);
+		const model = reference ? registry.getModel(reference.provider, reference.modelId) : undefined;
+		return model ? {model, registry} : undefined;
+	}
 	models(): readonly ModelDTO[] {
-		return copy(
-			[...this.#inferenceModels].map(([key, { model }]) => ({
+		return copy([
+			...(this.#configuredModels()?.getModels() ?? []).map(model => modelDTO(model, `${encodeURIComponent(model.provider)}/${model.id}`, true)),
+			...[...this.#inferenceModels].map(([key, { model }]) => ({
 				key,
 				model: model.id,
 				name: model.name,
@@ -7430,7 +7487,7 @@ export class DurableAdapter {
 				maxOutputTokens: model.maxTokens,
 				available: true,
 			})),
-		);
+		]);
 	}
 
 	checkCompresser(jobId?: string): void {
@@ -7454,7 +7511,7 @@ export class DurableAdapter {
 	): Promise<InferenceResult> {
 		this.checkCompresser(input.source.jobId);
 		input.check();
-		const definition = this.#inferenceModels.get(input.request.modelKey);
+		const definition = this.#inferenceModel(input.request.modelKey);
 		if (!definition) throw new Error("Model is not allowlisted");
 		const native = nativeCompresserSessions.get(this.#options.inference!.compresserSession!)!;
 		return native.run({ ...input, reserve: () => this.#reserveAttempt("auxiliary", strategy) }, definition);
@@ -7468,7 +7525,7 @@ export class DurableAdapter {
 		check: () => void,
 		strategy: { strategyId: string; maxCalls: number },
 	): Promise<Omit<InferenceResult, "attemptId">> {
-		const definition = this.#inferenceModels.get(request.modelKey);
+		const definition = this.#inferenceModel(request.modelKey);
 		if (!definition) throw new Error("Model is not allowlisted");
 		check();
 		if (!(await this.#reserveAttempt("auxiliary", strategy)))
@@ -7478,7 +7535,7 @@ export class DurableAdapter {
 		const outputTool = request.outputTool
 			? { ...request.outputTool, parameters: request.outputTool.parameters as Schema }
 			: undefined;
-		const response = this.#rawModels.streamSimple(
+		const response = (definition.registry ?? this.#rawModels).streamSimple(
 			model,
 			{
 				systemPrompt: request.systemPrompt ?? "",
@@ -7496,6 +7553,8 @@ export class DurableAdapter {
 				sessionId: "pakka-aux-" + randomUUID(),
 				onPayload: async () => {
 					check();
+					if (definition.registry && this.#inferenceModel(request.modelKey)?.model !== definition.model)
+						throw new Error("Configured inference model changed before request");
 				},
 			},
 		);

@@ -1,3 +1,4 @@
+import { modelCallMetadata } from "./model-call-metadata.ts";
 import { isDeepStrictEqual } from "node:util";
 import type { EntryHeader } from "@earendil-works/pi-durable";
 import { hash } from "./artifact-journal.ts";
@@ -224,6 +225,9 @@ export function projectConversationEntry(
 		const result: TranscriptMessage = {
 			role,
 			content,
+			...(assistant && raw.kind === "pi.assistant"
+				? {call: modelCallMetadata(value, String(header.conversationId) !== ref.conversationId)}
+				: {}),
 			...(contentReference ? { contentReference } : {}),
 			...(assistant && text(value.stopReason) && value.stopReason !== "pending"
 				? { stopReason: value.stopReason }

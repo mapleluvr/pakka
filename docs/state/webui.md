@@ -8,7 +8,7 @@ pakka-webui 是独立维护、构建和发布的前端。前端宿主拥有共�
 
 服务契约、UI SDK/renderer 和资产身份分别声明兼容性；不兼容在相应安装、加载或功能启用前明确呈现。职责、源码位置与公开接口见[架构说明](../development/WEBUI-ARCHITECTURE.md)。
 
-完整前端静态归档及受支持组合固定于 [integrations/webui](../../integrations/webui/README.md)，UI SDK 归档独立供插件构建消费。部署方从获准记录取得归档与 manifest 摘要并在解包前核对归档；可信 Node 装配在 Session 打开前核对 manifest、资产格式、服务版本、HTML 入口与文件字节。切换前端保持原 Session 的正常停止和显式重开语义；前端回退不还原数据库、不取消工作、不抹去 unknown。
+完整前端静态归档及受支持组合固定于 [产品装配](../../product/README.md)，UI SDK 归档独立供插件构建消费。部署方从获准记录取得归档与 manifest 摘要并在解包前核对归档；可信 Node 装配在 Session 打开前核对 manifest、资产格式、服务版本、HTML 入口与文件字节。切换前端保持原 Session 的正常停止和显式重开语义；前端回退不还原数据库、不取消工作、不抹去 unknown。
 
 RSI、MAS、Memo 的可视化、业务控制及管线由各自插件按[开发契约](../development/WEBUI-DEVELOPMENT.md)实现，不进入 WebUI 核心领域模型。宿主负责通用页面/容器、资源导航、连接、受控命令/操作观察和插件生命周期；所属服务保留对象、授权及持久效果。插件系统按公开能力满足这些需求，真正的通用缺口须先由消费路径证明，不为某个领域新增私有核心接缝。
 
@@ -57,6 +57,12 @@ pakka-webui 的人类身份与权限由服务端绑定，浏览器请求按该�
 插件可持有稳定资源引用、注册所属资源视图并请求通用导航。已知、宿主可解析且获准访问的另一 Session 的原 Conversation 可进入并浏览真实过程；持久身份与当前运行绑定由所属服务解析，引用本身不提供权限。已加载/未加载、不可得、无权、身份不符分别呈现；宿主负责容器、focus、返回与状态，插件拥有业务资源的解释。
 
 浏览与执行分别操作。已加载历史通过原 owner 的公开服务读取；未加载的已知来源由受权后端通过原生只读 reader 读取。后端核对原 Session/Conversation 身份和当前权限，读取后重验并输出 DTO。导航保持 writer/Runtime 所有权和恢复停机状态；原 Session 的进入不提交模型工作、重派任务、清锁或以替代对象冒充原身份。保存的执行状态与当前 live 绑定分别表达。
+
+## 插件自主交互
+
+WebUI API 2 的 manifest 包含必填用途、发布方、声明来源、交互说明和能力/数据用途；entries 与 residents 均为可选声明，可不提供任何 view。Conversation 菜单与工作台按插件登记呈现，设置页由宿主统一生成元信息与能力控制。声明的 app/conversation 作用域保持原语义；API 2 实例级发现保留对话 UI 描述，打开与服务调用再按目标重新授权。API 1 保留可读与控制，缺失元信息标为待完善。
+
+独立 WebUI SDK 提供驻留生命周期、当前阅读上下文和 custom 浮层。领域交互、订阅与数据解释由所属插件维护；宿主按 publication 和身份释放实例。公开协议只声明通用能力，Memo/Patchouli 等业务对象不进入宿主。具体接口见独立 WebUI 的 UI-SDK 文档；采用记录见[插件自主交互](../changes/plugin-ui.md)。
 
 ## 服务与可选 facets
 

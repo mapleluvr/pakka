@@ -8,6 +8,7 @@ import { deferred } from "../../../packages/agent/test/fixture.ts";
 import { createAgentFacet, createRuntime, type Runtime } from "../../../packages/agent/src/index.ts";
 import { createPocketPeople, createPocketWorkspace } from "@pakka/server/pocket";
 import { decodeExtensionResponse, EXTENSION_VERSION } from "@pakka/protocol/extension-rpc";
+import { decodeManifest } from "@pakka/protocol/extensions";
 import type {
 	ExtensionFacet,
 	ExtensionFacetControl,
@@ -86,6 +87,36 @@ async function finite<T>(work: Promise<T>): Promise<T> {
 		clearTimeout(timer);
 	}
 }
+
+test("UI API 2 discovery preserves metadata and original Conversation scope", async () => {
+  const m = await runtimeFixture();
+  let host: Awaited<ReturnType<typeof createExtensionHost>> | undefined;
+  try {
+    const root = join(m.f.root, "ui-v2");
+    await files(root);
+    const v2 = { ...definition,
+      metadata: { description: "Reports", publisher: "Example", source: "fixture", interaction: "Resident and Conversation menu", capabilities: "Read reports" },
+      facets: { ...definition.facets, webui: { ...definition.facets.webui, api: 2, runtime: "react19-astryx0.7.15" } },
+      entries: [{ id: "report", title: "Report", location: "conversation", scope: "conversation", interface: "report" }],
+      residents: [{ id: "indicator", title: "Indicator", scope: "app", export: "Indicator" }],
+      interfaces: [...definition.interfaces, { id: "report", title: "Report", scope: "conversation", slot: "custom", export: "Report", navigation: false }],
+    };
+    await writeFile(join(root, "manifest.json"), JSON.stringify(v2));
+    const { people, workspace } = await services(m.runtime);
+    const owner = await people.initializeOwner("Owner");
+    const actor = await people.authenticate(owner.token);
+    host = await createExtensionHost({ runtime: m.runtime, people, workspace, sources: [{ root }] });
+    const rows = host.list(actor);
+    for (const row of rows) decodeManifest(row.manifest);
+    const ui = rows.find(row => row.facet === "webui")!;
+    assert.equal(ui.manifest.metadata?.description, "Reports");
+    assert.equal(ui.manifest.entries?.[0]?.interface, "report");
+    assert.equal(ui.manifest.interfaces.find(view => view.id === "report")?.scope, "conversation");
+    assert.equal(ui.manifest.residents?.length, 1);
+    assert.equal(rows.find(row => row.facet === "backend")?.manifest.entries?.length, 0);
+    assert.equal(m.f.requests.length, 0);
+  } finally { await host?.close(); await m.close(); }
+});
 
 // Necessary new boundary: real HTTP controls must affect the native Agent, not just four discovery labels.
 test(

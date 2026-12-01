@@ -215,7 +215,7 @@ export async function createWebUiServices(options: {
 								"resource.history",
 								"resource.content",
 								"model-defaults",
-								...(models ? ["model-connections", "model-catalog", "model-reference"] : []),
+								...(models ? ["model-connections", "model-catalog", "model-reference", "provider-accounts"] : []),
 							],
 						},
 					};

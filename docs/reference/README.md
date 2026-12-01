@@ -18,4 +18,4 @@
 
 [架构](../development/ARCHITECTURE.md)说明身份、权限和失败边界；[Web 扩展开发](../development/WEBUI-DEVELOPMENT.md)说明公开 UI、Backend 与 Client 插槽。Team 的关系、观测与交互契约见 [MAS state](../state/mas.md)和[前端预期](../state/frontend.md#team)。
 
-版本配对见[集成入口](../../integrations/dynamite/README.md)；形成与固定结果由[变更记录](../changes/README.md)及[验证入口](../verification/README.md)承接。
+当前版本配对见[产品装配](../../product/README.md)，旧版本见[历史来源](../archive/integrations/README.md)；形成与固定结果由[变更记录](../changes/README.md)及[验证入口](../verification/README.md)承接。

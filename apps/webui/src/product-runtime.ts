@@ -8,6 +8,7 @@ import { realpath, stat } from "node:fs/promises";
 import type { PocketProductOptions } from "./bootstrap.ts";
 import { openProductModels } from "./product-models.ts";
 import { localResources } from "./product-resources.ts";
+import {assembleBuiltInExtensions} from "./builtin-extensions.ts";
 
 /** Local tools retain the operator's OS access. This is environment hygiene, not a sandbox. */
 function localExecution(readOnly: boolean): ExecutionConfiguration {
@@ -74,7 +75,7 @@ export async function createLocalProduct(options: {
 	const agentDir = options.agentDir ?? getAgentDir();
 	const modelConfiguration = await openProductModels({ cwd, agentDir });
 	const defaults = modelConfiguration.defaults();
-	return {
+	return assembleBuiltInExtensions({
 		owner: "Owner",
 		profiles: ["default", "read-only"],
 		modelConfiguration,
@@ -88,5 +89,5 @@ export async function createLocalProduct(options: {
 			profiles: [{ id: "read-only", execution: localExecution(true) }],
 			contextSources: [localResources(agentDir)],
 		},
-	};
+	});
 }

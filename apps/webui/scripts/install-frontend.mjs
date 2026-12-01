@@ -14,7 +14,7 @@ import {
 // Consume the independent build verbatim. Package installation and startup need no source checkout or build tools.
 const root = fileURLToPath(new URL("../", import.meta.url));
 const archive = fileURLToPath(
-	new URL("../../../integrations/webui/app/" + DEFAULT_WEBUI_ARCHIVE, import.meta.url),
+	new URL("../../../product/vendor/" + DEFAULT_WEBUI_ARCHIVE, import.meta.url),
 );
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 if (digest(await readFile(archive)) !== DEFAULT_WEBUI_ARCHIVE_SHA256)

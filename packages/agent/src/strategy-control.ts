@@ -161,12 +161,12 @@ export class StrategyControl {
 			if (
 				!p.strategyId ||
 				ids.has(p.strategyId) ||
-				!p.modelKeys.length ||
-				new Set(p.modelKeys).size !== p.modelKeys.length ||
-				[p.maxCalls, p.maxJobCalls, p.maxOutputTokens, p.timeoutMs].some(
+				(p.modelKeys !== null && (!p.modelKeys.length || new Set(p.modelKeys).size !== p.modelKeys.length)) ||
+				!Number.isSafeInteger(p.maxCalls) || p.maxCalls < 0 ||
+				[p.maxJobCalls, p.maxOutputTokens, p.timeoutMs].some(
 					(n) => !Number.isSafeInteger(n) || n <= 0,
 				) ||
-				p.maxJobCalls > p.maxCalls
+				(p.maxCalls > 0 && p.maxJobCalls > p.maxCalls)
 			)
 				throw new Error("Invalid finite inference policy");
 			ids.add(p.strategyId);
@@ -772,8 +772,8 @@ export class StrategyControl {
 			}),
 			models: () => {
 				this.#authority(strategyId, principal, leaseId);
-				const keys = this.#policies.find((p) => p.strategyId === strategyId)?.modelKeys ?? [];
-				return copy(this.#ports.models().filter((m) => keys.includes(m.key)));
+				const policy = this.#policies.find((p) => p.strategyId === strategyId);
+				return copy(this.#ports.models().filter((m) => policy && (policy.modelKeys === null || policy.modelKeys.includes(m.key))));
 			},
 			createJob: (basis: FrameBasis, spec: SourceJobSpec) => {
 				if (!grants.has("model.infer")) throw new Error("Missing model.infer grant");
@@ -918,7 +918,7 @@ export class StrategyControl {
 			work.conversationId !== authority.conversationId ||
 			!policy ||
 			work.maxCalls > policy.maxJobCalls ||
-			(work.result && !policy.modelKeys.includes(work.result.modelKey))
+			(work.result && policy.modelKeys !== null && !policy.modelKeys.includes(work.result.modelKey))
 		)
 			throw new Error("Persisted work identity/policy does not match current authority");
 		const scope = Object.freeze({});
@@ -1070,7 +1070,7 @@ export class StrategyControl {
 		this.#checkJob(job);
 		const request = copy(original),
 			model = this.#ports.models().find((m) => m.key === request.modelKey);
-		if (!job.policy.modelKeys.includes(request.modelKey) || !model)
+		if ((job.policy.modelKeys !== null && !job.policy.modelKeys.includes(request.modelKey)) || !model)
 			throw new Error("Model is not allowlisted");
 		if (
 			typeof request.prompt !== "string" ||
@@ -1113,7 +1113,7 @@ export class StrategyControl {
 			(r) =>
 				r && typeof r === "object" && !Array.isArray(r) && (r as { kind?: string }).kind === "reservation",
 		).length;
-		if (job.calls >= job.maxCalls || calls >= job.policy.maxCalls)
+		if (job.calls >= job.maxCalls || (job.policy.maxCalls > 0 && calls >= job.policy.maxCalls))
 			throw new Error("Inference call budget exhausted");
 		if (journal instanceof NativeJournal) {
 			const work = journal.work().find((work) => work.jobId === job.id);
@@ -1149,7 +1149,7 @@ export class StrategyControl {
 								(row) => isJsonObject(row) && row.kind === "reservation",
 							);
 							if (
-								reservations.length >= job.policy.maxCalls ||
+								(job.policy.maxCalls > 0 && reservations.length >= job.policy.maxCalls) ||
 								reservations.filter((row) => isJsonObject(row) && row.jobId === job.id).length >= job.maxCalls
 							)
 								throw new Error("Inference call budget exhausted");

@@ -1,9 +1,13 @@
+import { dormantProvider, untrustedProviders } from './provider-routes.ts';
+import { mkdir, rename, rm } from 'node:fs/promises';
+import { readModelFile } from './model-configuration-file.ts';
+import { privateDirectory, writePrivateText } from './private-files.ts';
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
 import {
 	createModels,
-	getSupportedThinkingLevels,
+	InMemoryCredentialStore,	getSupportedThinkingLevels,
 	type Models,
 	type ModelThinkingLevel,
 } from "@earendil-works/pi-ai";
@@ -46,6 +50,7 @@ export interface ProductModelControl {
 	readonly auth: ProductAuthControl;
 	status(): ProductModelStatus;
 	catalog(query: ProductModelQuery): ProductModelPage;
+	baseline(provider:string,model:string):Promise<{contextWindow?:number;maxTokens?:number}>;
 	refresh(): Promise<ProductModelStatus>;
 }
 export interface ProductModelSource {
@@ -81,6 +86,11 @@ export async function openProductModels(options: {
 		auth: join(agentDir, "auth.json"),
 		settings: join(agentDir, "settings.json"),
 	});
+	// Pi may reread its modelsPath on catalog refresh and login. Give every native operation
+	// the exact checked bytes, including while an external editor replaces the source file.
+	const staging=join(agentDir,'.pakka-webui-model-edits'), snapshot=join(staging,'runtime-'+randomUUID()+'.json');
+	let digest:string|undefined;
+	let dormant=new Set<string>();
 	const settings = SettingsManager.create(resolve(options.cwd), agentDir, { projectTrusted: false });
 	const empty = createModels();
 	const lifetime = new AbortController();
@@ -138,18 +148,33 @@ export async function openProductModels(options: {
 	async function load() {
 		const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(10000)]);
 		try {
+			const file=await readModelFile(sources.models);
+			const blocked=new Set(untrustedProviders(file.document));
+			const providers={...(file.document.providers as Record<string,unknown>)};
+			for(const id of blocked)delete providers[id];
+			if(file.digest!==digest){
+				await mkdir(agentDir,{recursive:true,mode:0o700});await privateDirectory(staging);
+				const temporary=snapshot+'.next';
+				try{await writePrivateText(temporary,blocked.size ? JSON.stringify({...file.document,providers}) : file.digest==='missing' ? '{"providers":{}}' : file.content);await rename(temporary,snapshot);}finally{await rm(temporary,{force:true});}
+				digest=file.digest;
+			}
 			if (runtime) {
 				const result = await runtime.refresh({ allowNetwork: false, signal });
 				modelsUnavailable = result.aborted || result.errors.size > 0 || !!runtime.getError();
 			} else {
 				runtime = await ModelRuntime.create({
 					authPath: sources.auth,
-					modelsPath: sources.models,
+					modelsPath: snapshot,
+					modelsStorePath: join(agentDir,'models-store.json'),
 					allowModelNetwork: false,
 					signal,
 				});
 				modelsUnavailable = signal.aborted || !!runtime.getError();
 			}
+			const native=runtime;
+			for(const id of blocked)if(!dormant.has(id))native.registerNativeProvider(dormantProvider(id));
+			for(const id of dormant)if(!blocked.has(id))native.unregisterProvider(id);
+			dormant=blocked;
 		} catch {
 			// Upstream errors can contain configuration fragments or credential objects.
 			modelsUnavailable = true;
@@ -198,6 +223,7 @@ export async function openProductModels(options: {
 		});
 	}
 	const auth = createProductAuth({
+		blocked:id=>dormant.has(id),
 		runtime: () => runtime,
 		signal: lifetime.signal,
 		changed: publish,
@@ -227,6 +253,11 @@ export async function openProductModels(options: {
 					check();
 					return catalog(query);
 				},
+				baseline:async(provider:string,model:string)=>{check();const signal=AbortSignal.any([lifetime.signal,AbortSignal.timeout(10000),...(authority.signal?[authority.signal]:[])]);
+					// Pi restores its own catalog cache, without loading local parameter overrides or credentials.
+					const clean=await ModelRuntime.create({modelsPath:join(staging,`absent-${randomUUID()}.json`),modelsStorePath:join(agentDir,'models-store.json'),credentials:new InMemoryCredentialStore(),refreshOnCreate:false,allowModelNetwork:false,signal});
+					const result=await clean.refresh({providers:[provider],allowNetwork:false,signal});check();if(result.aborted||result.errors.size)return {};
+					const m=clean.getModel(provider,model);return {contextWindow:m?.contextWindow,maxTokens:m?.maxTokens};},
 				refresh: async () => {
 					check();
 					const update = pending.then(async () => {
@@ -250,6 +281,7 @@ export async function openProductModels(options: {
 			await auth.close();
 			await pending;
 			await settings.flush();
+			await rm(snapshot,{force:true});
 		},
 	});
 }

@@ -21,8 +21,8 @@ import {
 import { resumeMaintenanceGate, type MaintenanceTarget } from "./maintenance.ts";
 import { openStorageMaintenance } from "@pakka/agent";
 
-const names = ["agent", "mas", "mas-devpack", "protocol", "client", "cli", "server", "webui"].map(
-	(name) => "@pakka/" + name,
+const names = ["agent", "mas", "protocol", "client", "cli", "server", "webui"].map(
+	(name) => `@pakka/${name}`,
 );
 interface ReleaseArchive {
 	name: string;
@@ -90,14 +90,15 @@ function decodeRelease(row: Record<string, unknown>): ProductRelease {
 		!semver(row.version) ||
 		row.nodeMajor !== Number(process.versions.node.split(".")[0]) ||
 		!Array.isArray(row.packages) ||
-		row.packages.length !== names.length
+		row.packages.length < names.length ||
+		row.packages.length > 64
 	)
 		throw new Error("Invalid/incompatible fixed release manifest");
 	const packages = row.packages.map((value) => {
 		const item = object(value);
 		if (
 			typeof item.name !== "string" ||
-			!names.includes(item.name) ||
+			!/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(item.name) ||
 			!semver(item.version) ||
 			typeof item.file !== "string" ||
 			!/^[A-Za-z0-9_.-]+\.tgz$/.test(item.file) ||
@@ -115,8 +116,9 @@ function decodeRelease(row: Record<string, unknown>): ProductRelease {
 		};
 	});
 	if (
-		new Set(packages.map((item) => item.name)).size !== names.length ||
-		new Set(packages.map((item) => item.file)).size !== names.length ||
+		names.some((name) => !packages.some((item) => item.name === name)) ||
+		new Set(packages.map((item) => item.name)).size !== packages.length ||
+		new Set(packages.map((item) => item.file)).size !== packages.length ||
 		packages.find((item) => item.name === "@pakka/cli")!.version !== row.version
 	)
 		throw new Error("Incomplete/duplicate release cohort");
@@ -163,10 +165,10 @@ async function publishActive(home: string, value: ActiveRelease | null) {
 		if (await exists(path)) await unlink(path);
 		return;
 	}
-	const temp = path + "." + value.id + ".tmp",
+	const temp = `${path}.${value.id}.tmp`,
 		file = await open(temp, "wx", 0o600);
 	try {
-		await file.writeFile(JSON.stringify(value) + "\n");
+		await file.writeFile(`${JSON.stringify(value)}\n`);
 		await file.sync();
 	} finally {
 		await file.close();
@@ -279,7 +281,7 @@ async function installRelease(home: string, path: string, release: ProductReleas
 			private: true,
 			type: "module",
 			dependencies: Object.fromEntries(
-				release.packages.map((archive) => [archive.name, "file:./archives/" + archive.file]),
+				release.packages.map((archive) => [archive.name, `file:./archives/${archive.file}`]),
 			),
 		});
 	const args = [
@@ -360,7 +362,7 @@ export async function upgradeProduct(
 		};
 	if (confirm !== target.sessionId) throw new Error("Confirmation must match original Session identity");
 	const installed = await installRelease(home, path, release, id),
-		directory = join(home, "maintenance", "upgrade-" + id);
+		directory = join(home, "maintenance", `upgrade-${id}`);
 	await privateDirectory(directory);
 	const journalPath = join(directory, "operation.json");
 	let state: UpgradeJournal;
@@ -405,7 +407,7 @@ export async function upgradeProduct(
 		gates: Awaited<ReturnType<typeof resumeMaintenanceGate>>[] = [];
 	let safeRelease = false;
 	try {
-		for (const root of roots) gates.push(await resumeMaintenanceGate(root, "upgrade:" + id));
+		for (const root of roots) gates.push(await resumeMaintenanceGate(root, `upgrade:${id}`));
 		if (state.phase === "installed") {
 			if (await exists(state.backup)) await verifyProductBackup(state.backup);
 			else await createProductBackup(target, state.backup, gates);
@@ -462,7 +464,7 @@ export async function upgradeProduct(
 }
 export async function rollbackProduct(home: string, target: MaintenanceTarget, id: string, confirm?: string) {
 	if (!hash(id)) throw new Error("Invalid original upgrade identity");
-	const path = join(home, "maintenance", "upgrade-" + id, "operation.json"),
+	const path = join(home, "maintenance", `upgrade-${id}`, "operation.json"),
 		state = object(await readPrivateJson(path));
 	if (
 		state.schema !== 1 ||
@@ -494,7 +496,7 @@ export async function rollbackProduct(home: string, target: MaintenanceTarget, i
 		throw new Error("Active release changed; refusing rollback of another operation");
 	const roots = await declaredRoots(target),
 		gates: Awaited<ReturnType<typeof resumeMaintenanceGate>>[] = [];
-	for (const root of roots) gates.push(await resumeMaintenanceGate(root, "upgrade:" + id));
+	for (const root of roots) gates.push(await resumeMaintenanceGate(root, `upgrade:${id}`));
 	// Hold markers survive release of the upgrade gates while restore acquires its own publication fences.
 	for (let n = 0; n < roots.length; n++) {
 		const hold = join(roots[n], "pakka-restored-hold.json");

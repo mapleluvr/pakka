@@ -1,6 +1,6 @@
 # 个人工作目录验证
 
-2026-11-28；Node 24.15.0 / Windows，Pakka 基线 `6a091a8c167f477ecda0f7c358d974a7b5d804dc` 加本轮改动；WebUI 基线 `c31b85689cf1f4277637bd2a199dcce7bb5b31f2` 加选择器改动。固定归档和源码输入摘要见[配对](../../integrations/webui/pairings/app-532aec3c8e5783d4.json)。两仓工作分支为 `pakka/personal-directories`。
+2026-11-28；Node 24.15.0 / Windows，Pakka 基线 `6a091a8c167f477ecda0f7c358d974a7b5d804dc` 加本轮改动；WebUI 基线 `c31b85689cf1f4277637bd2a199dcce7bb5b31f2` 加选择器改动。固定归档和源码输入摘要见[配对](../../docs/archive/integrations/webui/pairings/app-532aec3c8e5783d4.json)。两仓工作分支为 `pakka/personal-directories`。
 
 两仓类型检查和构建通过；目录、配置权限/回执、继承、Session 创建和恢复的 9 文件 16 场景通过。最后调整控制 Session 的 profile 范围注入后，3 文件 4 场景复验通过。新增组合测试按真实 Pi/SQLite 列入 heavy、webui affected 和 release；不新增前端 DOM/CSS 持久测试。
 

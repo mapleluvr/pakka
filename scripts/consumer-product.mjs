@@ -125,10 +125,15 @@ const config = {
 		{ token, principal: "operator", sourceKey: null, grants: ["discover", "send", "observe"] },
 		{ token: peerToken, principal: "peer", sourceKey: "peer", grants: ["observe", "reply"] },
 	],
-	devpack: {
-		profiles: { default: ["spawn", "observe", "retire"], power: ["send"], talker: ["send"] },
-		operationTimeoutMs: 2000,
-	},
+	contributions: [
+		{
+			module: import.meta.resolve("@pakka/mas-devpack/server"),
+			options: {
+				profiles: { default: ["spawn", "observe", "retire"], power: ["send"], talker: ["send"] },
+				operationTimeoutMs: 2000,
+			},
+		},
+	],
 	http: { port: 0, origins: [] },
 };
 const configPath = join(consumer, "product-server.json"),

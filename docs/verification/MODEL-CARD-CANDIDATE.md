@@ -1,6 +1,6 @@
 # 模型配置与 WebUI 累计候选复验
 
-2026-11-29；Windows / Node 24.15.0 / npm 11.12.1。基于 Pakka d1112f2、WebUI f76c687 的产品输入，Pakka dev 已含 Durable 1.7。本轮不修改产品行为。默认应用 SHA-256 `10cba42562ad95400ed356b48dee858f6cbda3702374e7488f520a7533b6dda8`，manifest `60d473ac8faa80f9cf3bf83d6492cd28c15525b48a6023c8d442de921d83817f`；[配对记录](../../integrations/webui/pairings/app-10cba42562ad9540.json)标明源码摘要与服务版本。
+2026-11-29；Windows / Node 24.15.0 / npm 11.12.1。基于 Pakka d1112f2、WebUI f76c687 的产品输入，Pakka dev 已含 Durable 1.7。本轮不修改产品行为。默认应用 SHA-256 `10cba42562ad95400ed356b48dee858f6cbda3702374e7488f520a7533b6dda8`，manifest `60d473ac8faa80f9cf3bf83d6492cd28c15525b48a6023c8d442de921d83817f`；[配对记录](../../docs/archive/integrations/webui/pairings/app-10cba42562ad9540.json)标明源码摘要与服务版本。
 
 - 两仓原始源码字节快照在独立目录以锁文件 clean install、类型检查和完整构建通过。157 项前端输入与归档时逐项相同；重建应用归档字节相同。固定 client/protocol 的 lock integrity 与归档成员已核对；与新编译结果的 4 项 JS/声明文本只差格式（Prettier 归一后相同），不将不同 tarball hash 视为同一身份。
 - Pakka 两批精确影响域回归 4 + 7 文件，19 + 12 项通过，无跳过；覆盖模型参考与配置 HTTP/客户端、授权、目录、Session 创建/重开及 Runtime 配置。WebUI reader-signals 11/11 通过。用合成配置与本地确定性 fixture，不调用付费模型。
@@ -18,7 +18,7 @@ Windows / Node 24。配对应用 `da3a9b3d4c4d0162`（输入清单 SHA-256 `670a
 
 ## 第二轮审查修复候选
 
-Windows / Node 24.15.0 / npm 11.12.1。固定应用 `c42b591927053b3c`，对应[源码输入与配对](../../integrations/webui/pairings/app-c42b591927053b3c.json)。旧候选安装态复现了逐键价格 `1 → 15`、参考新增叶子缺少移除按钮及长笔记编辑位置 `530 → 0`。最终候选独立 Edge 实测：参考及磁盘整数逐键输入 `1.`、`1.5` 后原生读回正确；原生错误、移除/局部撤销及整字段条件撤销正确；原请求提交丢回执后核对，不重发。笔记实际 textarea 关闭重开 `530 → 530`、预览 `280`、手机切换 `340`；服务更新至短正文时限制旧位置，读取失败/403 不显示正文。
+Windows / Node 24.15.0 / npm 11.12.1。固定应用 `c42b591927053b3c`，对应[源码输入与配对](../../docs/archive/integrations/webui/pairings/app-c42b591927053b3c.json)。旧候选安装态复现了逐键价格 `1 → 15`、参考新增叶子缺少移除按钮及长笔记编辑位置 `530 → 0`。最终候选独立 Edge 实测：参考及磁盘整数逐键输入 `1.`、`1.5` 后原生读回正确；原生错误、移除/局部撤销及整字段条件撤销正确；原请求提交丢回执后核对，不重发。笔记实际 textarea 关闭重开 `530 → 530`、预览 `280`、手机切换 `340`；服务更新至短正文时限制旧位置，读取失败/403 不显示正文。
 
 WebUI 类型检查、草稿 2 项、阅读投影 11 项通过；Pakka 构建、模型参考/服务/客户端 3 文件 19 项通过。八个发行归档仓外空目录离线安装，固定应用重建字节一致，158 项源码输入与 Git blob 核对，716 项安装与 HTTP 字节一致。未运行全仓 release 或重验无变化的所有历史界面；使用隔离合成数据，无推理，未部署 8854。HTTP 403 为受控错误响应，不是实际角色撤权实验。
 
@@ -26,7 +26,7 @@ WebUI 类型检查、草稿 2 项、阅读投影 11 项通过；Pakka 构建、�
 
 ## 第三轮审查修复候选
 
-Windows / Node 24.15.0 / npm 11.12.1。14 个定向文件共 27 项通过；两仓类型检查与构建通过。覆盖真实子 Session 的协作模式转换、默认/继承/显式选择、完整 profile 的两个入口、MAS 原 owner lease、撤权与历史请求、旧来源能力及存储重开。无关测试中的本地模型 fixture 不计作目录操作。新默认前端 `a1ede0ee14ec6458`，对应[固定配对](../../integrations/webui/pairings/app-a1ede0ee14ec6458.json)。
+Windows / Node 24.15.0 / npm 11.12.1。14 个定向文件共 27 项通过；两仓类型检查与构建通过。覆盖真实子 Session 的协作模式转换、默认/继承/显式选择、完整 profile 的两个入口、MAS 原 owner lease、撤权与历史请求、旧来源能力及存储重开。无关测试中的本地模型 fixture 不计作目录操作。新默认前端 `a1ede0ee14ec6458`，对应[固定配对](../../docs/archive/integrations/webui/pairings/app-a1ede0ee14ec6458.json)。
 
 初次仓外安装发现 Windows 短启动路径与长规范根不一致。修正后用八个最终归档在另一空目录离线安装，验证旧发行版创建的原控制/子 Session 及首张配置回执，短路径原 bootstrap/roots 不变、长路径 picker、默认创建、局部及完整 profile 配置成功。隔离 Edge 实屏验证显式浏览保留的 B 如实拒绝、“获准位置”打开 A、取消后仍为 B，不提交配置。158 项构建输入与固定 Git blob 核对；716 项安装/HTTP 资产一致。未跑全仓 release、未部署 8854，不将前两轮页面验收当作本轮运行。
 

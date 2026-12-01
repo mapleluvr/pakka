@@ -814,7 +814,8 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 			const independent = url.pathname.startsWith("/pakka-webui/");
 			// Shared handlers keep one authorization path; the legacy model transport is not exposed here.
 			const routePath = independent ? "/pocket/" + url.pathname.slice("/pakka-webui/".length) : url.pathname;
-			legacyModelRequest = !independent && routePath === "/pocket/models/rpc";
+			const accountRequest=url.pathname==='/pakka-webui/provider-auth';
+			legacyModelRequest = accountRequest || (!independent && routePath === "/pocket/models/rpc");
 			extensionRequest = routePath === "/pocket/extensions/rpc";
 			const observing = req.method === "GET" && routePath === "/pocket/events";
 			if (observing) {
@@ -972,14 +973,16 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 					}
 					return;
 				}
-				if (!independent && req.method === "POST" && routePath === "/pocket/models/rpc" && !url.search) {
+				if (legacyModelRequest && req.method === "POST" && !url.search) {
 					const raw = await json(req);
 					if (raw && typeof raw === "object" && "requestId" in raw && identity(raw.requestId))
 						requestId = raw.requestId;
 					const a = await actor(req);
 					guard(() => a.verifyCsrf(header(req, "x-pakka-csrf")));
 					try {
+						if(accountRequest && (header(req,'x-pakka-person')!==people.current(a).id || header(req,'x-pakka-server')!==serverId)) throw new Refusal(403,'FORBIDDEN');
 						const parsed = decodeProductModelRequest(raw);
+						if(accountRequest && !['providers','defaults'].includes(parsed.command.op) && !parsed.command.op.startsWith('auth.')) throw new Refusal(400,'INVALID_REQUEST');
 						if (!options.modelConfiguration && !parsed.command.op.startsWith("budget."))
 							throw new Refusal(404, "UNSUPPORTED", true);
 						dispatched = true;
@@ -998,6 +1001,7 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 							parsed,
 						);
 						guard(() => people.current(a));
+						if(accountRequest) guard(()=>people.check(a,'extensions.install'));
 						if (Buffer.byteLength(JSON.stringify(result), "utf8") > POCKET_MAX_BYTES)
 							throw new Error("Configuration response exceeds transport capacity");
 						send(res, 200, { version: parsed.version, requestId, serverId, result });

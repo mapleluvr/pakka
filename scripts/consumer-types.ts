@@ -65,6 +65,8 @@ import {
 	type PocketServiceContext,
 	type ExtensionIngressRequest,
 } from "@pakka/webui/backend";
+import { masServerContribution } from "@pakka/mas-devpack/server";
+import type { MasProfilePacksOptions } from "@pakka/mas-devpack/agent";
 import { createMasProfilePacks } from "@pakka/mas-devpack/agent";
 import {
 	workspaceFilesService,
@@ -231,14 +233,15 @@ export async function pocketServiceContract(
 }
 
 export function productContract(config: BootstrapConfig) {
-	const contribution: NonNullable<BootstrapConfig["devpack"]> = {
+	const options: MasProfilePacksOptions = {
 		profiles: { default: ["spawn", "observe"] },
 		telegraphByProfile: { default: { reasoning: true, communication: false } },
 	};
+	const contribution: NonNullable<BootstrapConfig["contributions"]> = [masServerContribution(options)];
 	// @ts-expect-error strategy inference is not an agent MAS creation grant.
-	const _invalid: NonNullable<BootstrapConfig["devpack"]> = { profiles: { default: ["model.infer"] } };
+	const _invalid: MasProfilePacksOptions = { profiles: { default: ["model.infer"] } };
 	// @ts-expect-error mutable native handles are not JSON product contributions.
-	const _forged: NonNullable<BootstrapConfig["devpack"]> = { profiles: { default: ["spawn"] }, session: {} };
+	const _forged: MasProfilePacksOptions = { profiles: { default: ["spawn"] }, session: {} };
 	void _invalid;
 	void _forged;
 	return { config, contribution };
