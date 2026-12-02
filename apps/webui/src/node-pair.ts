@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { networkInterfaces } from "node:os";
 import QRCode from "qrcode";
-import type { PocketAuthority } from "@pakka/server/pocket";
+import type { PocketSession } from "@pakka/server/pocket";
 
 export function nodeEndpoints(origin: string, host: string, port: number, proxied: boolean) {
 	if (proxied || (host !== "0.0.0.0" && host !== "::")) return [origin];
@@ -12,9 +12,9 @@ export function nodeEndpoints(origin: string, host: string, port: number, proxie
 }
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 export class NodePairs {
-	private pending = new Map<string, { actor: PocketAuthority; expiresAt: number }>();
+	private pending = new Map<string, { redeem: () => Promise<PocketSession>; expiresAt: number }>();
 	async issue(
-		actor: PocketAuthority,
+		redeem: () => Promise<PocketSession>,
 		ttlSeconds: number,
 		fields: { nodeId: string; fingerprint: string; displayName: string },
 		endpoints: readonly string[],
@@ -25,7 +25,7 @@ export class NodePairs {
 		const token = randomBytes(32).toString("base64url"),
 			key = digest(token),
 			expiresAt = now + ttlSeconds * 1000;
-		this.pending.set(key, { actor, expiresAt });
+		this.pending.set(key, { redeem, expiresAt });
 		try {
 			const uri = new URL("pakka://pair");
 			for (const [k, v] of Object.entries({ v: "1", node: fields.nodeId, fp: fields.fingerprint, token }))
@@ -48,6 +48,6 @@ export class NodePairs {
 		const key = digest(token),
 			row = this.pending.get(key);
 		this.pending.delete(key);
-		return row && row.expiresAt > Date.now() ? row.actor : undefined;
+		return row && row.expiresAt > Date.now() ? row.redeem : undefined;
 	}
 }

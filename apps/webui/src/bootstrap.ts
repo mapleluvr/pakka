@@ -45,6 +45,8 @@ export interface PocketProductOptions {
 	readonly modelConfiguration?: ProductModelSource;
 	/** Trusted fixed frontend override. Omitted uses the artifact bundled with this product. */
 	readonly frontend?: WebUiArtifactSource;
+	/** Set by the local launcher to publish per-boot CLI pairing control. */
+	readonly pairOwnerFile?: string;
 	readonly owner: string;
 	readonly initial?: readonly { readonly name: string; readonly profile: string }[];
 	readonly profiles?: readonly string[];
@@ -66,6 +68,7 @@ export interface PocketProductOptions {
 		| "credentials"
 		| "modelConfiguration"
 		| "webuiServices"
+		| "localPairing"
 		| "notifications"
 		| "assets"
 		| "workers"
@@ -161,7 +164,13 @@ export async function startPocket(options: PocketProductOptions) {
 		if (failed) throw Error("WebUI service shutdown unconfirmed");
 	}
 	try {
+		let issueLocalDevice: ((ownerId: string) => Promise<PocketSession>) | undefined;
 		const people = await createPocketPeople({
+				bindLocalDeviceIssuer: options.pairOwnerFile
+					? (issue) => {
+							issueLocalDevice = issue;
+						}
+					: undefined,
 				runtime,
 				namespace: "pocket.people",
 				resources: () => (sessions?.runtimes() ?? [runtime]).flatMap((value) => value.view().conversations),
@@ -347,6 +356,14 @@ export async function startPocket(options: PocketProductOptions) {
 		http = await createPocketHttp({
 			...options.transport,
 			dataDir: options.runtime.dataDir,
+			localPairing:
+				options.pairOwnerFile && issueLocalDevice
+					? {
+							dataDir: options.runtime.dataDir,
+							ownerFile: options.pairOwnerFile,
+							redeem: () => issueLocalDevice!(ownerId),
+						}
+					: undefined,
 			ownerId,
 			runtime,
 			people,

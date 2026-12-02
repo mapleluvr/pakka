@@ -379,7 +379,7 @@ export function createPocketClient(options: PocketClientOptions): PocketClient {
 	if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60000)
 		throw new Error("Invalid finite WebUI deadline");
 	const url = endpoint.href;
-	const independent = endpoint.pathname === "/pakka-webui/rpc";
+	const independent = bearerMode(options) || endpoint.pathname === "/pakka-webui/rpc";
 	let serverId: string | undefined, personId: string | undefined;
 	let bindingGeneration = 0;
 	async function request(

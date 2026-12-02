@@ -178,7 +178,7 @@ export function createExtensionClient(
 	if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60000)
 		throw new Error("Invalid finite extension deadline");
 	const url = endpoint.href;
-	const independent = endpoint.pathname === "/pakka-webui/extensions/rpc";
+	const independent = bearerMode(options) || endpoint.pathname === "/pakka-webui/extensions/rpc";
 	let serverId: string | undefined;
 	const declarations = new Map<string, ExtensionRegistration>();
 	async function request(

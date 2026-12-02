@@ -390,7 +390,11 @@ export function createWebUiServiceClient(
 				credentials: transport.credentials,
 				redirect: "error",
 				cache: "no-store",
-				headers: { "Content-Type": "application/json", ...transport.headers },
+				headers: {
+					"Content-Type": "application/json",
+					...transport.headers,
+					...(bearerMode(options) ? { "X-Pakka-Person": personId, "X-Pakka-Server": expectedServer } : {}),
+				},
 				body: JSON.stringify(encoded),
 				signal: controller.signal,
 			});

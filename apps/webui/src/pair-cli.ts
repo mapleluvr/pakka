@@ -1,7 +1,83 @@
+import { request } from "node:http";
 import { lstat, readFile } from "node:fs/promises";
-import { join, resolve, isAbsolute } from "node:path";
+import { dirname, join, resolve, isAbsolute } from "node:path";
 import QRCode from "qrcode";
-import { assertPlainPath } from "./private-files.ts";
+import { assertPlainPath, readPrivateJson, verifyPrivatePath } from "./private-files.ts";
+
+async function issuePair(port: number, secret: string) {
+	// Connect directly to the recorded loopback listener. Never follow a proxy or redirect with this secret.
+	const res = await new Promise<import("node:http").IncomingMessage>((done, reject) => {
+		request(
+			{
+				hostname: "127.0.0.1",
+				port,
+				path: "/pakka-webui/pair-codes",
+				method: "POST",
+				agent: false,
+				headers: { "X-Pakka-Pair-Control": secret },
+				signal: AbortSignal.timeout(10000),
+			},
+			done,
+		)
+			.once("error", reject)
+			.end();
+	});
+	try {
+		if (res.statusCode !== 200) throw Error();
+		let bytes = 0;
+		const chunks: Buffer[] = [];
+		for await (const chunk of res) {
+			bytes += chunk.length;
+			if (bytes > 131072) throw Error();
+			chunks.push(chunk);
+		}
+		return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+	} finally {
+		res.destroy();
+	}
+}
+
+async function pairDataDir(home: string, ownerFile?: string) {
+	// --owner-file selects a local node. Its browser login secret is never read or reused.
+	if (ownerFile) {
+		await verifyPrivatePath(ownerFile);
+		if (!(await lstat(ownerFile)).isFile()) throw Error();
+	}
+	const target = join(home, "maintenance-target.json");
+	try {
+		await assertPlainPath(target);
+		const stat = await lstat(target);
+		if (!stat.isFile() || stat.size > 131072) throw Error();
+		const pointer = JSON.parse(await readFile(target, "utf8"));
+		if (pointer.version !== 1 || typeof pointer.dataDir !== "string" || !isAbsolute(pointer.dataDir))
+			throw Error();
+		return pointer.dataDir;
+	} catch (error) {
+		if (!ownerFile || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		return dirname(ownerFile);
+	}
+}
+
+async function pairCredential(home: string, ownerFile?: string) {
+	const dataDir = await pairDataDir(home, ownerFile);
+	const control = await readPrivateJson(join(dataDir, "pair-control", "active.json"));
+	if (
+		!control ||
+		typeof control !== "object" ||
+		!("port" in control) ||
+		typeof control.port !== "number" ||
+		!Number.isSafeInteger(control.port) ||
+		control.port < 1 ||
+		control.port > 65535 ||
+		!("secret" in control) ||
+		typeof control.secret !== "string" ||
+		!/^[A-Za-z0-9_-]{43}$/.test(control.secret) ||
+		!("ownerFile" in control) ||
+		(ownerFile && control.ownerFile !== ownerFile)
+	)
+		throw Error();
+	return { port: control.port, secret: control.secret };
+}
 
 export async function pairCli(args: readonly string[], home: string) {
 	try {
@@ -14,42 +90,8 @@ export async function pairCli(args: readonly string[], home: string) {
 				ownerFile = resolve(args[++index]!);
 			else throw Error();
 		}
-		if (!ownerFile) {
-			const pointer = JSON.parse(await readFile(join(home, "maintenance-target.json"), "utf8"));
-			if (typeof pointer.dataDir !== "string" || !isAbsolute(pointer.dataDir)) throw Error();
-			ownerFile = join(pointer.dataDir, "owner-link.txt");
-		}
-		await assertPlainPath(ownerFile);
-		const stat = await lstat(ownerFile);
-		if (
-			!stat.isFile() ||
-			stat.nlink !== 1 ||
-			stat.size > 4096 ||
-			(process.platform !== "win32" && (stat.mode & 0o077) !== 0)
-		)
-			throw Error();
-		const link = new URL((await readFile(ownerFile, "utf8")).trim());
-		if (
-			!["http:", "https:"].includes(link.protocol) ||
-			link.username ||
-			link.password ||
-			link.pathname !== "/" ||
-			link.search
-		)
-			throw Error();
-		const token = /^#session=([A-Za-z0-9_-]{43})$/.exec(link.hash)?.[1];
-		if (!token) throw Error();
-		if (link.hostname === "0.0.0.0") link.hostname = "127.0.0.1";
-		if (link.hostname === "[::]") link.hostname = "[::1]";
-		const r = await fetch(link.origin + "/pakka-webui/pair", {
-			method: "POST",
-			redirect: "error",
-			signal: AbortSignal.timeout(10000),
-			headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-			body: "{}",
-		});
-		if (!r.ok) throw Error();
-		const pair = await r.json();
+		const control = await pairCredential(home, ownerFile);
+		const pair = await issuePair(control.port, control.secret);
 		const uri = new URL(pair.uri);
 		if (
 			uri.protocol !== "pakka:" ||
@@ -66,7 +108,7 @@ export async function pairCli(args: readonly string[], home: string) {
 		return 0;
 	} catch {
 		process.stderr.write(
-			"PAKKA_PAIR_UNAVAILABLE: 需要运行中的节点和有效 owner 登录文件。用法：pakka pair [--owner-file <path>] [--json]\n",
+			"PAKKA_PAIR_UNAVAILABLE: 需要运行中的本机节点和私密配对控制文件。用法：pakka pair [--owner-file <path>] [--json]\n",
 		);
 		return 1;
 	}

@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { lstat, mkdir, open, readFile, realpath, rename } from "node:fs/promises";
+import { link, lstat, mkdir, open, readFile, realpath, rename, rmdir, unlink } from "node:fs/promises";
 import { dirname, resolve, parse } from "node:path";
 const execute = promisify(execFile);
 
@@ -62,6 +62,28 @@ export async function privateDirectory(path: string): Promise<void> {
 }
 export async function writePrivateText(path: string, value: string): Promise<void> {
 	await verifyPrivatePath(dirname(path));
+	await writeExclusive(path, value);
+}
+/** Publish an owner link without replacing a pre-existing file in the caller-selected directory. */
+export async function writeNewPrivateText(path: string, value: string): Promise<void> {
+	await assertPlainPath(dirname(path));
+	if (process.platform !== "win32") return writeExclusive(path, value);
+	// An already-open Windows read handle would survive a later ACL change. Stage in a private directory.
+	const stage = path + "." + crypto.randomUUID() + ".tmp";
+	await privateDirectory(stage);
+	const source = resolve(stage, "link");
+	try {
+		await writeExclusive(source, value);
+		await link(source, path);
+	} finally {
+		await unlink(source).catch((error) => {
+			if (error.code !== "ENOENT") throw error;
+		});
+		await rmdir(stage);
+	}
+	await verifyPrivatePath(path);
+}
+async function writeExclusive(path: string, value: string): Promise<void> {
 	const file = await open(path, "wx", 0o600);
 	try {
 		if (process.platform === "win32") await windowsAcl(path, true);

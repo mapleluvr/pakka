@@ -1,4 +1,5 @@
 import test from "node:test";
+import { POCKET_VERSION } from "@pakka/protocol/pocket";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
@@ -120,21 +121,45 @@ test("pakka needs no host JSON or selected model to start WebUI and reopen its o
 		child = launch(["--no-open", "--control-stdin"], f.env, f.root);
 		const first = await child.ready();
 		const ping = await (await fetch(first.origin + "/pakka-webui/ping")).json();
+		assert.equal((await fetch(first.origin)).status, 200);
+		const owner = await readFile(join(f.home, "data", "owner-link.txt"), "utf8");
+		const token = new URLSearchParams(new URL(owner.trim()).hash.slice(1)).get("session");
+		assert.ok(token);
+		const browserLogin = () =>
+			fetch(first.origin + "/pocket/exchange", {
+				method: "POST",
+				headers: { Origin: first.origin, "Content-Type": "application/json" },
+				body: JSON.stringify({ kind: "session", token }),
+			});
+		const login = await browserLogin();
+		assert.equal(login.status, 200);
 		const pairing = await launch(["pair", "--json"], f.env).exited;
 		assert.equal(pairing.code, 0, pairing.stderr);
 		const uri = new URL(JSON.parse(pairing.stdout).uri);
 		assert.equal(uri.searchParams.get("node"), ping.nodeId);
 		assert.ok(uri.searchParams.getAll("ep").includes(first.origin));
-		assert.equal((await fetch(first.origin)).status, 200);
-		const owner = await readFile(join(f.home, "data", "owner-link.txt"), "utf8");
-		const token = new URLSearchParams(new URL(owner.trim()).hash.slice(1)).get("session");
-		assert.ok(token);
-		const login = await fetch(first.origin + "/pocket/exchange", {
+		const exchange = await fetch(first.origin + "/pakka-webui/token-exchange", {
 			method: "POST",
-			headers: { Origin: first.origin, "Content-Type": "application/json" },
-			body: JSON.stringify({ kind: "session", token }),
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ kind: "pair", token: uri.searchParams.get("token") }),
 		});
-		assert.equal(login.status, 200);
+		assert.equal(exchange.status, 200);
+		const grant = await exchange.json();
+		const hello = (token: string) =>
+			fetch(first.origin + "/pakka-webui/rpc", {
+				method: "POST",
+				headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+				body: JSON.stringify({
+					version: POCKET_VERSION,
+					requestId: "paired-device",
+					command: { op: "hello" },
+				}),
+			});
+		assert.equal((await hello(grant.sessionToken)).status, 200);
+		const controlPath = join(f.home, "data", "pair-control", "active.json");
+		const control = JSON.parse(await readFile(controlPath, "utf8"));
+		assert.equal((await hello(control.secret)).status, 401);
+		assert.equal((await browserLogin()).status, 401);
 		const cookie = login.headers
 			.getSetCookie()
 			.map((value) => value.split(";")[0])
@@ -163,6 +188,8 @@ test("pakka needs no host JSON or selected model to start WebUI and reopen its o
 		assert.equal(ping.nodeId, after.nodeId);
 		assert.equal(ping.fingerprint, after.fingerprint);
 		assert.notEqual(ping.bootId, after.bootId);
+		const next = JSON.parse(await readFile(controlPath, "utf8"));
+		assert.ok(next.secret !== control.secret, "Local control credential rotates on boot");
 		assert.equal(second.sessionFile, first.sessionFile);
 		assert.equal(second.origin, first.origin);
 		assert.equal((await child.stop()).code, 0);
@@ -171,6 +198,33 @@ test("pakka needs no host JSON or selected model to start WebUI and reopen its o
 		assert.equal(f.requests(), 0);
 	} finally {
 		await child?.stop();
+		await f.close();
+	}
+});
+
+test("pakka pair refuses non-private owner and control files on a running node", async () => {
+	const f = await fixture();
+	const owner = join(f.root, "custom-owner.txt");
+	const node = launch(["--no-open", "--control-stdin", "--owner-file", owner], f.env, f.root);
+	async function makeShared(path: string) {
+		if (process.platform === "win32") {
+			const { execFileSync } = await import("node:child_process");
+			execFileSync("icacls.exe", [path, "/grant", "*S-1-1-0:(R)"]);
+		} else {
+			const { chmod } = await import("node:fs/promises");
+			await chmod(path, 0o644);
+		}
+	}
+	try {
+		await node.ready();
+		const explicit = () => launch(["pair", "--owner-file", owner, "--json"], f.env).exited;
+		assert.equal((await explicit()).code, 0);
+		await makeShared(owner);
+		assert.equal((await explicit()).code, 1);
+		await makeShared(join(f.home, "data", "pair-control", "active.json"));
+		assert.equal((await launch(["pair", "--json"], f.env).exited).code, 1);
+	} finally {
+		await node.stop();
 		await f.close();
 	}
 });

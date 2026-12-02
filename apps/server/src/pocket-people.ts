@@ -119,6 +119,8 @@ export interface PocketPeopleOptions {
 	readonly sessionTtlMs?: number;
 	/** Trusted directory of registered native Sessions; no grants are implied by registration. */
 	readonly resources?: () => readonly ConversationRef[];
+	/** Trusted bootstrap receives the issuer separately from the ordinary People service. */
+	readonly bindLocalDeviceIssuer?: (issue: (ownerId: string) => Promise<PocketSession>) => void;
 	/** Trusted clock, primarily for deterministic issuer-expiry tests. */
 	readonly now?: () => number;
 }
@@ -176,6 +178,7 @@ const opened = new WeakMap<
 			ttl: number;
 			now: () => number;
 			resources: PocketPeopleOptions["resources"];
+			issuer: PocketPeopleOptions["bindLocalDeviceIssuer"];
 			value: Promise<PocketPeople>;
 		}
 	>
@@ -522,12 +525,23 @@ export function createPocketPeople(options: PocketPeopleOptions): Promise<Pocket
 	}
 	const prior = map.get(options.namespace);
 	if (prior) {
-		if (prior.ttl !== ttl || prior.now !== now || prior.resources !== options.resources)
+		if (
+			prior.ttl !== ttl ||
+			prior.now !== now ||
+			prior.resources !== options.resources ||
+			prior.issuer !== options.bindLocalDeviceIssuer
+		)
 			throw new Error("WebUI people owner options conflict");
 		return prior.value;
 	}
 	const value = openPeople(options, ttl, now);
-	map.set(options.namespace, { ttl, now, resources: options.resources, value });
+	map.set(options.namespace, {
+		ttl,
+		now,
+		resources: options.resources,
+		issuer: options.bindLocalDeviceIssuer,
+		value,
+	});
 	return value;
 }
 async function openPeople(
@@ -789,6 +803,20 @@ async function openPeople(
 		);
 	}
 	await refresh();
+	options.bindLocalDeviceIssuer?.((ownerId) => {
+		const owner = () => {
+			ready();
+			const person = state.people.find((row) => row.id === ownerId);
+			if (!person || (state.personalOwnerId && state.personalOwnerId !== ownerId)) return deny();
+			personAllowed(person, "invite");
+			return person;
+		};
+		return mutate((draft) => {
+			const session = makeSession(owner());
+			draft.sessions.push(session.saved);
+			return session.issued;
+		}, owner);
+	});
 	return Object.freeze({
 		lease: (
 			actor: PocketAuthority,

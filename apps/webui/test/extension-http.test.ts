@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { POCKET_VERSION } from "@pakka/protocol/pocket";
 import { fixture } from "./fixture.ts";
 import { createPocketHttp } from "../src/http.ts";
 import { createExtensionHost } from "../src/extension-host.ts";
@@ -94,6 +95,141 @@ async function setup() {
 	};
 }
 
+test("GUI device binding covers aliases, streams, manifest and assets", async () => {
+	const m = await setup();
+	try {
+		const authorization = "Bearer " + /pakka_pocket=([^;]+)/.exec(m.admin.cookies)![1];
+		const bound = {
+			Authorization: authorization,
+			"X-Pakka-Person": m.actor.person.id,
+			"X-Pakka-Server": m.pluginHttp.serverId,
+		};
+		for (const prefix of ["/pocket", "/pakka-webui"]) {
+			for (const [route, command, version] of [
+				["/rpc", { op: "list" }, POCKET_VERSION],
+				["/extensions/rpc", { op: "list" }, 3],
+			] as const) {
+				for (const key of ["X-Pakka-Person", "X-Pakka-Server"]) {
+					const r = await fetch(m.pluginHttp.origin + prefix + route, {
+						method: "POST",
+						headers: { ...bound, [key]: "stale", "Content-Type": "application/json" },
+						body: JSON.stringify({ version, requestId: "bound", command }),
+					});
+					assert.equal(r.status, 403, prefix + route + " " + key);
+				}
+			}
+		}
+		const stream = "/events?conversationId=" + m.ref.conversationId;
+		for (const route of [
+			"/pakka-webui/modpack",
+			"/pakka-webui/ext-assets/http-example/1.0.0/index.js",
+			"/pocket" + stream,
+			"/pakka-webui" + stream,
+		]) {
+			for (const key of ["X-Pakka-Person", "X-Pakka-Server"]) {
+				for (const value of [null, "stale"]) {
+					const headers = new Headers(bound);
+					if (value) headers.set(key, value);
+					else headers.delete(key);
+					const r = await fetch(m.pluginHttp.origin + route, { headers });
+					await r.body?.cancel();
+					assert.equal(r.status, 403, route + " " + key);
+				}
+			}
+		}
+		const sse =
+			m.pluginHttp.origin +
+			"/pakka-webui" +
+			stream +
+			"&expectedPersonId=" +
+			m.actor.person.id +
+			"&expectedServerId=" +
+			m.pluginHttp.serverId;
+		for (const headers of [{ Authorization: authorization }, bound]) {
+			const r = await fetch(sse, { headers });
+			await r.body?.cancel();
+			assert.equal(r.status, 200);
+		}
+		const headersOnly = await fetch(m.pluginHttp.origin + "/pakka-webui" + stream, { headers: bound });
+		await headersOnly.body?.cancel();
+		assert.equal(headersOnly.status, 200);
+		const conflict = await fetch(sse, { headers: { ...bound, "X-Pakka-Person": "stale" } });
+		await conflict.body?.cancel();
+		assert.equal(conflict.status, 403);
+	} finally {
+		await m.close();
+	}
+});
+
+test("GUI versioned assets validate immutable pins and serve only the admitted snapshot", async () => {
+	const m = await setup();
+	try {
+		const base = m.pluginHttp.origin;
+		const headers = { Cookie: m.admin.cookies };
+		const versionPath = "/pakka-webui/ext-assets/http-example/1.0.0/index.js";
+		const response = await fetch(base + versionPath, { headers });
+		assert.equal(response.status, 200);
+		const bytes = Buffer.from(await response.arrayBuffer());
+		const hash = createHash("sha256").update(bytes).digest("hex");
+		const etag = '"sha256-' + hash + '"';
+		assert.equal(response.headers.get("etag"), etag);
+		assert.equal(response.headers.get("cache-control"), "private, no-cache");
+		const manifest = await (await fetch(base + "/pakka-webui/modpack", { headers })).json();
+		const [asset] = manifest.extensions[0].facets.webui.assets;
+		assert.equal(asset.url, versionPath + "?sha256=" + hash);
+		const pinned = await fetch(base + asset.url, { headers });
+		assert.equal(pinned.status, 200);
+		assert.equal(pinned.headers.get("etag"), etag);
+		assert.equal(pinned.headers.get("cache-control"), "private, max-age=31536000, immutable");
+		assert.deepEqual(Buffer.from(await pinned.arrayBuffer()), bytes);
+		assert.equal(
+			(await fetch(base + versionPath, { headers: { ...headers, "If-None-Match": etag } })).status,
+			304,
+		);
+		// Republish the same version. The old pin may never return the replacement bytes or a 304.
+		const facet = m.extensions.list(m.actor).find((row) => row.facet === "webui")!;
+		await writeFile(join(m.root, "web/index.js"), "export const replacement = true;");
+		const control = async (action: "reload" | "disable") => {
+			const result = await m.extensionRpc({
+				op: "control",
+				change: {
+					extension: facet.manifest.id,
+					facet: "webui",
+					action,
+					requestId: crypto.randomUUID(),
+					expectedGeneration: m.extensions.list(m.actor).find((row) => row.facet === "webui")!.generation,
+				},
+			});
+			assert.equal(result.response.status, 200);
+		};
+		await control("reload");
+		const changed = await fetch(base + versionPath, { headers: { ...headers, "If-None-Match": etag } });
+		assert.equal(changed.status, 200);
+		assert.notEqual(changed.headers.get("etag"), etag);
+		assert.equal(await changed.text(), "export const replacement = true;");
+		assert.equal(
+			(await fetch(base + asset.url, { headers: { ...headers, "If-None-Match": etag } })).status,
+			404,
+		);
+		await symlink(m.root, join(m.root, "web", "escape"), process.platform === "win32" ? "junction" : "dir");
+		for (const path of [
+			versionPath + "?sha256=" + "0".repeat(64),
+			versionPath.replace("index.js", "escape/private.txt"),
+			versionPath.replace("1.0.0", "2.0.0"),
+		]) {
+			const denied = await fetch(base + path, { headers: { ...headers, "If-None-Match": etag } });
+			assert.equal(denied.status, 404);
+			assert.equal(denied.headers.get("cache-control"), "no-store");
+		}
+		await control("disable");
+		assert.equal((await fetch(base + versionPath, { headers })).status, 404);
+		const disabled = await (await fetch(base + "/pakka-webui/modpack", { headers })).json();
+		assert.deepEqual(disabled.extensions[0].facets.webui.assets, []);
+	} finally {
+		await m.close();
+	}
+});
+
 test(
 	"Extension HTTP: current person/resource/CSRF bind calls and accepted assets; viewer and private paths have no effect",
 	{ timeout: 15000 },
@@ -104,7 +240,12 @@ test(
 			assert.equal(listed.response.status, 200);
 			assert.ok("result" in listed.decoded && listed.decoded.result.kind === "registrations");
 			const token = /pakka_pocket=([^;]+)/.exec(m.admin.cookies)![1];
-			const remoteHeaders = { Authorization: "Bearer " + token, Origin: "https://gui.example" };
+			const remoteHeaders = {
+				Authorization: "Bearer " + token,
+				Origin: "https://gui.example",
+				"X-Pakka-Person": m.actor.person.id,
+				"X-Pakka-Server": m.pluginHttp.serverId,
+			};
 			const modpack = await fetch(m.pluginHttp.origin + "/pakka-webui/modpack", { headers: remoteHeaders });
 			assert.equal(modpack.status, 200);
 			const [entry] = (await modpack.json()).extensions;

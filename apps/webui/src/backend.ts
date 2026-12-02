@@ -131,6 +131,12 @@ export interface ExtensionHost {
 	): Promise<ExtensionControlReceipt | null>;
 	/** Revoke publication guards on product close; resource owners dispose their own services. */
 	close(): Promise<void>;
+	versionedAsset(
+		actor: import("@pakka/server/pocket").PocketAuthority,
+		id: string,
+		version: string,
+		path: string,
+	): { type: string; body: Uint8Array; hash: string } | undefined;
 	asset(
 		actor: import("@pakka/server/pocket").PocketAuthority,
 		id: string,

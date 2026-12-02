@@ -45,6 +45,8 @@ export interface GuiTokenExchangeResponse {
 }
 
 export interface GuiModpackAsset {
+	/** Same-origin, SHA-256 pinned asset URL. */
+	readonly url: string;
 	readonly path: string;
 	readonly sha256: string;
 	readonly bytes: number;

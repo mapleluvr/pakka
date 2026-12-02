@@ -15,12 +15,14 @@ export function modpackEntries(entries: Iterable<AcceptedFacet>): GuiModpackEntr
 		const primary = ui ?? group[0]!;
 		const { manifest, generation, phase: state } = primary.view;
 		const facet = manifest.facets.webui;
-		const assets = ui
-			? [...ui.assets.keys()].sort().map((path) => {
-					const asset = ui.assets.get(path)!;
-					return { path, sha256: asset.hash, bytes: asset.body.byteLength, contentType: asset.type };
-				})
-			: [];
+		const assets =
+			ui?.view.phase === "ready"
+				? [...ui.assets.keys()].sort().map((path) => {
+						const asset = ui.assets.get(path)!;
+						const url = `/pakka-webui/ext-assets/${id}/${encodeURIComponent(manifest.version)}/${path}?sha256=${asset.hash}`;
+						return { path, url, sha256: asset.hash, bytes: asset.body.byteLength, contentType: asset.type };
+					})
+				: [];
 		return {
 			id,
 			version: manifest.version,

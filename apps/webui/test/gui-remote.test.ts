@@ -168,6 +168,8 @@ test("owner-issued pair PNG decodes to exact URI and concurrent redemption issue
 					method: "POST",
 					headers: {
 						Authorization: "Bearer " + other.sessionToken,
+						"X-Pakka-Person": other.person.id,
+						"X-Pakka-Server": other.serverId,
 						Origin: origin,
 						"Content-Type": "application/json",
 					},

@@ -619,6 +619,14 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 		control: facets.control,
 		controlByRequest: facets.controlByRequest,
 		close: facets.close,
+		versionedAsset: (actor: PocketAuthority, id: string, version: string, path: string) => {
+			authorize(actor, "read");
+			const entry = accepted.get(facetKey(id, "webui"));
+			if (entry?.view.phase !== "ready" || encodeURIComponent(entry.view.manifest.version) !== version)
+				return undefined;
+			const asset = entry.assets.get(path);
+			return asset && { ...asset, body: new Uint8Array(asset.body) };
+		},
 		asset: async (
 			actor: PocketAuthority,
 			id: string,
