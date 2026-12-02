@@ -1,4 +1,8 @@
-import { bearerMode, deviceTransport } from "./device-transport.ts";
+import {
+	deviceTransport,
+	remoteTransportMode,
+	validateTransportOptions,
+} from "./device-transport.ts";
 import {
 	POCKET_VERSION,
 	decodePocketRequest,
@@ -21,6 +25,8 @@ export interface PocketClientOptions {
 	readonly fetch?: typeof fetch;
 	readonly bearerToken?: string;
 	readonly getBearerToken?: () => string | null | undefined;
+	/** Host-managed external authentication transport (e.g. native IPC vault). Requires explicit `fetch`. */
+	readonly externalAuth?: boolean;
 	/** Supplied by the product's cookie binding; never discovers credentials or reads browser state at import. */
 	readonly csrf?: () => string | null;
 	readonly timeoutMs?: number;
@@ -357,6 +363,7 @@ async function readBody(response: Response): Promise<string> {
 }
 /** Fetch-only, same-origin cookie client. No provider configuration, Node globals or automatic mutation replay. */
 export function createPocketClient(options: PocketClientOptions): PocketClient {
+	validateTransportOptions(options);
 	let endpoint: URL;
 	try {
 		endpoint = new URL(options.endpoint);
@@ -370,7 +377,7 @@ export function createPocketClient(options: PocketClientOptions): PocketClient {
 		endpoint.password ||
 		endpoint.search ||
 		endpoint.hash ||
-		(!bearerMode(options) &&
+		(!remoteTransportMode(options) &&
 			typeof globalThis.location !== "undefined" &&
 			globalThis.location.origin !== endpoint.origin)
 	)
@@ -379,7 +386,7 @@ export function createPocketClient(options: PocketClientOptions): PocketClient {
 	if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60000)
 		throw new Error("Invalid finite WebUI deadline");
 	const url = endpoint.href;
-	const independent = bearerMode(options) || endpoint.pathname === "/pakka-webui/rpc";
+	const independent = remoteTransportMode(options) || endpoint.pathname === "/pakka-webui/rpc";
 	let serverId: string | undefined, personId: string | undefined;
 	let bindingGeneration = 0;
 	async function request(

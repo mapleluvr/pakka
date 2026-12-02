@@ -1,4 +1,8 @@
-import { bearerMode, deviceTransport } from "./device-transport.ts";
+import {
+	deviceTransport,
+	remoteTransportMode,
+	validateTransportOptions,
+} from "./device-transport.ts";
 import { PocketRemoteError } from "./pocket.ts";
 import { identity } from "@pakka/protocol";
 import type { PocketClientOptions, PocketRequestOptions } from "./pocket.ts";
@@ -156,6 +160,7 @@ export function createExtensionClient(
 		readonly serverId?: () => string | null;
 	},
 ): ExtensionClient {
+	validateTransportOptions(options);
 	let endpoint: URL;
 	try {
 		endpoint = new URL(options.endpoint);
@@ -169,7 +174,7 @@ export function createExtensionClient(
 		endpoint.password ||
 		endpoint.search ||
 		endpoint.hash ||
-		(!bearerMode(options) &&
+		(!remoteTransportMode(options) &&
 			typeof globalThis.location !== "undefined" &&
 			globalThis.location.origin !== endpoint.origin)
 	)
@@ -178,7 +183,8 @@ export function createExtensionClient(
 	if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60000)
 		throw new Error("Invalid finite extension deadline");
 	const url = endpoint.href;
-	const independent = bearerMode(options) || endpoint.pathname === "/pakka-webui/extensions/rpc";
+	const independent =
+		remoteTransportMode(options) || endpoint.pathname === "/pakka-webui/extensions/rpc";
 	let serverId: string | undefined;
 	const declarations = new Map<string, ExtensionRegistration>();
 	async function request(

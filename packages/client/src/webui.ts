@@ -1,4 +1,8 @@
-import { bearerMode, deviceTransport } from "./device-transport.ts";
+import {
+	deviceTransport,
+	remoteTransportMode,
+	validateTransportOptions,
+} from "./device-transport.ts";
 import {
 	decodeWebUiRequest,
 	notebookIntent,
@@ -342,6 +346,7 @@ export function createWebUiServiceClient(
 		readonly serverId: () => string | null;
 	},
 ): WebUiServiceClient {
+	validateTransportOptions(options);
 	let endpoint: URL;
 	try {
 		endpoint = new URL(options.endpoint);
@@ -355,7 +360,7 @@ export function createWebUiServiceClient(
 		endpoint.password ||
 		endpoint.search ||
 		endpoint.hash ||
-		(!bearerMode(options) &&
+		(!remoteTransportMode(options) &&
 			typeof globalThis.location !== "undefined" &&
 			globalThis.location.origin !== endpoint.origin)
 	)
@@ -393,7 +398,9 @@ export function createWebUiServiceClient(
 				headers: {
 					"Content-Type": "application/json",
 					...transport.headers,
-					...(bearerMode(options) ? { "X-Pakka-Person": personId, "X-Pakka-Server": expectedServer } : {}),
+					...(remoteTransportMode(options)
+						? { "X-Pakka-Person": personId, "X-Pakka-Server": expectedServer }
+						: {}),
 				},
 				body: JSON.stringify(encoded),
 				signal: controller.signal,
