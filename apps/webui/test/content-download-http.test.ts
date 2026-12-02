@@ -1,6 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { fixture } from "./fixture.ts";
 
 test(
@@ -15,26 +14,31 @@ test(
 			const reference = preview.entries.find((entry) => entry.display?.requestId === "original-download")
 				?.display?.contentReference;
 			assert.ok(reference);
-			const url =
-				m.http.origin +
-				"/pocket/content/download?" +
-				new URLSearchParams({ target: JSON.stringify(m.ref), reference: JSON.stringify(reference) });
+			const query = new URLSearchParams({ target: JSON.stringify(m.ref), reference: JSON.stringify(reference) });
+			const url = m.http.origin + "/pocket/content/download?" + query;
 			const response = await fetch(url, { headers: { Origin: m.http.origin, Cookie: m.admin.cookies } });
 			assert.equal(response.status, 200);
 			assert.match(response.headers.get("content-disposition") ?? "", /^attachment;/);
-			const bytes = Buffer.from(await response.arrayBuffer());
-			const remote = await fetch(url.replace("/pocket/", "/pakka-webui/"), {
-				headers: {
-					Origin: "https://gui.example",
-					Authorization: "Bearer " + /pakka_pocket=([^;]+)/.exec(m.admin.cookies)![1],
-				},
-			});
-			assert.equal(remote.status, 200);
-			assert.deepEqual(Buffer.from(await remote.arrayBuffer()), bytes);
-			assert.equal(
-				createHash("sha256").update(bytes).digest("hex"),
-				createHash("sha256").update(body, "utf8").digest("hex"),
-			);
+			const expectedBytes = Buffer.from(body, "utf8");
+			assert.deepEqual(Buffer.from(await response.arrayBuffer()), expectedBytes);
+			const boundHeaders = {
+				Origin: "https://gui.example",
+				Authorization: "Bearer " + /pakka_pocket=([^;]+)/.exec(m.admin.cookies)![1],
+				"X-Pakka-Person": m.people.current(m.actor).id,
+				"X-Pakka-Server": m.http.serverId,
+			};
+			for (const route of ["/pocket/content/download", "/pakka-webui/content/download"]) {
+				const downloadUrl = m.http.origin + route + "?" + query;
+				const remote = await fetch(downloadUrl, { headers: boundHeaders });
+				assert.equal(remote.status, 200, route);
+				assert.deepEqual(Buffer.from(await remote.arrayBuffer()), expectedBytes, route);
+				for (const missing of ["X-Pakka-Person", "X-Pakka-Server"]) {
+					const headers = new Headers(boundHeaders);
+					headers.delete(missing);
+					const denied = await fetch(downloadUrl, { headers });
+					assert.equal(denied.status, 403, `${route} without ${missing}`);
+				}
+			}
 			const other = await m.client.create({ requestId: "other", name: "Other", profile: "default" });
 			const denied = await fetch(
 				m.http.origin +
