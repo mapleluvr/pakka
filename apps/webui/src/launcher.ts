@@ -3,10 +3,8 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { startPocket, type PocketProductOptions } from "./bootstrap.ts";
-import { decodePocketProduct, loadPocketModule } from "./main.ts";
-import { createLocalProduct } from "./product-runtime.ts";
-import { maintenanceGateFile, saveMaintenanceTarget } from "./maintenance.ts";
+import type { startPocket, PocketProductOptions } from "./bootstrap.ts";
+import { writeNewPrivateText } from "./private-files.ts";
 import { readRecoveryCredential, prepareRecoveryLink } from "./recovery-link.ts";
 
 type Configuration = { kind: "json" | "module"; path: string } | { kind: "local"; cwd: string };
@@ -33,6 +31,7 @@ const usage = `Pakka — WebUI launcher
   pakka --no-open                            Do not open a browser
   pakka --login-file <private-credential.json> Reopen and use the original owner's recovery login
   pakka --recover                            Explicitly reopen the recorded original Session
+  pakka pair [--owner-file <path>] [--json]   Issue a one-time device URI and QR using private local pairing control
   pakka recover login|writer                  Preview trusted offline recovery
   pakka recover login --confirm <Session ID>  Issue original-owner login into a private local file
   pakka recover writer --confirm <Session ID> Release only the original exited process claim
@@ -158,8 +157,11 @@ async function configuration(explicit: Configuration | undefined, home: string):
 }
 async function load(config: Configuration, home: string): Promise<PocketProductOptions> {
 	try {
-		if (config.kind === "local")
+		if (config.kind === "local") {
+			const { createLocalProduct } = await import("./product-runtime.ts");
 			return await createLocalProduct({ cwd: config.cwd, dataDir: join(home, "data") });
+		}
+		const { decodePocketProduct, loadPocketModule } = await import("./main.ts");
 		const options =
 			config.kind === "module"
 				? await loadPocketModule(config.path)
@@ -281,6 +283,7 @@ async function openBrowser(url: string): Promise<boolean> {
 }
 
 async function assertProductMayOpen(home: string) {
+	const { maintenanceGateFile } = await import("./maintenance.ts");
 	const roots = new Set([join(home, "data")]),
 		pointer = join(home, "maintenance-target.json");
 	if (await exists(pointer)) {
@@ -328,6 +331,10 @@ export async function runLauncher(args: readonly string[]): Promise<number> {
 			return 1;
 		}
 	}
+	if (args[0] === "pair") {
+		const { pairCli } = await import("./pair-cli.ts");
+		return pairCli(args.slice(1), selectionHome);
+	}
 	if (["recover", "backup", "restore", "upgrade"].includes(args[0] ?? "")) {
 		const { runMaintenance } = await import("./maintenance.ts");
 		return runMaintenance(args);
@@ -341,6 +348,8 @@ export async function runLauncher(args: readonly string[]): Promise<number> {
 	let ownedModels: PocketProductOptions["modelConfiguration"];
 	try {
 		const flags = parse(args);
+		const { startPocket } = await import("./bootstrap.ts");
+		const { maintenanceGateFile, saveMaintenanceTarget } = await import("./maintenance.ts");
 		const home = resolve(process.env.PAKKA_HOME || join(homedir(), ".pakka"));
 		await assertProductMayOpen(home);
 		const config = await configuration(flags.config, home);
@@ -433,6 +442,7 @@ export async function runLauncher(args: readonly string[]): Promise<number> {
 		}
 		app = await startPocket({
 			...options,
+			pairOwnerFile: ownerFile,
 			runtime: {
 				...options.runtime,
 				reservedSessionId: state.sessionId,
@@ -446,11 +456,7 @@ export async function runLauncher(args: readonly string[]): Promise<number> {
 			? await prepareRecoveryLink(app.runtime, app.http.origin, flags.loginFile)
 			: undefined;
 		if (app.initialOwner)
-			await writeFile(ownerFile, `${app.http.origin}/#session=${app.initialOwner.token}\n`, {
-				flag: "wx",
-				mode: 0o600,
-				flush: true,
-			});
+			await writeNewPrivateText(ownerFile, `${app.http.origin}/#session=${app.initialOwner.token}\n`);
 		const ready = {
 			origin: app.http.origin,
 			serverId: app.http.serverId,

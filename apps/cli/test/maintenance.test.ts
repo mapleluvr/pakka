@@ -61,17 +61,26 @@ async function setup() {
 			child,
 			done,
 			async ready() {
-				for (let n = 0; n < 1000; n++) {
+				for (let n = 0; n < 3000; n++) {
 					const line = stdout.split("\n").find((v) => v.startsWith("{"));
-					if (line) return JSON.parse(line) as { origin: string; sessionFile: string; loginFile?: string };
+					if (line) {
+						const ready = JSON.parse(line) as { origin: string; sessionFile: string; loginFile?: string };
+						clearTimeout(timer);
+						return ready;
+					}
 					if (child.exitCode !== null) throw new Error("Launcher exited before readiness: " + stderr);
 					await new Promise((r) => setTimeout(r, 20));
 				}
 				throw new Error("No launcher readiness: " + stderr);
 			},
 			async stop() {
-				child.stdin.end("stop\n");
-				return done;
+				const shutdownDeadline = setTimeout(() => child.kill(), 60000);
+				try {
+					child.stdin.end("stop\n");
+					return await done;
+				} finally {
+					clearTimeout(shutdownDeadline);
+				}
 			},
 		};
 	};
@@ -316,6 +325,7 @@ test("restore preserves current data first, revokes old access, and stays offlin
 		app = f.launch(["--no-open", "--control-stdin"]);
 		const ready = await app.ready();
 		assert.equal(ready.sessionFile, f.ready.sessionFile);
+		assert.equal((await fetch(ready.origin + "/pakka-webui/ping")).status, 200);
 		const exchange = (token: string) =>
 			fetch(ready.origin + "/pocket/exchange", {
 				method: "POST",

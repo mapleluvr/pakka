@@ -224,7 +224,9 @@ export async function restoreProduct(
 			for (const root of state.roots) if (!(await exists(root.stage))) await privateDirectory(root.stage);
 			for await (const row of backupFiles(source, manifest)) {
 				const file = join(state.roots[row.root].stage, ...row.path.split("/"));
-				await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+				// Restore the protected ACL boundary alongside the persistent signing key.
+				if (row.root === 0 && row.path === "node-identity/key.json") await privateDirectory(dirname(file));
+				else await mkdir(dirname(file), { recursive: true, mode: 0o700 });
 				if (await exists(file)) {
 					// Interrupted staging never overwrites an unknown file; repeat with this operation's verified copy only.
 					const original = join(source, "roots", String(row.root), ...row.path.split("/"));

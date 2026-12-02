@@ -1,4 +1,9 @@
 import {
+	deviceTransport,
+	remoteTransportMode,
+	validateTransportOptions,
+} from "./device-transport.ts";
+import {
 	decodeWebUiRequest,
 	notebookIntent,
 	matchesSessionBudgetReceipt,
@@ -341,6 +346,7 @@ export function createWebUiServiceClient(
 		readonly serverId: () => string | null;
 	},
 ): WebUiServiceClient {
+	validateTransportOptions(options);
 	let endpoint: URL;
 	try {
 		endpoint = new URL(options.endpoint);
@@ -354,7 +360,9 @@ export function createWebUiServiceClient(
 		endpoint.password ||
 		endpoint.search ||
 		endpoint.hash ||
-		(typeof globalThis.location !== "undefined" && globalThis.location.origin !== endpoint.origin)
+		(!remoteTransportMode(options) &&
+			typeof globalThis.location !== "undefined" &&
+			globalThis.location.origin !== endpoint.origin)
 	)
 		throw new Error("Explicit same-origin WebUI service endpoint required");
 	const timeoutMs = options.timeoutMs ?? 10000;
@@ -381,14 +389,19 @@ export function createWebUiServiceClient(
 		input.signal?.addEventListener("abort", abort, { once: true });
 		const timeout = setTimeout(abort, timeoutMs);
 		try {
-			const csrf = options.csrf?.() ?? null;
-			if (csrf !== null && !/^[A-Za-z0-9_-]{43}$/.test(csrf)) throw new Error("Invalid CSRF binding");
+			const transport = deviceTransport(options);
 			const response = await (options.fetch ?? fetch)(endpoint.href, {
 				method: "POST",
-				credentials: "same-origin",
+				credentials: transport.credentials,
 				redirect: "error",
 				cache: "no-store",
-				headers: { "Content-Type": "application/json", ...(csrf ? { "X-Pakka-CSRF": csrf } : {}) },
+				headers: {
+					"Content-Type": "application/json",
+					...transport.headers,
+					...(remoteTransportMode(options)
+						? { "X-Pakka-Person": personId, "X-Pakka-Server": expectedServer }
+						: {}),
+				},
 				body: JSON.stringify(encoded),
 				signal: controller.signal,
 			});

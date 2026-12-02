@@ -1,4 +1,9 @@
 import {
+	deviceTransport,
+	remoteTransportMode,
+	validateTransportOptions,
+} from "./device-transport.ts";
+import {
 	POCKET_VERSION,
 	decodePocketRequest,
 	decodePocketResponse,
@@ -18,6 +23,10 @@ export interface PocketClientOptions {
 	readonly endpoint: string;
 	/** Instance-local transport, e.g. a terminal's cookie jar bound to this origin. */
 	readonly fetch?: typeof fetch;
+	readonly bearerToken?: string;
+	readonly getBearerToken?: () => string | null | undefined;
+	/** Host-managed external authentication transport (e.g. native IPC vault). Requires explicit `fetch`. */
+	readonly externalAuth?: boolean;
 	/** Supplied by the product's cookie binding; never discovers credentials or reads browser state at import. */
 	readonly csrf?: () => string | null;
 	readonly timeoutMs?: number;
@@ -354,6 +363,7 @@ async function readBody(response: Response): Promise<string> {
 }
 /** Fetch-only, same-origin cookie client. No provider configuration, Node globals or automatic mutation replay. */
 export function createPocketClient(options: PocketClientOptions): PocketClient {
+	validateTransportOptions(options);
 	let endpoint: URL;
 	try {
 		endpoint = new URL(options.endpoint);
@@ -367,14 +377,16 @@ export function createPocketClient(options: PocketClientOptions): PocketClient {
 		endpoint.password ||
 		endpoint.search ||
 		endpoint.hash ||
-		(typeof globalThis.location !== "undefined" && globalThis.location.origin !== endpoint.origin)
+		(!remoteTransportMode(options) &&
+			typeof globalThis.location !== "undefined" &&
+			globalThis.location.origin !== endpoint.origin)
 	)
 		throw new Error("Explicit same-origin WebUI endpoint required");
 	const timeoutMs = options.timeoutMs ?? 10000;
 	if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60000)
 		throw new Error("Invalid finite WebUI deadline");
 	const url = endpoint.href;
-	const independent = endpoint.pathname === "/pakka-webui/rpc";
+	const independent = remoteTransportMode(options) || endpoint.pathname === "/pakka-webui/rpc";
 	let serverId: string | undefined, personId: string | undefined;
 	let bindingGeneration = 0;
 	async function request(
@@ -392,13 +404,13 @@ export function createPocketClient(options: PocketClientOptions): PocketClient {
 		input.signal?.addEventListener("abort", abort, { once: true });
 		const timer = setTimeout(abort, timeoutMs);
 		try {
-			const csrf = options.csrf?.() ?? null;
-			if (csrf !== null && !/^[A-Za-z0-9_-]{43}$/.test(csrf)) throw new Error("Invalid CSRF binding");
+			const transport = deviceTransport(options);
 			const response = await (options.fetch ?? fetch)(url, {
 				method: "POST",
 				headers: {
 					"Content-Type": "application/json",
-					...(csrf ? { "X-Pakka-CSRF": csrf } : {}),
+					...transport.headers,
+					...(command.op === "hello" ? { "X-Pakka-Node": "1" } : {}),
 					...(independent && command.op !== "hello"
 						? { "X-Pakka-Person": personId!, "X-Pakka-Server": serverId! }
 						: {}),
@@ -406,7 +418,7 @@ export function createPocketClient(options: PocketClientOptions): PocketClient {
 				body: JSON.stringify(encoded),
 				signal: controller.signal,
 				redirect: "error",
-				credentials: "same-origin",
+				credentials: transport.credentials,
 				cache: "no-store",
 			});
 			let raw: unknown;

@@ -20,6 +20,12 @@ RSI、MAS、Memo 的可视化、业务控制及管线由各自插件按[开发�
 
 初始 owner 登录链接只写入新私密文件并用于登录 fragment，不打印密钥。正常停止关闭 owned 资源后释放 writer；关闭网页不停止工作。`--no-open` 不调用 OS 浏览器。未确认启动要求显式 `--recover` 或同一 reopenSessionFile；恢复核对原定位，不猜测缺失状态、不清 writer 锁、不创建替代库或重放输入。启动和重开不提交模型工作。
 
+本机启动器通过 `pakka pair` 签发一次性设备配对码。独立的回环监听端口和每次启动随机生成的控制凭据位于 `<dataDir>/pair-control/active.json`，读取时校验文件及目录的私有权限。指定 `--owner-file` 时还会校验该私密文件及其与节点的关联。浏览器兑换初始登录链接后，该链接失效，本机仍可签发配对码。
+
+设备使用 Bearer 访问 Pocket RPC、扩展 RPC、服务、清单、资产和 SSE 时，`X-Pakka-Person` 与 `X-Pakka-Server` 必须匹配当前 Person 和监听实例。Pocket `hello` 可省略这两项以取得绑定。SSE 也接受 `expectedPersonId` 和 `expectedServerId` 查询参数，同时提供的绑定必须一致。
+
+`GET /pakka-webui/modpack` 中可读取的 WebUI 资产提供 `url`、`sha256` 和字节数。带正确 `?sha256=<digest>` 的 URL 允许私有不可变缓存。相同版本的无摘要 URL 使用强 ETag 并要求重新验证。服务只返回当前已发布快照的字节。
+
 ## 人类身份与资源
 
 pakka-webui 的人类身份与权限由服务端绑定，浏览器请求按该绑定解释。邀请消费、登录 session/role、资源 scope 与当前 driver 分别约束读取和相应效果；整组 Agent profile ceiling 约束工具/指令预设。单独选择模型共用 Conversation 配置权限，完整模型目录来自可信宿主注入的 Pi Models；原生 provider/modelId、真实能力和可用认证状态不以 Agent profile 数量或伪造的统一元数据代替。

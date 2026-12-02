@@ -64,7 +64,14 @@ import {
 	ProductModelRequestError,
 } from "./product-model-rpc.ts";
 
+import { nodeIdentity } from "./node-identity.ts";
+import { startPairControl } from "./pair-control.ts";
+import { NodePairs, nodeEndpoints } from "./node-pair.ts";
 export interface PocketHttpOptions {
+	readonly dataDir?: string;
+	readonly ownerId?: string;
+	readonly displayName?: string;
+	readonly localPairing?: { dataDir: string; ownerFile: string; redeem(): Promise<PocketSession> };
 	readonly runtime: Runtime;
 	readonly people: PocketPeople;
 	readonly workspace: PocketWorkspace;
@@ -189,7 +196,7 @@ function originValue(raw: string): URL {
 	return url;
 }
 
-/** A product-only cookie listener; never changes or delegates authorization to the v1 listener. */
+/** Product listener. Both session transports authenticate with the same People authority. */
 export async function createPocketHttp(options: PocketHttpOptions): Promise<PocketHttp> {
 	const { runtime, people, workspace } = options,
 		host = options.host ?? "127.0.0.1",
@@ -255,6 +262,11 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 		? // HTML parsing normalizes CRLF and CR before CSP hashes the script text.
 			" 'sha256-" + createHash("sha256").update(importMap.replace(/\r\n?/g, "\n")).digest("base64") + "'"
 		: "";
+	// Initialize once at boot. The existing cookie UI need not wait for platform key-file ACL checks.
+	const nodeReady = nodeIdentity(options.dataDir, options.displayName);
+	void nodeReady.catch(() => {}); // Remote operations await and propagate initialization failure.
+	const pairs = new NodePairs();
+	let endpoints: readonly string[] = [];
 	const modelLifetime = new AbortController();
 	const serverId = randomUUID(),
 		notificationWork = new Set<Promise<unknown>>(),
@@ -274,7 +286,7 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 		busy = 0,
 		observers = 0,
 		closed = false;
-	function boundary(req: IncomingMessage, requireOrigin: boolean) {
+	function boundary(req: IncomingMessage, requireOrigin: boolean, remote = false) {
 		const forwarding = ["forwarded", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-for"].some(
 			(name) => !!req.headers[name],
 		);
@@ -293,7 +305,13 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 			throw new Refusal(403, "FORBIDDEN");
 		}
 		const actualHost = header(req, "host");
-		if (actualHost !== listeningHost && actualHost !== publicHost) throw new Refusal(403, "FORBIDDEN");
+		if (
+			actualHost !== listeningHost &&
+			actualHost !== publicHost &&
+			!(remote && endpoints.some((ep) => new URL(ep).host === actualHost))
+		)
+			throw new Refusal(403, "FORBIDDEN");
+		if (remote) return;
 		const sentOrigin = header(req, "origin");
 		if (
 			(requireOrigin && sentOrigin !== origin) ||
@@ -302,14 +320,43 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 		)
 			throw new Refusal(403, "FORBIDDEN");
 	}
-	async function actor(req: IncomingMessage) {
+	async function actor(req: IncomingMessage, binding?: "hello" | "bound" | URLSearchParams) {
 		let bound: PocketAuthority;
 		try {
-			bound = await people.authenticate(cookie(req, "pakka_pocket"));
+			const auth = req.headers.authorization;
+			const token =
+				auth === undefined ? cookie(req, "pakka_pocket") : /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(auth)?.[1];
+			if (!token) throw Error();
+			bound = await people.authenticate(token);
 		} catch {
 			throw new Refusal(401, "UNAUTHORIZED");
 		}
+		if (req.headers.authorization !== undefined || binding === "bound") {
+			const query = binding instanceof URLSearchParams ? binding : undefined;
+			for (const [name, param, expected] of [
+				["x-pakka-person", "expectedPersonId", people.current(bound).id],
+				["x-pakka-server", "expectedServerId", serverId],
+			] as const) {
+				const value = req.headers[name];
+				const alternate = query?.get(param) ?? null;
+				if (
+					(value !== undefined && value !== expected) ||
+					(alternate !== null && alternate !== expected) ||
+					(binding !== "hello" && value === undefined && alternate === null)
+				)
+					throw new Refusal(403, "FORBIDDEN");
+			}
+		}
 		return bound;
+	}
+	function csrf(req: IncomingMessage, a: PocketAuthority) {
+		if (req.headers.authorization === undefined) guard(() => a.verifyCsrf(header(req, "x-pakka-csrf")));
+	}
+	function owner(a: PocketAuthority) {
+		guard(() => people.check(a, "invite"));
+		const person = people.current(a);
+		if (!options.ownerId || person.id !== options.ownerId) throw new Refusal(403, "FORBIDDEN");
+		return person;
 	}
 	function cookies(res: ServerResponse, session?: PocketSession) {
 		const security = external?.protocol === "https:" ? "; Secure" : "";
@@ -319,9 +366,9 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 			`pakka_csrf=${session?.csrf ?? ""}; Path=/; SameSite=Strict; Max-Age=${age}${security}`,
 		]);
 	}
-	function send(res: ServerResponse, status: number, value: unknown) {
+	function send(res: ServerResponse, status: number, value: unknown, headers: Record<string, string> = {}) {
 		if (res.destroyed) return;
-		res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+		res.writeHead(status, { ...headers, "Content-Type": "application/json; charset=utf-8" });
 		res.end(JSON.stringify(value));
 	}
 	function preflight(a: PocketAuthority, command: PocketCommand) {
@@ -410,6 +457,8 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 		command: PocketCommand,
 		res: ServerResponse,
 		signal: AbortSignal,
+		device: boolean,
+		nodeHello: boolean,
 	): Promise<unknown> {
 		const client = workspace.bind(a);
 		if (
@@ -471,6 +520,7 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 			case "hello":
 				return {
 					kind: "hello",
+					...(nodeHello ? (await nodeReady).fields : {}),
 					versions: [POCKET_VERSION],
 					person: people.current(a),
 					sessionId: runtime.view().sessionId,
@@ -772,13 +822,14 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 				await people.setPerson(a, command.personId, { role: command.role, resources: command.resources });
 				return { kind: "updated" };
 			case "session.rotate": {
+				if (device) throw new Refusal(400, "UNSUPPORTED", true); // Device sessions rotate via token-exchange.
 				const session = await people.rotate(a);
 				cookies(res, session);
 				return { kind: "session", person: session.person, expiresAt: session.expiresAt };
 			}
 			case "session.logout":
 				await people.logout(a);
-				cookies(res);
+				if (!device) cookies(res);
 				return { kind: "updated" };
 		}
 	}
@@ -803,7 +854,6 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 			legacyModelRequest = false;
 		void (async () => {
 			if (closed) throw new Refusal(503, "CAPACITY");
-			boundary(req, false);
 			let url: URL;
 			try {
 				url = new URL(req.url ?? "", origin);
@@ -814,9 +864,35 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 			const independent = url.pathname.startsWith("/pakka-webui/");
 			// Shared handlers keep one authorization path; the legacy model transport is not exposed here.
 			const routePath = independent ? "/pocket/" + url.pathname.slice("/pakka-webui/".length) : url.pathname;
-			const accountRequest=url.pathname==='/pakka-webui/provider-auth';
+			const accountRequest = url.pathname === "/pakka-webui/provider-auth";
 			legacyModelRequest = accountRequest || (!independent && routePath === "/pocket/models/rpc");
 			extensionRequest = routePath === "/pocket/extensions/rpc";
+			const ping = req.method === "GET" && url.pathname === "/pakka-webui/ping" && !url.search;
+			const exchange = url.pathname === "/pakka-webui/token-exchange" && !url.search;
+			const api =
+				routePath.startsWith("/pocket/") &&
+				!routePath.startsWith("/pocket/ingress/") &&
+				routePath !== "/pocket/exchange";
+			const preflightRequest =
+				api && req.method === "OPTIONS" && !!header(req, "access-control-request-method");
+			const device = api && req.headers.authorization !== undefined;
+			const remote = ping || exchange || preflightRequest || device;
+			boundary(req, false, remote);
+			if (!ping && remote && header(req, "origin")) {
+				res.setHeader("Access-Control-Allow-Origin", header(req, "origin"));
+				res.setHeader("Vary", "Origin");
+				res.setHeader("Access-Control-Expose-Headers", "ETag, Content-Disposition");
+			}
+			if (preflightRequest) {
+				res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+				res.setHeader(
+					"Access-Control-Allow-Headers",
+					"Authorization, Content-Type, If-None-Match, X-Pakka-Person, X-Pakka-Server, X-Pakka-Node",
+				);
+				res.writeHead(204);
+				res.end();
+				return;
+			}
 			const observing = req.method === "GET" && routePath === "/pocket/events";
 			if (observing) {
 				if (observers >= observerCapacity) throw new Refusal(503, "CAPACITY");
@@ -848,30 +924,115 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 					const body = await rawBody(req, route.maxBytes);
 					const headers: Record<string, string> = {};
 					for (const [key, value] of Object.entries(req.headers))
-						if (typeof value === "string" && !["cookie", "x-pakka-csrf", "proxy-authorization"].includes(key))
+						if (
+							typeof value === "string" &&
+							!["cookie", "x-pakka-csrf", "proxy-authorization", "authorization"].includes(key)
+						)
 							headers[key] = value;
 					dispatched = true;
 					const result = await route.handle({ path, headers, body, signal: controller.signal });
 					send(res, result.status, result.value);
 					return;
 				}
-				if (req.method !== "GET") boundary(req, true);
-				if (req.method === "POST" && routePath === "/pocket/exchange" && !url.search) {
+				if (req.method !== "GET") boundary(req, true, remote);
+				if (device) await nodeReady;
+				if (ping) {
+					send(
+						res,
+						200,
+						(await nodeReady).ping({
+							serverId,
+							protocol: {
+								pocketVersion: POCKET_VERSION,
+								pocketMin: POCKET_VERSION,
+								pocketMax: POCKET_VERSION,
+								webuiServiceApi: WEBUI_SERVICE_API,
+								extensionRpcApi: EXTENSION_VERSION,
+								uiApiSupported: [1, 2],
+							},
+							summary: {
+								personalMode: people.mode().personal,
+								extensionCount: options.extensions?.extensionCount ?? 0,
+							},
+						}),
+						// Only this public signed DTO is readable from every origin (protocol §2).
+						{ "Access-Control-Allow-Origin": "*" },
+					);
+					return;
+				}
+				if (req.method === "GET" && url.pathname === "/pakka-webui/modpack" && !url.search) {
+					const a = await actor(req);
+					const { nodeId, bootId } = (await nodeReady).fields;
+					send(res, 200, {
+						kind: "pakka.node.modpack",
+						schema: 1,
+						nodeId,
+						bootId,
+						serverId,
+						extensions: options.extensions?.modpack(a) ?? [],
+					});
+					return;
+				}
+				if (req.method === "POST" && url.pathname === "/pakka-webui/pair" && !url.search) {
+					const a = await actor(req);
+					csrf(req, a);
+					owner(a);
+					const raw = await json(req, 1024);
+					if (
+						!raw ||
+						typeof raw !== "object" ||
+						Array.isArray(raw) ||
+						Object.keys(raw).some((k) => k !== "ttlSeconds")
+					)
+						throw new Refusal(400, "INVALID_REQUEST");
+					const ttl = "ttlSeconds" in raw ? raw.ttlSeconds : 300;
+					if (typeof ttl !== "number" || !Number.isInteger(ttl) || ttl < 30 || ttl > 900)
+						throw new Refusal(400, "INVALID_REQUEST");
+					const redeem = async () => {
+						const person = owner(a);
+						const invite = await people.invite(a, {
+							requestId: randomUUID(),
+							personId: person.id,
+							role: person.role,
+							resources: person.resources,
+							ttlMs: 30000,
+						});
+						if (!invite.token) throw Error();
+						return people.redeem(invite.token);
+					};
+					const pair = await pairs.issue(redeem, ttl, (await nodeReady).fields, endpoints);
+					if (!pair) throw new Refusal(429, "CAPACITY");
+					owner(a);
+					send(res, 200, pair);
+					return;
+				}
+				if (req.method === "POST" && (exchange || routePath === "/pocket/exchange") && !url.search) {
 					const input = await json(req);
 					if (!input || typeof input !== "object" || Array.isArray(input))
 						throw new Refusal(400, "INVALID_REQUEST");
 					const v = input as Record<string, unknown>;
 					if (
-						Object.keys(v).some((k) => !["kind", "token", "name"].includes(k)) ||
+						Object.keys(v).some(
+							(k) =>
+								!(exchange ? ["kind", "token", "name", "deviceName"] : ["kind", "token", "name"]).includes(k),
+						) ||
 						typeof v.token !== "string" ||
-						!secret(v.token) ||
-						!["session", "invite"].includes(v.kind as string) ||
+						(!exchange && !secret(v.token)) ||
+						!(exchange ? ["session", "invite", "pair"] : ["session", "invite"]).includes(v.kind as string) ||
+						(v.deviceName !== undefined && (typeof v.deviceName !== "string" || v.deviceName.length > 80)) ||
 						(v.name !== undefined && (typeof v.name !== "string" || v.name.length > 80))
 					)
 						throw new Refusal(400, "INVALID_REQUEST");
+					const exchangeIdentity = exchange ? (await nodeReady).fields : undefined;
 					let session: PocketSession;
 					try {
-						if (v.kind === "invite") {
+						if (!secret(v.token)) throw new Refusal(401, "UNAUTHORIZED");
+						if (v.kind === "pair") {
+							const redeem = pairs.take(v.token);
+							if (!redeem) throw new Refusal(401, "UNAUTHORIZED");
+							dispatched = true;
+							session = await redeem();
+						} else if (v.kind === "invite") {
 							dispatched = true;
 							session = await people.redeem(v.token, v.name as string | undefined);
 						} else {
@@ -883,6 +1044,20 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 						if (runtime.view().phase !== "ready") throw new Error("Unconfirmed exchange");
 						throw new Refusal(401, "UNAUTHORIZED");
 					}
+					if (exchangeIdentity) {
+						const { nodeId, bootId, fingerprint } = exchangeIdentity;
+						send(res, 200, {
+							kind: "pakka.token.issued",
+							sessionToken: session.token,
+							expiresAt: session.expiresAt,
+							nodeId,
+							bootId,
+							fingerprint,
+							serverId,
+							person: session.person,
+						});
+						return;
+					}
 					cookies(res, session);
 					send(res, 200, { version: POCKET_VERSION, person: session.person, expiresAt: session.expiresAt });
 					return;
@@ -892,7 +1067,7 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 					if (raw && typeof raw === "object" && "requestId" in raw && identity(raw.requestId))
 						requestId = raw.requestId;
 					const a = await actor(req);
-					guard(() => a.verifyCsrf(header(req, "x-pakka-csrf")));
+					csrf(req, a);
 					if (!options.webuiServices) throw new Refusal(404, "UNSUPPORTED");
 					if (raw && typeof raw === "object" && "api" in raw && raw.api !== WEBUI_SERVICE_API)
 						throw new Refusal(400, "VERSION_MISMATCH", true);
@@ -977,12 +1152,16 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 					const raw = await json(req);
 					if (raw && typeof raw === "object" && "requestId" in raw && identity(raw.requestId))
 						requestId = raw.requestId;
-					const a = await actor(req);
-					guard(() => a.verifyCsrf(header(req, "x-pakka-csrf")));
+					const a = await actor(req, accountRequest ? "bound" : undefined);
+					csrf(req, a);
 					try {
-						if(accountRequest && (header(req,'x-pakka-person')!==people.current(a).id || header(req,'x-pakka-server')!==serverId)) throw new Refusal(403,'FORBIDDEN');
 						const parsed = decodeProductModelRequest(raw);
-						if(accountRequest && !['providers','defaults'].includes(parsed.command.op) && !parsed.command.op.startsWith('auth.')) throw new Refusal(400,'INVALID_REQUEST');
+						if (
+							accountRequest &&
+							!["providers", "defaults"].includes(parsed.command.op) &&
+							!parsed.command.op.startsWith("auth.")
+						)
+							throw new Refusal(400, "INVALID_REQUEST");
 						if (!options.modelConfiguration && !parsed.command.op.startsWith("budget."))
 							throw new Refusal(404, "UNSUPPORTED", true);
 						dispatched = true;
@@ -1001,7 +1180,7 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 							parsed,
 						);
 						guard(() => people.current(a));
-						if(accountRequest) guard(()=>people.check(a,'extensions.install'));
+						if (accountRequest) guard(() => people.check(a, "extensions.install"));
 						if (Buffer.byteLength(JSON.stringify(result), "utf8") > POCKET_MAX_BYTES)
 							throw new Error("Configuration response exceeds transport capacity");
 						send(res, 200, { version: parsed.version, requestId, serverId, result });
@@ -1027,14 +1206,8 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 					} catch {
 						throw new Refusal(400, "INVALID_REQUEST");
 					}
-					const a = await actor(req);
-					guard(() => a.verifyCsrf(header(req, "x-pakka-csrf")));
-					if (
-						independent &&
-						(header(req, "x-pakka-person") !== people.current(a).id ||
-							header(req, "x-pakka-server") !== serverId)
-					)
-						throw new Refusal(403, "FORBIDDEN");
+					const a = await actor(req, independent ? "bound" : undefined);
+					csrf(req, a);
 					const command = parsed.command,
 						extensions = options.extensions;
 					let result;
@@ -1103,6 +1276,41 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 					);
 					return;
 				}
+				if (req.method === "GET" && url.pathname.startsWith("/pakka-webui/ext-assets/")) {
+					const a = await actor(req);
+					const [id, version, ...segments] = url.pathname.slice("/pakka-webui/ext-assets/".length).split("/");
+					const path = segments.join("/");
+					const pin = url.searchParams.get("sha256");
+					if (
+						!id ||
+						!version ||
+						!publicPath(path) ||
+						req.url !== url.pathname + url.search ||
+						(pin === null
+							? url.searchParams.size !== 0
+							: url.searchParams.size !== 1 || !/^[a-f0-9]{64}$/.test(pin))
+					)
+						throw new Refusal(404, "UNSUPPORTED");
+					const asset = options.extensions?.versionedAsset(a, id, version, path);
+					if (!asset || (pin !== null && asset.hash !== pin)) throw new Refusal(404, "UNSUPPORTED");
+					const etag = '"sha256-' + asset.hash + '"';
+					res.setHeader("ETag", etag);
+					res.setHeader(
+						"Cache-Control",
+						pin === null ? "private, no-cache" : "private, max-age=31536000, immutable",
+					);
+					res.setHeader("Vary", "Origin, Authorization, Cookie, X-Pakka-Person, X-Pakka-Server");
+					if (
+						header(req, "if-none-match")
+							.split(",")
+							.some((tag) => ["*", etag, "W/" + etag].includes(tag.trim()))
+					) {
+						res.writeHead(304).end();
+						return;
+					}
+					res.writeHead(200, { "Content-Type": asset.type }).end(asset.body);
+					return;
+				}
 				if (req.method === "GET" && routePath.startsWith("/pocket/extensions/assets/")) {
 					if (!options.extensions) throw new Refusal(404, "UNSUPPORTED");
 					const a = await actor(req),
@@ -1150,7 +1358,10 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 					try {
 						const asset = await options.extensions.asset(a, id, facet, generation, path.join("/"), target);
 						guard(() => people.current(a));
-						res.writeHead(200, { "Content-Type": asset.type });
+						res.writeHead(200, {
+							"Content-Type": asset.type,
+							ETag: '"' + createHash("sha256").update(asset.body).digest("hex") + '"',
+						});
 						res.end(asset.body);
 					} catch (error) {
 						if (error instanceof ExtensionRefusal) throw new Refusal(403, error.code);
@@ -1238,19 +1449,20 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 					} catch {
 						throw new Refusal(400, "INVALID_REQUEST");
 					}
-					const a = await actor(req);
-					guard(() => a.verifyCsrf(header(req, "x-pakka-csrf")));
+					const binding = parsed.command.op === "hello" ? "hello" : independent ? "bound" : undefined;
+					const a = await actor(req, binding);
+					csrf(req, a);
 					requestId = parsed.requestId;
-					if (
-						independent &&
-						parsed.command.op !== "hello" &&
-						(header(req, "x-pakka-person") !== people.current(a).id ||
-							header(req, "x-pakka-server") !== serverId)
-					)
-						throw new Refusal(403, "FORBIDDEN");
 					preflight(a, parsed.command);
 					dispatched = true;
-					const result = await execute(a, parsed.command, res, controller.signal);
+					const result = await execute(
+						a,
+						parsed.command,
+						res,
+						controller.signal,
+						device,
+						device || header(req, "x-pakka-node") === "1",
+					);
 					if (parsed.command.op.startsWith("collaboration.") && people.mode().personal)
 						throw new Refusal(403, "FORBIDDEN");
 					if (!["session.rotate", "session.logout"].includes(parsed.command.op))
@@ -1288,7 +1500,7 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 					return;
 				}
 				if (req.method === "GET" && routePath === "/pocket/events") {
-					const a = await actor(req);
+					const a = await actor(req, url.searchParams);
 					const mode = url.searchParams.get("mode");
 					if (
 						(mode !== null && mode !== "preview") ||
@@ -1443,6 +1655,25 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 	listeningHost = `${host.includes(":") ? `[${host}]` : host}:${address.port}`;
 	publicHost = external?.host ?? listeningHost;
 	origin = external?.origin ?? `http://${listeningHost}`;
+	endpoints = nodeEndpoints(origin, host, address.port, !!external);
+	const pairing = options.localPairing;
+	let stopControl: (() => Promise<void>) | undefined;
+	if (pairing) {
+		try {
+			stopControl = await startPairControl(pairing, async () => {
+				const fields = (await nodeReady).fields;
+				if (closed || !options.ownerId) throw new Refusal(403, "FORBIDDEN");
+				people.authorizePerson(options.ownerId, "invite");
+				return pairs.issue(pairing.redeem, 300, fields, endpoints);
+			});
+		} catch (error) {
+			await new Promise<void>((done) => {
+				server.close(() => done());
+				server.closeAllConnections();
+			});
+			throw error;
+		}
+	}
 	return Object.freeze({
 		origin,
 		serverId,
@@ -1455,7 +1686,8 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 				server.close((error) => (error ? reject(error) : resolve()));
 				server.closeAllConnections();
 			});
-			await Promise.allSettled([...notificationWork]);
+			await stopControl?.();
+			await Promise.allSettled([nodeReady, ...notificationWork]);
 		},
 	});
 }
