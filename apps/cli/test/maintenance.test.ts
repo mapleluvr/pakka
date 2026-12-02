@@ -316,6 +316,7 @@ test("restore preserves current data first, revokes old access, and stays offlin
 		app = f.launch(["--no-open", "--control-stdin"]);
 		const ready = await app.ready();
 		assert.equal(ready.sessionFile, f.ready.sessionFile);
+		assert.equal((await fetch(ready.origin + "/pakka-webui/ping")).status, 200);
 		const exchange = (token: string) =>
 			fetch(ready.origin + "/pocket/exchange", {
 				method: "POST",

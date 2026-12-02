@@ -23,6 +23,14 @@ test(
 			assert.equal(response.status, 200);
 			assert.match(response.headers.get("content-disposition") ?? "", /^attachment;/);
 			const bytes = Buffer.from(await response.arrayBuffer());
+			const remote = await fetch(url.replace("/pocket/", "/pakka-webui/"), {
+				headers: {
+					Origin: "https://gui.example",
+					Authorization: "Bearer " + /pakka_pocket=([^;]+)/.exec(m.admin.cookies)![1],
+				},
+			});
+			assert.equal(remote.status, 200);
+			assert.deepEqual(Buffer.from(await remote.arrayBuffer()), bytes);
 			assert.equal(
 				createHash("sha256").update(bytes).digest("hex"),
 				createHash("sha256").update(body, "utf8").digest("hex"),

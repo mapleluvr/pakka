@@ -67,7 +67,7 @@ function launch(args: string[], env: NodeJS.ProcessEnv, cwd?: string) {
 	child.stderr.on("data", (chunk) => {
 		result.stderr += String(chunk);
 	});
-	const deadline = setTimeout(() => child.kill(), 20000);
+	const deadline = setTimeout(() => child.kill(), 60000);
 	const exited = new Promise<typeof result>((done, reject) => {
 		child.once("error", reject);
 		child.once("exit", (code) => {
@@ -81,12 +81,16 @@ function launch(args: string[], env: NodeJS.ProcessEnv, cwd?: string) {
 		result,
 		exited,
 		async ready(): Promise<{ origin: string; sessionFile: string }> {
-			for (let count = 0; count < 1000; count++) {
+			for (let count = 0; count < 3000; count++) {
 				const line = result.stdout.split("\n").find((value) => value.startsWith("{"));
 				if (line) {
 					try {
 						const ready = JSON.parse(line);
-						if (ready.origin && ready.sessionFile) return ready;
+						if (ready.origin && ready.sessionFile) {
+							// A ready listener stays alive while the test runs other CLI operations.
+							clearTimeout(deadline);
+							return ready;
+						}
 					} catch {
 						/* Incomplete stdout chunk. */
 					}
@@ -97,8 +101,14 @@ function launch(args: string[], env: NodeJS.ProcessEnv, cwd?: string) {
 			throw new Error("Launcher ready deadline");
 		},
 		async stop() {
-			if (!result.done) child.stdin.end("stop\n");
-			return exited;
+			if (result.done) return result;
+			const shutdownDeadline = setTimeout(() => child.kill(), 20000);
+			try {
+				child.stdin.end("stop\n");
+				return await exited;
+			} finally {
+				clearTimeout(shutdownDeadline);
+			}
 		},
 	};
 }
@@ -109,6 +119,12 @@ test("pakka needs no host JSON or selected model to start WebUI and reopen its o
 	try {
 		child = launch(["--no-open", "--control-stdin"], f.env, f.root);
 		const first = await child.ready();
+		const ping = await (await fetch(first.origin + "/pakka-webui/ping")).json();
+		const pairing = await launch(["pair", "--json"], f.env).exited;
+		assert.equal(pairing.code, 0, pairing.stderr);
+		const uri = new URL(JSON.parse(pairing.stdout).uri);
+		assert.equal(uri.searchParams.get("node"), ping.nodeId);
+		assert.ok(uri.searchParams.getAll("ep").includes(first.origin));
 		assert.equal((await fetch(first.origin)).status, 200);
 		const owner = await readFile(join(f.home, "data", "owner-link.txt"), "utf8");
 		const token = new URLSearchParams(new URL(owner.trim()).hash.slice(1)).get("session");
@@ -143,6 +159,10 @@ test("pakka needs no host JSON or selected model to start WebUI and reopen its o
 		await mkdir(elsewhere);
 		child = launch(["--no-open", "--control-stdin"], f.env, elsewhere);
 		const second = await child.ready();
+		const after = await (await fetch(second.origin + "/pakka-webui/ping")).json();
+		assert.equal(ping.nodeId, after.nodeId);
+		assert.equal(ping.fingerprint, after.fingerprint);
+		assert.notEqual(ping.bootId, after.bootId);
 		assert.equal(second.sessionFile, first.sessionFile);
 		assert.equal(second.origin, first.origin);
 		assert.equal((await child.stop()).code, 0);

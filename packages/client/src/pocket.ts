@@ -1,3 +1,4 @@
+import { bearerMode, deviceTransport } from "./device-transport.ts";
 import {
 	POCKET_VERSION,
 	decodePocketRequest,
@@ -18,6 +19,8 @@ export interface PocketClientOptions {
 	readonly endpoint: string;
 	/** Instance-local transport, e.g. a terminal's cookie jar bound to this origin. */
 	readonly fetch?: typeof fetch;
+	readonly bearerToken?: string;
+	readonly getBearerToken?: () => string | null | undefined;
 	/** Supplied by the product's cookie binding; never discovers credentials or reads browser state at import. */
 	readonly csrf?: () => string | null;
 	readonly timeoutMs?: number;
@@ -367,7 +370,9 @@ export function createPocketClient(options: PocketClientOptions): PocketClient {
 		endpoint.password ||
 		endpoint.search ||
 		endpoint.hash ||
-		(typeof globalThis.location !== "undefined" && globalThis.location.origin !== endpoint.origin)
+		(!bearerMode(options) &&
+			typeof globalThis.location !== "undefined" &&
+			globalThis.location.origin !== endpoint.origin)
 	)
 		throw new Error("Explicit same-origin WebUI endpoint required");
 	const timeoutMs = options.timeoutMs ?? 10000;
@@ -392,13 +397,13 @@ export function createPocketClient(options: PocketClientOptions): PocketClient {
 		input.signal?.addEventListener("abort", abort, { once: true });
 		const timer = setTimeout(abort, timeoutMs);
 		try {
-			const csrf = options.csrf?.() ?? null;
-			if (csrf !== null && !/^[A-Za-z0-9_-]{43}$/.test(csrf)) throw new Error("Invalid CSRF binding");
+			const transport = deviceTransport(options);
 			const response = await (options.fetch ?? fetch)(url, {
 				method: "POST",
 				headers: {
 					"Content-Type": "application/json",
-					...(csrf ? { "X-Pakka-CSRF": csrf } : {}),
+					...transport.headers,
+					...(command.op === "hello" ? { "X-Pakka-Node": "1" } : {}),
 					...(independent && command.op !== "hello"
 						? { "X-Pakka-Person": personId!, "X-Pakka-Server": serverId! }
 						: {}),
@@ -406,7 +411,7 @@ export function createPocketClient(options: PocketClientOptions): PocketClient {
 				body: JSON.stringify(encoded),
 				signal: controller.signal,
 				redirect: "error",
-				credentials: "same-origin",
+				credentials: transport.credentials,
 				cache: "no-store",
 			});
 			let raw: unknown;

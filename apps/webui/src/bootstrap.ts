@@ -346,6 +346,8 @@ export async function startPocket(options: PocketProductOptions) {
 		});
 		http = await createPocketHttp({
 			...options.transport,
+			dataDir: options.runtime.dataDir,
+			ownerId,
 			runtime,
 			people,
 			workspace,

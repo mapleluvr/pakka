@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
+import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fixture } from "./fixture.ts";
@@ -102,6 +103,35 @@ test(
 			const listed = await m.extensionRpc({ op: "list", target: m.ref });
 			assert.equal(listed.response.status, 200);
 			assert.ok("result" in listed.decoded && listed.decoded.result.kind === "registrations");
+			const token = /pakka_pocket=([^;]+)/.exec(m.admin.cookies)![1];
+			const remoteHeaders = { Authorization: "Bearer " + token, Origin: "https://gui.example" };
+			const modpack = await fetch(m.pluginHttp.origin + "/pakka-webui/modpack", { headers: remoteHeaders });
+			assert.equal(modpack.status, 200);
+			const [entry] = (await modpack.json()).extensions;
+			const facet = entry.facets.webui;
+			const [assetRow] = facet.assets;
+			assert.equal(entry.facets.backend, true);
+			assert.equal(entry.facets.agent, false);
+			assert.equal(facet.entryAsset, "index.js");
+			assert.equal(
+				facet.bundleSha256,
+				createHash("sha256")
+					.update(JSON.stringify([facet.entryAsset, facet.styleAssets, facet.assets]))
+					.digest("hex"),
+			);
+			const downloaded = await fetch(
+				m.pluginHttp.origin +
+					"/pakka-webui/extensions/assets/http-example/webui/" +
+					entry.generation +
+					"/app/" +
+					assetRow.path,
+				{ headers: remoteHeaders },
+			);
+			assert.equal(downloaded.status, 200);
+			const bytes = Buffer.from(await downloaded.arrayBuffer());
+			assert.equal(assetRow.bytes, bytes.length);
+			assert.equal(assetRow.sha256, createHash("sha256").update(bytes).digest("hex"));
+			assert.equal(downloaded.headers.get("etag"), '"' + assetRow.sha256 + '"');
 			const registration = listed.decoded.result.registrations.find((row) => row.facet === "backend")!;
 			const ui = listed.decoded.result.registrations.find((row) => row.facet === "webui")!;
 			const call = {

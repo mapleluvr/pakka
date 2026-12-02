@@ -474,6 +474,7 @@ export interface PocketRequest {
 	readonly requestId: string;
 	readonly command: PocketCommand;
 }
+export type PocketHelloResponse = Extract<PocketResult, { kind: "hello" }>;
 export type PocketResult =
 	| { readonly kind: "navigation"; readonly view: PocketPersonalNavigation }
 	| { readonly kind: "navigation.updated"; readonly receipt: PocketNavigationReceipt }
@@ -492,6 +493,10 @@ export type PocketResult =
 	  }
 	| {
 			readonly kind: "hello";
+			readonly nodeId?: string;
+			readonly bootId?: string;
+			readonly fingerprint?: string;
+			readonly displayName?: string;
 			readonly versions: readonly [typeof POCKET_VERSION];
 			readonly person: PocketPerson;
 			readonly sessionId: string;
@@ -1462,7 +1467,17 @@ function result(v: unknown): v is PocketResult {
 			);
 		case "hello":
 			return (
-				shape(v, ["kind", "versions", "person", "sessionId"], ["nativeModels"]) &&
+				shape(
+					v,
+					["kind", "versions", "person", "sessionId"],
+					["nativeModels", "nodeId", "bootId", "fingerprint", "displayName"],
+				) &&
+				(v.nodeId === undefined ||
+					(typeof v.nodeId === "string" && /^node_[A-Za-z0-9_-]{22}$/.test(v.nodeId))) &&
+				(v.bootId === undefined || identity(v.bootId)) &&
+				(v.fingerprint === undefined ||
+					(typeof v.fingerprint === "string" && /^ed25519-sha256:[0-9a-f]{64}$/.test(v.fingerprint))) &&
+				(v.displayName === undefined || (typeof v.displayName === "string" && v.displayName.length <= 128)) &&
 				(v.nativeModels === undefined || typeof v.nativeModels === "boolean") &&
 				Array.isArray(v.versions) &&
 				v.versions.length === 1 &&

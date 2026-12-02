@@ -1,3 +1,4 @@
+import { bearerMode, deviceTransport } from "./device-transport.ts";
 import {
 	decodeWebUiRequest,
 	notebookIntent,
@@ -354,7 +355,9 @@ export function createWebUiServiceClient(
 		endpoint.password ||
 		endpoint.search ||
 		endpoint.hash ||
-		(typeof globalThis.location !== "undefined" && globalThis.location.origin !== endpoint.origin)
+		(!bearerMode(options) &&
+			typeof globalThis.location !== "undefined" &&
+			globalThis.location.origin !== endpoint.origin)
 	)
 		throw new Error("Explicit same-origin WebUI service endpoint required");
 	const timeoutMs = options.timeoutMs ?? 10000;
@@ -381,14 +384,13 @@ export function createWebUiServiceClient(
 		input.signal?.addEventListener("abort", abort, { once: true });
 		const timeout = setTimeout(abort, timeoutMs);
 		try {
-			const csrf = options.csrf?.() ?? null;
-			if (csrf !== null && !/^[A-Za-z0-9_-]{43}$/.test(csrf)) throw new Error("Invalid CSRF binding");
+			const transport = deviceTransport(options);
 			const response = await (options.fetch ?? fetch)(endpoint.href, {
 				method: "POST",
-				credentials: "same-origin",
+				credentials: transport.credentials,
 				redirect: "error",
 				cache: "no-store",
-				headers: { "Content-Type": "application/json", ...(csrf ? { "X-Pakka-CSRF": csrf } : {}) },
+				headers: { "Content-Type": "application/json", ...transport.headers },
 				body: JSON.stringify(encoded),
 				signal: controller.signal,
 			});
