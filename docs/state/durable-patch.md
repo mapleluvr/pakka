@@ -4,14 +4,11 @@
 
 Pakka 维护版本固定的 Pi Durable 源补丁与可安装归档。补丁为 generation 提供明确的策略拒绝及请求级检查，为持久档案提供小元数据与连续字节范围读取，并通过独立 reader 观察现存 SQLite 的保存状态。
 
-| 版本与角色                 | 固定输入                                                                                                                                                                                                | 归档与身份                                                                                                                                          |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 可重建基线 `1.0.3-pakka.1` | [baseline](../../patches/pi-durable/1.0.3-pakka.1/baseline.json)、[source patch](../../patches/pi-durable/1.0.3-pakka.1/source.patch)、[构建锁](../../patches/pi-durable/1.0.3-pakka.1/build-lock.json) | [安装包](../../packages/agent/vendor/earendil-works-pi-durable-1.0.3-pakka.1.tgz)、[artifact](../../patches/pi-durable/1.0.3-pakka.1/artifact.json) |
-| 可重建基线 `1.4.0-pakka.1` | [baseline](../../patches/pi-durable/1.4.0-pakka.1/baseline.json)、[source patch](../../patches/pi-durable/1.4.0-pakka.1/source.patch)、[构建锁](../../patches/pi-durable/1.4.0-pakka.1/build-lock.json) | [安装包](../../packages/agent/vendor/earendil-works-pi-durable-1.4.0-pakka.1.tgz)、[artifact](../../patches/pi-durable/1.4.0-pakka.1/artifact.json) |
-| 可重建基线 `1.4.0-pakka.2` | [baseline](../../patches/pi-durable/1.4.0-pakka.2/baseline.json)、[source patch](../../patches/pi-durable/1.4.0-pakka.2/source.patch)、[构建锁](../../patches/pi-durable/1.4.0-pakka.2/build-lock.json) | [安装包](../../packages/agent/vendor/earendil-works-pi-durable-1.4.0-pakka.2.tgz)、[artifact](../../patches/pi-durable/1.4.0-pakka.2/artifact.json) |
-| 可重建基线 `1.4.0-pakka.3` | [baseline](../../patches/pi-durable/1.4.0-pakka.3/baseline.json)、[source patch](../../patches/pi-durable/1.4.0-pakka.3/source.patch)、[构建锁](../../patches/pi-durable/1.4.0-pakka.3/build-lock.json) | [安装包](../../packages/agent/vendor/earendil-works-pi-durable-1.4.0-pakka.3.tgz)、[artifact](../../patches/pi-durable/1.4.0-pakka.3/artifact.json) |
-| 可重建基线 `1.4.0-pakka.4` | [baseline](../../patches/pi-durable/1.4.0-pakka.4/baseline.json)、[source patch](../../patches/pi-durable/1.4.0-pakka.4/source.patch)、[构建锁](../../patches/pi-durable/1.4.0-pakka.4/build-lock.json) | [安装包](../../packages/agent/vendor/earendil-works-pi-durable-1.4.0-pakka.4.tgz)、[artifact](../../patches/pi-durable/1.4.0-pakka.4/artifact.json) |
-| 生产依赖 `1.7.0-pakka.1`   | [baseline](../../patches/pi-durable/1.7.0-pakka.1/baseline.json)、[source patch](../../patches/pi-durable/1.7.0-pakka.1/source.patch)、[构建锁](../../patches/pi-durable/1.7.0-pakka.1/build-lock.json) | [安装包](../../packages/agent/vendor/earendil-works-pi-durable-1.7.0-pakka.1.tgz)、[artifact](../../patches/pi-durable/1.7.0-pakka.1/artifact.json) |
+| 版本与角色 | 固定输入 | 归档与身份 |
+| --- | --- | --- |
+| 生产依赖 `1.7.0-pakka.1` | [baseline](../../patches/pi-durable/1.7.0-pakka.1/baseline.json)、[source patch](../../patches/pi-durable/1.7.0-pakka.1/source.patch)、[构建锁](../../patches/pi-durable/1.7.0-pakka.1/build-lock.json) | [安装包](../../packages/agent/vendor/earendil-works-pi-durable-1.7.0-pakka.1.tgz)、[artifact](../../patches/pi-durable/1.7.0-pakka.1/artifact.json) |
+
+已退役的历史补丁基线（`1.0.3-pakka.1`、`1.4.0-pakka.1`–`1.4.0-pakka.4`）的固定身份与演进记录保存在追加式[兼容性账本](../PI-DURABLE-COMPATIBILITY.md)。
 
 各 baseline 固定上游 release、commit 与下游版本；artifact 记录源补丁、构建锁和归档的 SHA-256。生产补丁的公开依赖 cohort 为 pi-ai、Chord、pi-codemode、pi-telemetry `1.7.0`。
 
@@ -73,7 +70,7 @@ node scripts/verify-durable-patch.mjs
 4. 生产归档在独立 npm project 中以公开 exports/compiled dist 运行本地 HTTP、EntryArchive 和 Reader 消费者。
 5. 将归档与身份清单写入所属版本目录。原 checkout 和已安装依赖保持各自内容。
 
-[完整性脚本](../../scripts/verify-durable-patch.mjs)按所选版本核对归档、源补丁和构建锁。详细命令见 [1.0.3 说明](../../patches/pi-durable/1.0.3-pakka.1/README.md)、[1.4.0-pakka.2 说明](../../patches/pi-durable/1.4.0-pakka.2/README.md)与[生产补丁说明](../../patches/pi-durable/1.7.0-pakka.1/README.md)。
+[完整性脚本](../../scripts/verify-durable-patch.mjs)按所选版本核对归档、源补丁和构建锁。详细命令见[生产补丁说明](../../patches/pi-durable/1.7.0-pakka.1/README.md)。
 
 ## 回归与记录
 

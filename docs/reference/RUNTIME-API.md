@@ -2,7 +2,7 @@
 
 `createRuntime(options)` 让受信任 bootstrap 在一个 Durable Harness/SQLite storage 中管理多个 Conversation。同 Session MAS 服务通过 runtime 的受控 catalog port 装配；MAS 的 client、membership 和 A2A 语义见 [MAS-API.md](MAS-API.md)。`createHost()` 提供单 Conversation 入口。每个入口依据持久 runtime 身份重开所属存储，保留原资源与额度。新建文件为 `main.sqlite`，`storage.json` 声明 backend/schema 与 WAL/FULL 策略；存储与恢复细则见 [SQLite 场景](../../openspec/changes/archive/2026-11-02-adopt-dynamite-sqlite-persistence/specs/conversation-runtime/spec.md)。
 
-Runtime API 只供受信任宿主装配；跨 Session A2A 与 worker 见 [Broker API](BROKER-API.md)，模型工具见 [DevPack API](MAS-DEVPack-API.md)，HTTP/CLI 入口见[应用指南](../guides/MAS-APPLICATION-API.md)。remote refs 不能转交 Runtime authority。
+Runtime API 只供受信任宿主装配；跨 Session A2A 与 worker 见 [Broker API](BROKER-API.md)，模型工具见 [DevPack API](../state/domain-repositories.md)，HTTP/CLI 入口见[应用指南](../guides/MAS-APPLICATION-API.md)。remote refs 不能转交 Runtime authority。
 
 ## 创建与访问
 
@@ -75,7 +75,7 @@ pakka-webui 保留宿主已有 resolver 作为初始来源，仅全局管理员�
 
 这些文本只装入当前主请求的临时 system sections，不改写 raw Conversation history，也不成为永久重放的 instructions。历史中的用户内容或真实工具结果仍保留原始含义。调用方不会取得 Pi Harness、Conversation、Tx、provider 凭据或可伪造的原生 scope。通过原有公开准备 callback 保留既有的权限、projection、receipt 与配额检查。
 
-可选 memory 的真实消费见 [`consumer-pocket-memory.mjs`](../../scripts/consumer-pocket-memory.mjs)：`createPocketMemory()` 分别提供 `.tools`、`.source` 和 `.attach()`；宿主在 Runtime 里显式选择前两者，并在首次工作前绑定受控服务。只安装 Backend/Client/WebUI 不会自动安装工具或来源。项目范围、人类审批与恢复语义见 [WebUI 开发契约](../development/WEBUI-DEVELOPMENT.md)。
+可选 memory 的真实消费见 [`consumer-pocket-memory.mjs`](../../consumer/pocket-memory.mjs)：`createPocketMemory()` 分别提供 `.tools`、`.source` 和 `.attach()`；宿主在 Runtime 里显式选择前两者，并在首次工作前绑定受控服务。只安装 Backend/Client/WebUI 不会自动安装工具或来源。项目范围、人类审批与恢复语义见 [WebUI 开发契约](../development/WEBUI-DEVELOPMENT.md)。
 
 ## 身份、作用域与 journal
 
@@ -123,7 +123,7 @@ pakka-webui 保留宿主已有 resolver 作为初始来源，仅全局管理员�
 
 `runtime.records({ namespace })` 提供按键 `get`、原事务 `receipt`、有限 `commit`、游标流 `page` 与轻量 `revision`。每个 commit 的 reads/writes/append/work 在同一原生事务中检查版本、当前授权并保存原回执。`RecordsRequestRefusedError` 表示本次事务确定未提交的 invalid/conflict/capacity/denied；跨构建入口可按 name 与 code 校验错误。提交已完成但发布时失去权限返回 `RecordsPublicationError`，调用者保留原 requestId 并按未知结果核对；不得标为本次无效果。未确认存储继续按 Session 失败域处理。相同事务身份的原回执不代表当前调用获得执行资格；需要抢占执行的消费者使用独立 attempt requestId 和逐记录版本 CAS，业务请求的幂等身份独立保存。
 
-历史流最近优先，每页由条数与编码字节预算限制；startCursor 指向本页第一项之前，供正文投影在实际字节预算不足时续行。活动工作在同一事务更新，终结后移出活动索引，历史和回执保持可读。freezeLegacy 在精确版本原子冻结同 namespace 的 RuntimeStore 写入，供显式迁移使用。输入/事务/页面/活动记录的边界和实际消费者见 [RSI API](RSI-API.md)。
+历史流最近优先，每页由条数与编码字节预算限制；startCursor 指向本页第一项之前，供正文投影在实际字节预算不足时续行。活动工作在同一事务更新，终结后移出活动索引，历史和回执保持可读。freezeLegacy 在精确版本原子冻结同 namespace 的 RuntimeStore 写入，供显式迁移使用。输入/事务/页面/活动记录的边界和实际消费者见 [RSI API](../state/domain-repositories.md)。
 
 使用 records 的 Runtime 通过公开 Pi settings 释放未观察文档；单次批量操作仍受事务预算限制。普通 SDK 调用返回 frozen DTO，宿主承担 namespace 与 check 的授权装配。
 
@@ -178,7 +178,7 @@ WebUI 通过受控服务装配这些宿主端口，见 [WebUI 开发契约](../d
 
 ## 受控后台 job 与 checkpoint
 
-宿主在 `RuntimeOptions.jobs` 中批准有名称和版本的程序，再经 `runtime.jobs({ namespace, maxJobs, maxBytes })` 绑定当前人类/资源校验。浏览器不能提交可执行程序或恢复任意模块；收到的是冻结 job receipt，不是 native task。应用程序的流程与持久化安排见[协作流程指南](../guides/MAS-WORKFLOWS.md)。
+宿主在 `RuntimeOptions.jobs` 中批准有名称和版本的程序，再经 `runtime.jobs({ namespace, maxJobs, maxBytes })` 绑定当前人类/资源校验。浏览器不能提交可执行程序或恢复任意模块；收到的是冻结 job receipt，不是 native task。应用程序的流程与持久化安排见[协作流程指南](../state/domain-repositories.md)。
 
 `RuntimeJobContext.advance(data)` 必须提交真正改变的 JSON checkpoint；对象键重排、重新分配相同对象、JSON 中等价的正负零都不算进展。适配器在排入新的 queued 状态前拒绝无进展数据；未由受信任程序处理的失败保存为 `unknown`，不留下 native 已 faulted、公开记录却仍声称可继续等待的新增任务。已终结 job 保留其持久状态。
 

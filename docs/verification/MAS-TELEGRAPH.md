@@ -22,7 +22,7 @@
 npm test -- --files packages/mas-devpack/test/telegraph.test.ts,packages/mas-devpack/test/devpack.test.ts,packages/mas-devpack/test/boundaries.test.ts,apps/server/test/worker-validation.test.ts,apps/server/test/devpack-worker.test.ts,apps/server/test/product.test.ts
 ```
 
-测试分类及各故障边界见 [tasks](../../openspec/changes/add-mas-telegraph/tasks.md)。现有归档消费脚本已更新，后续完整 package gate 可继续使用；本次只运行上述限定消费范围，没有将其称为完整产品安装验收。
+测试分类及各故障边界见 [tasks](../../openspec/changes/archive/2026-12-01-add-mas-telegraph/tasks.md)。现有归档消费脚本已更新，后续完整 package gate 可继续使用；本次只运行上述限定消费范围，没有将其称为完整产品安装验收。
 
 首轮类型探针错误地从包根导入未导出的 `WorkerConfiguration`；改用既有公开 `WorkerManagerOptions["placements"][string]` 后通过，产品没有因此新增接口。首轮 OpenSpec strict 因一条 requirement 超过建议长度返回失败；拆短正文、保留场景语义后零问题通过。首轮 API 文档格式检查也在格式化后通过。原始失败与后续结果均保留。
 

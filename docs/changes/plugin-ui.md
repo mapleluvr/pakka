@@ -4,10 +4,10 @@
 
 Dynamite 的声明改动由独立包交付，默认产品通过固定归档消费。UI SDK、层级、驻留/释放、菜单与管理页由独立 WebUI 实现。
 
-- [proposal](../../openspec/changes/plugin-ui-autonomy/proposal.md)
-- [design](../../openspec/changes/plugin-ui-autonomy/design.md)
-- [tasks](../../openspec/changes/plugin-ui-autonomy/tasks.md)
-- [delta spec](../../openspec/changes/plugin-ui-autonomy/specs/webui-extensions/spec.md)
+- [proposal](../../openspec/changes/archive/2026-12-01-plugin-ui-autonomy/proposal.md)
+- [design](../../openspec/changes/archive/2026-12-01-plugin-ui-autonomy/design.md)
+- [tasks](../../openspec/changes/archive/2026-12-01-plugin-ui-autonomy/tasks.md)
+- [delta spec](../../openspec/changes/archive/2026-12-01-plugin-ui-autonomy/specs/webui-extensions/spec.md)
 - [现有扩展场景](../../openspec/changes/pakka-webui/specs/webui-extensions/spec.md)
 - [当前 state](../state/webui.md#插件自主交互)
 

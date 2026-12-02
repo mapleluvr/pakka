@@ -60,7 +60,7 @@ const mas = await createMas({ runtime, namespace: "crew", maxPending: 4, informC
 
 `mas.revoke(principal)` 撤销该服务实例已发行 client closure；重新授予由宿主显式 `connect`。service instance 是 authority issuer，不能把另一个独立实例当作同一 issuer 的撤权通道。Session 关闭或 scope 结束时旧 closure 失效；重开不恢复旧权限。
 
-工具调用通过 `client.forInvocation(scope)` 绑定实际 native invocation，scope 来自 gate 配置的 tool executor。复制、foreign Conversation 和过期 scope 无效。可选 [DevPack](MAS-DEVPack-API.md) 将批准的通信与管理能力提供为模型工具。`authorize(action)` 仅检查既有 grant；`withAuthority(check)` 只能收窄 lease，后续 `forInvocation` 和再组合继续保留原 check 链。`inbox()` 在 reply grant 下仅返回自己的 incoming receipt metadata，不返回 payload 或 peer transcript。
+工具调用通过 `client.forInvocation(scope)` 绑定实际 native invocation，scope 来自 gate 配置的 tool executor。复制、foreign Conversation 和过期 scope 无效。可选 [DevPack](../state/domain-repositories.md) 将批准的通信与管理能力提供为模型工具。`authorize(action)` 仅检查既有 grant；`withAuthority(check)` 只能收窄 lease，后续 `forInvocation` 和再组合继续保留原 check 链。`inbox()` 在 reply grant 下仅返回自己的 incoming receipt metadata，不返回 payload 或 peer transcript。
 
 ## A2A 与回执
 
@@ -88,7 +88,7 @@ Catalog v2 使用轻量接纳索引及独立投递文档。v1 存储可被只读
 
 `Mas.history(query?, check?, accepts?)` 向受信任宿主返回最近优先的有界 delivery 页；每页最多 64 条，游标是原持久回执 ID。正文、实际发起者、时间与显式 `replyTo` 属于独立 observation；`DeliveryReceipt.status` 保持原生含义。原请求核对继续匹配原生输入身份及有效载荷，复用同一 admission 并保留首次提交的实际发起记录；新记录的显式回复关联也须一致。成员的 `creation` 保存真实创建来源和可选 fork 历史来源。旧记录缺少的信息保持缺失。
 
-此接口位于宿主 `Mas` 服务。业务 `MasClient` 的 grants 与既有 own-inbox 范围保持原边界；人类 Board 由受控服务先执行双端 read 过滤，再分页与搜索，完成异步读取后重新验权。操作方式见 [MAS Board](../guides/MAS-BOARD.md)。
+此接口位于宿主 `Mas` 服务。业务 `MasClient` 的 grants 与既有 own-inbox 范围保持原边界；人类 Board 由受控服务先执行双端 read 过滤，再分页与搜索，完成异步读取后重新验权。操作方式见 [MAS Board](../state/domain-repositories.md)。
 
 ## 生命周期、配置与失败
 
@@ -104,4 +104,4 @@ configure 只选择 runtime 批准的 profile，要求 idle active 成员，发�
 
 retire 先停止 admission，再 native abort/drain，最后保存 retired tombstone；原始 transcript、delivery 与花费记录保留。未知 persistence 封闭整个对应 Session，MAS view 报 unknown；未确认 commit 不自动重建。可归因的 Conversation 故障封闭该成员；共享存储故障封闭所属 Session。
 
-同 Session 之外的进程内多 Session、独立 worker 和 outbox/reconciliation 由 [Broker API](BROKER-API.md) 装配；模型工具见 [DevPack API](MAS-DEVPack-API.md)，远端 client/CLI 装配见[应用指南](../guides/MAS-APPLICATION-API.md)。应用脚本可组合这些端口编写协作流程，见[协作流程指南](../guides/MAS-WORKFLOWS.md)。
+同 Session 之外的进程内多 Session、独立 worker 和 outbox/reconciliation 由 [Broker API](BROKER-API.md) 装配；模型工具见 [DevPack API](../state/domain-repositories.md)，远端 client/CLI 装配见[应用指南](../guides/MAS-APPLICATION-API.md)。应用脚本可组合这些端口编写协作流程，见[协作流程指南](../state/domain-repositories.md)。

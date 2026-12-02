@@ -2,9 +2,11 @@ import { readFileSync, readdirSync, existsSync, realpathSync, mkdirSync, writeFi
 import { join, dirname, relative, resolve, extname } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript-ast";
+
+const requireDist = process.argv.includes("--require-dist");
 const root = realpathSync(dirname(dirname(fileURLToPath(import.meta.url))));
 const metadata = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-const domains = new Set(["@pakka/mas-devpack", "@pakka/memo", "@pakka/rsi"]);
+const domains = new Set(["@pakka/dynamite", "@pakka/mas-devpack", "@pakka/memo", "@pakka/rsi"]);
 const packages = metadata.workspaces.map((path) => ({
 	path: resolve(root, path),
 	...JSON.parse(readFileSync(join(root, path, "package.json"), "utf8")),
@@ -33,7 +35,16 @@ const options = {
 	allowImportingTsExtensions: true,
 	resolvePackageJsonExports: true,
 };
-for (const pkg of packages)
+for (const name of Object.keys({
+	...metadata.dependencies,
+	...metadata.peerDependencies,
+	...metadata.devDependencies,
+}))
+	if (domains.has(name)) failures.push("pakka-workspace: reverse root manifest dependency " + name);
+
+for (const pkg of packages) {
+	if (requireDist && !existsSync(join(pkg.path, "dist")))
+		failures.push(pkg.name + ": missing built dist directory");
 	for (const file of [...files(join(pkg.path, "src")), ...files(join(pkg.path, "dist"))]) {
 		const path = normal(relative(root, file));
 		// The app's fixed external frontend and extension artifacts have their own published graph and digest checks.
@@ -98,11 +109,11 @@ for (const pkg of packages)
 		}
 		visit(source);
 	}
+}
 const output = join(root, "docs/.temp/boundaries");
 mkdirSync(output, { recursive: true });
 // Reviewed executable composition points. A new dynamic loader requires an explicit review here.
 const loaders = new Map([
-	["apps/server/src/product-dynamite.ts", "specifier"],
 	["apps/server/src/runtime-contributions.ts", "spec.module"],
 	["apps/webui/src/builtin-extensions.ts", 'newURL(entry,newURL("./extensions/",import.meta.url)).href'],
 	[
@@ -125,17 +136,47 @@ for (const entry of dynamic) {
 for (const pkg of packages) {
 	for (const name of Object.keys({ ...pkg.dependencies, ...pkg.peerDependencies, ...pkg.devDependencies }))
 		if (domains.has(name)) failures.push(pkg.name + ": reverse manifest dependency " + name);
-	const checkExport = (value) => {
-		if (typeof value === "string") {
-			if (!value.startsWith("./") || !existsSync(join(pkg.path, value)))
-				failures.push(pkg.name + ": missing or escaping export " + value);
-		} else if (value && typeof value === "object") Object.values(value).forEach(checkExport);
-	};
-	checkExport(pkg.exports);
+	if (requireDist || existsSync(join(pkg.path, "dist"))) {
+		const checkExport = (value) => {
+			if (typeof value === "string") {
+				if (!value.startsWith("./") || !existsSync(join(pkg.path, value)))
+					failures.push(pkg.name + ": missing or escaping export " + value);
+			} else if (value && typeof value === "object") Object.values(value).forEach(checkExport);
+		};
+		checkExport(pkg.exports);
+	}
 }
 writeFileSync(join(output, "graph.json"), JSON.stringify({ edges, dynamic, failures }, null, 2));
-for (const name of ["memo", "rsi", "mas-devpack"])
+for (const name of ["dynamite", "memo", "rsi", "mas-devpack"])
 	if (existsSync(join(root, "packages", name))) failures.push("Retired domain workspace remains: " + name);
+if (existsSync(join(root, "product/domain-packages.json")))
+	failures.push("Retired product/domain-packages.json remains");
+if (existsSync(join(root, "apps/server/src/product-dynamite.ts")))
+	failures.push("Retired apps/server/src/product-dynamite.ts remains");
+for (const file of files(join(root, "consumer"))) {
+	const path = normal(relative(root, file));
+	const source = ts.createSourceFile(
+		file,
+		readFileSync(file, "utf8"),
+		ts.ScriptTarget.Latest,
+		true,
+		ts.ScriptKind.TS,
+	);
+	const visitConsumer = (node) => {
+		if (
+			ts.isImportDeclaration(node) &&
+			node.moduleSpecifier &&
+			ts.isStringLiteralLike(node.moduleSpecifier)
+		) {
+			const spec = node.moduleSpecifier.text;
+			const parts = spec.split("/"),
+				name = spec.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
+			if (domains.has(name)) failures.push(path + ": consumer imports downstream " + spec);
+		}
+		ts.forEachChild(node, visitConsumer);
+	};
+	visitConsumer(source);
+}
 if (failures.length) {
 	console.error([...new Set(failures)].join("\n"));
 	process.exitCode = 1;

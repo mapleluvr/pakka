@@ -7,7 +7,7 @@
 - `@pakka/protocol`：闭合 version-1 JSON schema、资源引用、scoped snapshot 和 receipt；无 Pi、Node、storage 或凭据发现依赖。
 - `@pakka/client`：供 Node/CLI/browser 使用的 fetch client，校验响应、deadline、cancellation 和 reconnect；mutation 由调用方明确发送。
 - `@pakka/cli`：读取显式 connection/command JSON，调用 client 并输出结果。
-- `@pakka/server`：受信任 bootstrap、worker manager、HTTP 服务与 `pakka-server` executable。可选模型工具见[支持条件](MAS-PRODUCT-SUPPORT.md)，可选策略见 [Dynamite 产品 API](../reference/DYNAMITE-PRODUCT-API.md)。
+- `@pakka/server`：受信任 bootstrap、通用 `RuntimeContribution` 装配（`@pakka/server/contributions`）、worker manager、HTTP 服务与 `pakka-server` executable。可选模型工具与策略贡献见[支持条件](MAS-PRODUCT-SUPPORT.md)与[领域独立仓库](../state/domain-repositories.md)。
 
 安装版本和 peer 关系由 package manifests 与所选归档确定。请求 ref 是受检地址；server 将专用 token 绑定到批准的 principal/source/grants，并重新检查 issuer role 和 MAS 权限。caller、owner、storage path、模型凭据、tools 和预算由宿主配置。client token 必须独立于 provider API key。
 
@@ -54,7 +54,7 @@ Server config 的结构示例（全部值均为占位符，不是可用凭据）
 
 省略 `runtime.limits` 时，新 Session 三项均为 0；重开原 Session 时保留其持久政策，不将新默认覆盖旧配置。显式给出时必须给齐三项；改变显式 bootstrap 值仍按原规则产生审计，未改变的值不覆盖管理修改。MAS 的 `maxPending`、inference policy 的 `maxCalls` / `maxJobCalls` 等仍独立校验。
 
-`runtime` 的 JSON bootstrap 接受以上基础字段、`reopenSessionFile`、`reservedSessionId`，以及 `profiles: [{id, systemPrompt}]`。可选 inference 装配接受闭合的 `runtime.inference: {models, policies}`，模型/凭据/endpoint 和有限预算仅由宿主配置；选择方式和限制见 Dynamite 产品 API。profile 默认为 gate 的 `default`；未批准 profile 会由 gate 拒绝。可选 `devpack` 的批准配置、RPC profile-management 组合拒绝和正常恢复范围见 [产品支持矩阵](MAS-PRODUCT-SUPPORT.md)。functions、额外 tools/extensions/config 均不属于该 JSON bootstrap；更复杂的程序化配置仍由可信 composition root 使用 `createMasServer()`，不能从 RPC 传入。
+`runtime` 的 JSON bootstrap 接受以上基础字段、`reopenSessionFile`、`reservedSessionId`，以及 `profiles: [{id, systemPrompt}]`。可选辅助推理装配接受闭合的 `runtime.inference: {models, policies}`（每项策略上限：`maxCalls` 1–256、`maxJobCalls` 1–16、`maxOutputTokens` 1–8192、`timeoutMs` 100–60000 ms），模型/凭据/endpoint 和有限预算仅由宿主配置。profile 默认为 gate 的 `default`；未批准 profile 会由 gate 拒绝。宿主批准的模型工具或领域服务通过 `contributions: [{ module, options }]` 显式声明（已退役旧 `devpack` / `dynamite` 专属字段），详见[产品支持矩阵](MAS-PRODUCT-SUPPORT.md)与[领域独立仓库](../state/domain-repositories.md)。functions、额外 tools/extensions/config 均不属于该 JSON bootstrap；更复杂的程序化配置仍由可信 composition root 使用 `createMasServer()`，不能从 RPC 传入。
 
 ```powershell
 node apps/server/dist/main.js --config D:/explicit/server.json

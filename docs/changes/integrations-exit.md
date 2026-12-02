@@ -8,4 +8,4 @@
 
 Memo 安装测试位于 packages/memo/consumer/history，属于 specialized/heavy，使用实际 SQLite、本地 HTTP 和安装包；通过 package 内 runner 显式执行，不加入核心轻型集合。Dynamite 独立 Book 同属安装边界。源码 test-selection 不变，因为本次迁移均处于独立安装入口。
 
-完整记录：[change](../../openspec/changes/exit-integrations/)、[proposal](../../openspec/changes/exit-integrations/proposal.md)、[design](../../openspec/changes/exit-integrations/design.md)、[tasks](../../openspec/changes/exit-integrations/tasks.md)、[delta](../../openspec/changes/exit-integrations/specs/product-assembly/spec.md)。当前约定由 [delivery](../state/delivery.md) 与 [product](../../product/README.md)维护；此装配主题暂无独立主 spec。
+完整记录：[change](../../openspec/changes/archive/2026-12-01-exit-integrations/)、[proposal](../../openspec/changes/archive/2026-12-01-exit-integrations/proposal.md)、[design](../../openspec/changes/archive/2026-12-01-exit-integrations/design.md)、[tasks](../../openspec/changes/archive/2026-12-01-exit-integrations/tasks.md)、[delta](../../openspec/changes/archive/2026-12-01-exit-integrations/specs/product-assembly/spec.md)。当前约定由 [delivery](../state/delivery.md) 与 [product](../../product/README.md)维护；此装配主题暂无独立主 spec。

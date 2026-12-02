@@ -2,10 +2,10 @@
 
 2026-11-10：用户批准设计并要求按 state-evo 展开实施。产品归属明确为 Dynamite 的独立 Book 读写服务，Memo 通过 Patchouli 复用产物并保存图书馆知识。采用每来源串行、每批独立原生 Conversation；业务域保存版本/进度/回执，独立服务域保存执行。原始设计调查发现现有 artifacts()/journalCache 全量物化及 Compresser 累计注册表，新增路径需要有界读取。
 
-- 当前预期：[History Book](../state/history-book.md)。
-- 完整变更：[proposal](../../openspec/changes/add-history-book/proposal.md)、[design](../../openspec/changes/add-history-book/design.md)、[tasks](../../openspec/changes/add-history-book/tasks.md)。
-- Delta：[history-book](../../openspec/changes/add-history-book/specs/history-book/spec.md)。新能力尚待完成后归档到 main spec。
-- 已有相关契约：[dynamite-persistence](../../openspec/specs/dynamite-persistence/spec.md)、[Compresser](../state/compressor-session.md)、[Memo](../state/memo.md)。
+- 当前预期：[History Book](../state/domain-repositories.md)。
+- 完整变更：[proposal](../../openspec/changes/archive/2026-12-01-add-history-book/proposal.md)、[design](../../openspec/changes/archive/2026-12-01-add-history-book/design.md)、[tasks](../../openspec/changes/archive/2026-12-01-add-history-book/tasks.md)。
+- Delta：[history-book](../../openspec/changes/archive/2026-12-01-add-history-book/specs/history-book/spec.md)。新能力尚待完成后归档到 main spec。
+- 已有相关契约：[dynamite-persistence](../../openspec/specs/dynamite-persistence/spec.md)、[Compresser](../state/compressor-session.md)、[Memo](../state/domain-repositories.md)。
 
 两轮独立交叉审查推动补齐退休终态、跨 Book 补注身份、版本范围授权、首次读取停机、来源预算与初始化清理。第二轮又明确了溯源祖先的最外层发布复查及外部来源续页的有序窗口绑定。沿该路径的受控补查又复现 Book 自身返回包装层与来源元数据的发布间隙；共同包装层和固定版本实体读集覆盖这些返回点，修正与独立失败用例见 tasks。
 
@@ -41,7 +41,7 @@
 
 ## 2026-11-26：集成场景复审修正
 
-来源检索的展示标题由 Memo 按 UTF-8 字节适配，继续使用原 Book 版本和实体位置。组合夹具显式选择来源同权；这不改变 Agent、MAS 或 Memo 独立安装。Dynamite 的目标授权、首次与修正请求检查由上游实现；新旧归档范围见[消费指南](../guides/HISTORY-LIBRARY.md)。
+来源检索的展示标题由 Memo 按 UTF-8 字节适配，继续使用原 Book 版本和实体位置。组合夹具显式选择来源同权；这不改变 Agent、MAS 或 Memo 独立安装。Dynamite 的目标授权、首次与修正请求检查由上游实现；新旧归档范围见[消费指南](../state/domain-repositories.md)。
 
 ## 2026-11-28：dev 集成复审
 

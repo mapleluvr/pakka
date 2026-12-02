@@ -2,6 +2,7 @@
 
 完整的形成条件、选择、设计、任务与场景由 [OpenSpec](../../openspec/changes/)维护；本目录只提供摘要和完整引用，不复制第二套变更正文。当前预期见 [state](../state/README.md)，实际差距见[工作入口与领域任务](../OVERVIEW.md)。
 
+- [核心单仓清理整备与通用宿主装配收口](monorepo-cleanup.md)：移除退役 1.4.0 补丁与反向领域依赖，通用 `RuntimeContribution` 替代 Dynamite 专属 server 通道，收拢 `consumer/` 并归档 31 项历史 OpenSpec。
 - [integrations 工程入口退出](integrations-exit.md)：当前产品装配、领域消费验证与历史来源分开维护。
 - [Pi Durable 1.7.0 配对升级](durable-1-7-0.md)：三项补丁能力、Chord 公共只读接口、观察适配与旧 Session 接续。
 - [Session 预算默认不限制](session-budget.md)：三个独立上限、持久政策与协议配对。

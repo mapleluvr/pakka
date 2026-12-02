@@ -7,8 +7,6 @@ import {
 	validateRuntimeContributions,
 	type RuntimeContributionSpec,
 } from "./runtime-contributions.ts";
-import { productDynamite, validProductDynamite } from "./product-dynamite.ts";
-import type { ProductDynamiteConfig } from "./product-dynamite.ts";
 import { identity } from "@pakka/protocol";
 import { createMasServer } from "./http-server.ts";
 import type { MasServer, ServerRole } from "./http-server.ts";
@@ -28,7 +26,6 @@ export interface BootstrapConfig {
 	readonly members: readonly { readonly key: string; readonly owner: string; readonly profile?: string }[];
 	readonly roles: readonly RoleConfig[];
 	readonly contributions?: readonly RuntimeContributionSpec[];
-	readonly dynamite?: ProductDynamiteConfig;
 	readonly http?: {
 		readonly port?: number;
 		readonly origins?: readonly string[];
@@ -167,7 +164,7 @@ const grants: readonly MasGrant[] = [
 ];
 export function decodeBootstrap(value: unknown): BootstrapConfig {
 	if (
-		!shape(value, ["schema", "runtime", "mas", "members", "roles"], ["http", "contributions", "dynamite"]) ||
+		!shape(value, ["schema", "runtime", "mas", "members", "roles"], ["http", "contributions"]) ||
 		value.schema !== "pakka.server.v1" ||
 		!runtimeConfig(value.runtime) ||
 		!shape(value.mas, ["namespace", "maxPending"], ["maxDeliveries"]) ||
@@ -202,17 +199,6 @@ export function decodeBootstrap(value: unknown): BootstrapConfig {
 	)
 		throw new Error("Invalid explicit server configuration");
 	validateRuntimeContributions(value.contributions);
-	if (value.dynamite !== undefined) {
-		// Root/member shape above is checked before this identity/selection validation.
-		if (!validProductDynamite(value.dynamite, value.members))
-			throw new Error("Invalid approved product Dynamite configuration");
-		if (
-			value.roles.some((role) =>
-				role.grants.some((grant: MasGrant) => ["spawn", "configure", "fork"].includes(grant)),
-			)
-		)
-			throw new Error("RPC profile management with Dynamite is unsupported");
-	}
 	if (value.http !== undefined) {
 		if (
 			!shape(value.http, [], ["port", "origins", "maxPending"]) ||
@@ -233,13 +219,15 @@ export function decodeBootstrap(value: unknown): BootstrapConfig {
 /** Host-selected config only. No import-time startup, discovery or model request. */
 export async function bootstrapServer(config: BootstrapConfig): Promise<{
 	readonly server: MasServer;
-	readonly revokeDynamite?: (key: string) => void;
+	readonly revokeContributionMember?: (key: string) => void;
 	close(): Promise<void>;
 }> {
 	const approved = decodeBootstrap(config);
 	let mas: Mas | undefined;
 	const contributions = await loadRuntimeContributions(approved.contributions, {
 		profiles: ["default", ...(approved.runtime.profiles ?? []).map((profile) => profile.id)],
+		members: approved.members,
+		masNamespace: approved.mas.namespace,
 		getMas: () => mas,
 	});
 	if (
@@ -249,14 +237,10 @@ export async function bootstrapServer(config: BootstrapConfig): Promise<{
 		await contributions.close();
 		throw new Error("RPC profile management conflicts with fixed contribution authority");
 	}
-	const dynamite = await productDynamite(approved).catch(async (error) => {
-		await contributions.close();
-		throw error;
-	});
 	const packs = contributions.profiles,
 		main = packs.get("default");
 	const tools = (profile: string) => {
-		const selected = [...(packs.get(profile)?.tools ?? []), ...(dynamite?.tools(profile) ?? [])];
+		const selected = [...(packs.get(profile)?.tools ?? [])];
 		if (new Set(selected.map((tool) => tool.name)).size !== selected.length)
 			throw new Error("Conflicting approved product tools");
 		return selected;
@@ -265,24 +249,24 @@ export async function bootstrapServer(config: BootstrapConfig): Promise<{
 	const runtime = await (async () =>
 		createRuntime({
 			...approved.runtime,
-			...(main || dynamite ? { tools: tools("default") } : {}),
-			...(main ? { systemPrompt: [approved.runtime.systemPrompt, main.instructions].join("\n\n") } : {}),
+			...(main ? { tools: tools("default") } : {}),
+			...(main
+				? { systemPrompt: [approved.runtime.systemPrompt, main.instructions].filter(Boolean).join("\n\n") }
+				: {}),
 			profiles: approved.runtime.profiles?.map((profile) => {
 				const pack = packs.get(profile.id);
-				return pack
-					? {
-							...profile,
-							tools: tools(profile.id),
-							systemPrompt: [profile.systemPrompt, pack.instructions].join("\n\n"),
-						}
-					: { ...profile, tools: dynamite ? tools(profile.id) : (profile.tools ?? []) };
+				if (pack) {
+					return {
+						...profile,
+						tools: tools(profile.id),
+						systemPrompt: [profile.systemPrompt, pack.instructions].filter(Boolean).join("\n\n"),
+					};
+				}
+				if (packs.size) return { ...profile, tools: profile.tools ?? [] };
+				return profile;
 			}),
 		}))().catch(async (error) => {
-		try {
-			await dynamite?.close();
-		} finally {
-			await contributions.close();
-		}
+		await contributions.close();
 		throw error;
 	});
 	try {
@@ -307,7 +291,7 @@ export async function bootstrapServer(config: BootstrapConfig): Promise<{
 			await mas.bootstrap(approved.members);
 			await mas.activate();
 		}
-		await dynamite?.install(runtime, mas);
+		await contributions.install(runtime, mas);
 		const view = await mas.view();
 		const roles: ServerRole[] = approved.roles.map((role) => {
 			const source =
@@ -331,14 +315,16 @@ export async function bootstrapServer(config: BootstrapConfig): Promise<{
 		let closed: Promise<void> | undefined;
 		return Object.freeze({
 			server,
-			...(dynamite ? { revokeDynamite: (key: string) => dynamite.revoke(key) } : {}),
+			...(contributions.hasMemberRevocation
+				? { revokeContributionMember: (key: string) => contributions.revokeMember(key) }
+				: {}),
 			close: () =>
 				(closed ??= (async () => {
 					try {
 						await server.close();
 					} finally {
 						try {
-							await dynamite?.close();
+							await contributions.beforeRuntimeClose();
 						} finally {
 							try {
 								await runtime.close();
@@ -351,7 +337,7 @@ export async function bootstrapServer(config: BootstrapConfig): Promise<{
 		});
 	} catch (error) {
 		try {
-			await dynamite?.close();
+			await contributions.beforeRuntimeClose();
 		} finally {
 			try {
 				await runtime.close();

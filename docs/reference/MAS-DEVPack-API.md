@@ -1,3 +1,0 @@
-# MAS DevPack API
-
-当前契约与实施在独立仓库 [pakka-mas-devpack](https://github.com/mapleluvr/pakka-mas-devpack/blob/dev/docs/reference/MAS-DEVPack-API.md) 维护。Pakka 的通用宿主与产品装配边界见 [领域仓库](https://github.com/mapleluvr/pakka/blob/dev/docs/state/domain-repositories.md)。

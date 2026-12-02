@@ -4,6 +4,7 @@ import { join } from "node:path";
 // Reviewed daily fault boundaries, not an automatic dependency graph.
 const core = new Set([
 	"scripts/test/runner.test.mjs",
+	"scripts/test/durable-patch-selection.test.mjs",
 	"packages/protocol/test/codec.test.ts",
 	"packages/protocol/test/webui-assets.test.ts",
 	"packages/protocol/test/session-recovery.test.ts",
@@ -48,6 +49,8 @@ export function inventory(root) {
 // Explicitly audited list: adding a new test never silently admits a heavy
 // dependency into the parallel pool. client.test.ts creates a real Runtime.
 const lightFiles = new Set([
+	"scripts/test/runner.test.mjs",
+	"scripts/test/durable-patch-selection.test.mjs",
 	// Pure bounded plugin UI manifest decoder, no Runtime or storage.
 	"packages/protocol/test/extension-ui.test.ts",
 	// Pure report projection; no Runtime, SQLite or HTTP provider.

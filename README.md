@@ -6,9 +6,9 @@ Pakka 是基于 Pi Durable 的 Agent 宿主与协作系统。在 shell 中运行
 
 - [WebUI 使用与启动](docs/guides/WEBUI-GUIDE.md)：配置 provider、登录、创建 Session/Conversation、设置与扩展。
 - [本机恢复与交付](docs/guides/LOCAL-MAINTENANCE.md)：恢复原身份登录、处理异常占用、冷备份、原位置恢复及固定归档升级。
-- [协作流程编程](docs/guides/MAS-WORKFLOWS.md)：Mermaid、可运行脚本、完成条件、产物与状态保存、分级可行性测试。
-- [MAS 应用指南](docs/guides/MAS-APPLICATION-API.md)：显式 loopback server、client token 和 CLI。
-- [API 参考](docs/reference/README.md)：Runtime、策略、MAS、DevPack 与 Broker。
+- [MAS 应用指南](docs/guides/MAS-APPLICATION-API.md)：显式 loopback server、通用 `RuntimeContribution`、client token 和 CLI。
+- [API 参考](docs/reference/README.md)：Runtime、策略、MAS、Broker 与 WebUI 服务。
+- [领域独立仓库](docs/state/domain-repositories.md)：Dynamite、MAS DevPack、Memo、RSI 与 `pakka-webui` 的仓库边界与装配入口。
 - [预期声明](docs/state/README.md)：产品组成与跨模块契约。
 
 ## 安装与构建
@@ -58,7 +58,7 @@ try {
 }
 ```
 
-`createRuntime()` 在一个持久 Session 中管理多个 Conversation；MAS 负责成员、投递和原生回执，DevPack 将批准的能力装配成模型工具。端到端协作示例见 [workflow.mjs](examples/workflow.mjs)。
+`createRuntime()` 在一个持久 Session 中管理多个 Conversation；MAS 负责成员、投递和原生回执，独立仓库 `pakka-mas-devpack` 将批准的能力装配成模型工具并提供协作流程示例（见[领域独立仓库](docs/state/domain-repositories.md)）。
 
 ## 持久化与效果
 
@@ -74,12 +74,12 @@ Prompt、Steer 和 Follow up 使用原生调度。停止等待、请求 abort、
 | --------------------------------------- | ----------------------------------------------- |
 | `@pakka/agent`                          | Pi 适配、身份授权、输入、上下文、受控存储与推理 |
 | `@pakka/mas`                            | 成员 catalog、所有权策略、投递、回复与 Broker   |
-| `@pakka/mas-devpack`                    | 独立仓库中的模型工具、Telegraph 与用户适配          |
+| `@pakka/mas-devpack`                    | 独立仓库中的模型工具、Telegraph 与用户适配      |
 | `@pakka/protocol` / `@pakka/client`     | 有界协议与共享远端 client                       |
 | server / CLI                            | 受信任服务装配及命令行客户端                    |
 | `@pakka/webui`                          | Node 装配、HTTP、Backend SDK 与固定前端消费     |
 | 独立 `pakka-webui` / `@pakka/webui-sdk` | 浏览器工作台、通用 UI host、React 插件 SDK      |
-| `@pakka/memo` / `@pakka/rsi` | 独立知识、Patchouli / 工单、工作与报告服务 |
+| `@pakka/memo` / `@pakka/rsi`            | 独立知识、Patchouli / 工单、工作与报告服务      |
 | `@pakka/dynamite`                       | 独立仓库中的上下文策略、产物与宿主端口适配      |
 
 默认 `pakka` 产品通过 [product](product/README.md) 装配固定 Dynamite 插件；配置与 History Book 页面由独立包维护。独立 SDK/headless 宿主选择自己的策略装配，程序化 SQLite 接入和 headless server 贡献各遵循自己的公开契约。历史配对与来源见 [archive](docs/archive/integrations/README.md)。
@@ -98,4 +98,4 @@ Pi 执行和存储的可变对象留在 Durable adapter；Models、凭据和原�
 
 文档按 state-evo 分工维护：state 描述采用的预期，OpenSpec 保存形成与任务，changes 提供引用摘要，`.temp` 承接本地材料。README 保持产品与使用入口，固定候选和检查结果在 verification 中保存。
 
-日常检查按任务需要选用；批量集成 `dev` 的推送前检查按 Git 协作规范强制执行。自动回归使用本地确定性 provider，真实模型可行性试跑按[协作指南](docs/guides/MAS-WORKFLOWS.md)取得适用授权。
+日常检查按任务需要选用；批量集成 `dev` 的推送前检查按 Git 协作规范强制执行。自动回归使用本地确定性 provider，真实模型可行性试跑须事先取得显式任务、数据、外部效果与预算授权。
