@@ -21,14 +21,19 @@ pakka/
 │   └── webui/                 @pakka/webui：pakka-webui 工作台与公开扩展 SDK
 ├── product/                  固定外部交付物与显式产品装配清单
 │   └── vendor/               当前 frontend、SDK 与扩展归档
+├── consumer/                  仓库外打包归档消费与声明探针（零下游反向依赖）
 ├── patches/
 │   └── pi-durable/<revision>/ 固定基线、源码 patch、构建锁与产物身份
-├── scripts/                   仓库构建、打包与验证工具
-├── docs/                      契约、计划和验收记录
-└── artifacts/                 被忽略的本地构建与调查证据
+├── scripts/                   仓库构建、打包、边界扫描与验证运行器
+├── docs/                      契约、状态和验证摘要
+└── artifacts/                 被忽略的本地构建与调查输出
 
-独立仓库 mapleluvr/pakka-dynamite
-└── @pakka/dynamite             宿主无关 engine + Pakka adapter
+外部独立仓库（单向消费 pakka 公开 exports）：
+├── mapleluvr/pakka-dynamite      @pakka/dynamite
+├── mapleluvr/pakka-mas-devpack   @pakka/mas-devpack
+├── mapleluvr/pakka-memo          @pakka/memo
+├── mapleluvr/pakka-rsi           @pakka/rsi
+└── mapleluvr/pakka-webui         独立前端与 @pakka/webui-sdk
 ```
 
 package/app 的建立以实际消费者和可执行路径为依据；产品组成见[产品预期](../state/product.md)。
@@ -45,7 +50,7 @@ RSI、MAS、Memo 经自身插件实现可视化、控制和业务管线，按公
 | -------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
 | `@pakka/agent`       | Pi 适配、身份与 capability、admission、生命周期、请求授权、受控存储和 inference | MAS 算法、Dynamite 算法、产品 UI 和默认装配                         |
 | `@pakka/mas`         | 资源登记、membership、所有权策略、消息路由、投递恢复与编排                      | 原始 Pi handles、模型凭据、另一个权限内核或复制的 Durable scheduler |
-| `@pakka/mas-devpack` | 独立仓库中的工具、指令、调用 scope 与公开资源服务                              | 自行授予权限、开启任意 endpoint、直接管理 storage/进程              |
+| `@pakka/mas-devpack` | 独立仓库中的工具、指令、调用 scope 与公开资源服务                               | 自行授予权限、开启任意 endpoint、直接管理 storage/进程              |
 | `@pakka/dynamite`    | 编号、窗口、reduce、摘要计划、策略记录及 Pakka binding adapter                  | 直接发送主输入、获取凭据、绕过 inference 预算或依赖 MAS CLI         |
 | server / CLI / GUI   | 产品装配或客户端入口                                                            | 在客户端重建权限、直接读写宿主内部文件或修改 Pi 对象                |
 | Durable patch        | 下游 Durable 契约与可重建产物                                                   | 安装后动态修改另一份 Durable、MAS 产品逻辑                          |
@@ -163,7 +168,7 @@ Durable ownership 是生命周期关系，不是 ACL。应用 ownership 变更�
 
 ## 8. 外部组件与验收
 
-默认 `pakka` 产品由受信任 bootstrap 装配 Dynamite，上下文政策见[产品声明](../state/product.md)。独立 SDK/headless 宿主选择自己的策略；agent 的依赖方向保持独立。程序化接入遵循[持久化契约](../state/dynamite-persistence.md)，既有 headless server 可选贡献遵循 [Dynamite 配置 API](../reference/DYNAMITE-PRODUCT-API.md)及对应固定配对。
+默认 `pakka` 产品由受信任 bootstrap 装配 Dynamite，上下文政策见[产品声明](../state/product.md)。独立 SDK/headless 宿主选择自己的策略；agent 的依赖方向保持独立。程序化接入遵循[持久化契约](../state/dynamite-persistence.md)，headless server 可选贡献遵循通用的 `@pakka/server/contributions` 契约（见[领域独立仓库](../state/domain-repositories.md)）。
 
 `@pakka/dynamite` 继续位于 [mapleluvr/pakka-dynamite](https://github.com/mapleluvr/pakka-dynamite)。其 engine/ports 与 Pakka adapter 可以在同一包内分层；engine 与 adapter 使用明确端口分层；算法通过宿主 inference/source 端口取得批准能力。
 
@@ -179,8 +184,8 @@ Durable ownership 是生命周期关系，不是 ACL。应用 ownership 变更�
 | ----------------------------------- | ------------------------------------- | ----------------------------------------------- |
 | agent / gate 职责 / Durable adapter | 同仓、同包                            | 存在真实独立消费者、稳定端口和独立发布需要      |
 | Durable patch                       | Pakka 内版本化 patch                  | 有其他 downstream 消费者和独立发布/回归流程     |
-| MAS 基本能力 / DevPack              | MAS 留 Pakka；DevPack 独立仓库        | 按公开能力、工具与用户交互职责维护               |
-| Memo / RSI                          | 各自独立仓库                          | 领域服务、适配、工具和 UI 由各自仓库维护          |
+| MAS 基本能力 / DevPack              | MAS 留 Pakka；DevPack 独立仓库        | 按公开能力、工具与用户交互职责维护              |
+| Memo / RSI                          | 各自独立仓库                          | 领域服务、适配、工具和 UI 由各自仓库维护        |
 | Dynamite                            | 保持现有独立仓库                      | 通过固定版本的跨仓验收维护兼容                  |
 | pakka-webui                         | 独立前端仓库；Node 产品装配留在 Pakka | 先独立消费/最小真实切片，再搬仓并按固定制品验收 |
 | CLI / server                        | 同仓应用                              | 出现独立维护、发布或部署需求                    |

@@ -17,7 +17,7 @@ Pakka 提供受控 Pi 运行时、MAS 服务与可选 pakka-webui Web 工作台�
 
 普通 Conversation 可独立使用，MAS 界面作为可选贡献安装。pakka-webui 面向多人、远程与手机使用，通过受控服务提供原生输入、历史/工具显示、独立模型与工作目录选择，以及邀请、权限、协作、项目文件/Git、审批、浏览器、记忆、定时输入、Webhook、通知和可选语音能力。
 
-应用可以通过脚本组合 Runtime、MAS 和自定义工具设计协作 workflow；[编程指南](../guides/MAS-WORKFLOWS.md)提供面向人和 Agent 的可运行示例、流程可视化、持久化考虑和可行性验证方法。
+应用可以通过脚本组合 Runtime、MAS 和自定义工具设计协作 workflow；面向人和 Agent 的协作流程指南与可运行示例在独立仓库 `pakka-mas-devpack` 维护（见[领域独立仓库](domain-repositories.md)）。
 
 - 模型目录和 Provider 契约属于 pi-ai，配置加载可复用公开 pi-coding-agent ModelRuntime，持久 Conversation 配置/执行属于 pi-durable。当前模型/Thinking 按 Conversation 配置权限选择；人类默认归 Person 并跨设备保存；提供商/端点/模型定义归实例，由配置权限管理。输入框命令与可视化入口共用操作；配置暂不可用仍可进入工作台，可执行配置来源由可信宿主装配。
 - 人类侧聊、显示卡片、导航和查看各自处理呈现与协作；明确发送的工作进入原生受控输入。
@@ -38,7 +38,7 @@ Pakka 的 WebUI 后端服务保存人类身份、邀请、设置与协作数据�
 
 Pi 原生自动 compaction 与 Dynamite 的上下文投影由同一产品政策协调，业务 Conversation 的上下文改写具有单一策略所有者。长期 Compresser Session 与结果采用遵循 [Compresser 契约](compressor-session.md)和[持久化契约](dynamite-persistence.md)。
 
-`@pakka/dynamite` 保持独立仓库与包；独立 SDK/headless 消费者由宿主选择策略装配。固定 headless 配对的配置与静态成员条件见 [Dynamite 产品 API](../reference/DYNAMITE-PRODUCT-API.md)。默认产品策略的采用与实施入口见[形成记录](../changes/default-dynamite-context.md)。
+`@pakka/dynamite` 保持独立仓库与包；独立 SDK/headless 消费者通过公开 `StrategyBinding` 或 `@pakka/server/contributions` 显式装配（见[领域独立仓库](domain-repositories.md)）。默认产品策略的采用与实施入口见[形成记录](../changes/default-dynamite-context.md)。
 
 ## 形成记录
 

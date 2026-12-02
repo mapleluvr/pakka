@@ -122,7 +122,7 @@ extension 原请求链路仍是 `operationByRequest(browserRequestId)` → 外�
 
 完整原文下载使用 `/pakka-webui/resources/content/download`，传入绑定 API 6 身份的 `resource.content` 请求 envelope。服务按稳定已登记资源流式输出已存原文，每段核对原 Session/Conversation、引用版本和当前权限；存档 JSON 字节范围与下载的解码正文大小分别使用，浏览器不据字符数换算存档偏移。
 
-未加载路径经 `@pakka/agent` 的受信任 `readStoredConversation` 接到 Durable .4 的公开 SQLite reader，不创建 Runtime、不取得 writer 或恢复任务。Pakka 先验证已确认登记、原 Session/Conversation、来源与 read grant，返回前再次核对；执行、发送及管理仍要求已加载绑定。Node 定位、原生对象与数据库路径不进入浏览器协议。具体 SDK 边界见[只读 SDK](../../patches/pi-durable/1.4.0-pakka.4/README.md)。
+未加载路径经 `@pakka/agent` 的受信任 `readStoredConversation` 接到 Durable .4 的公开 SQLite reader，不创建 Runtime、不取得 writer 或恢复任务。Pakka 先验证已确认登记、原 Session/Conversation、来源与 read grant，返回前再次核对；执行、发送及管理仍要求已加载绑定。Node 定位、原生对象与数据库路径不进入浏览器协议。具体 SDK 边界见[只读 SDK](../../patches/pi-durable/1.7.0-pakka.1/README.md)。
 
 客户端遇到身份关联正确但不支持的服务响应版本报告 VERSION_MISMATCH/unknown，不把它当成持久写入未发生的证明，也不自动换版本重提。固定制品声明的服务需求必须与实际服务配对。
 

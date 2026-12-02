@@ -1,21 +1,29 @@
 # 领域独立仓库与显式宿主装配
 
-Memo、RSI 和 MAS DevPack 在独立仓库维护实现、领域测试、文档及发行包。Pakka 提供 Agent Runtime、MAS 基本能力、公共协议、通用服务宿主和产品装配。领域仓库直接消费公共 exports；测试使用独立的确定性 Provider 与已打包 SDK，跨仓私有源码与 fixture 不属于消费路径。
+领域能力与独立前端在各自仓库维护源码、测试、文档与发行包；`pakka` 单仓维护受控 Agent Runtime、MAS 核心能力、公共协议/客户端、通用服务宿主与默认产品装配。所有下游仓库均单向消费 `pakka` 公开 exports，核心仓不反向依赖下游源码、测试 fixture 或领域专属配置分支。
 
-## Runtime contribution
+## 独立仓库目录
 
-`@pakka/server/contributions` 定义显式宿主选择的模块描述、profile 工具与指令贡献、固定 profile 权限声明、保留成员的校验回调及释放回调。直接 server 与 private worker 使用同一装配契约。宿主仅接收有限 JSON options，限定最多 32 项、128 KiB、32 层嵌套；模块为已安装包或宿主明确选择的本机 file URL。模型、浏览器及 RPC 操作不提供模块选择入口。worker manager 固定并冻结启动配置，后续命令不能替换它。
+| 仓库                                                                            | 包名                 | 职责与公开文档入口                                                                                                                                                                                                                                                                                                                                                                                                              |
+| ------------------------------------------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`mapleluvr/pakka-dynamite`](https://github.com/mapleluvr/pakka-dynamite)       | `@pakka/dynamite`    | 长上下文压缩、Historian / History Book、Conversation 用量与配置插件（[`docs/OVERVIEW.md`](https://github.com/mapleluvr/pakka-dynamite/blob/dev/docs/OVERVIEW.md)、[`docs/HISTORY-BOOK.md`](https://github.com/mapleluvr/pakka-dynamite/blob/dev/docs/HISTORY-BOOK.md)）                                                                                                                                                         |
+| [`mapleluvr/pakka-mas-devpack`](https://github.com/mapleluvr/pakka-mas-devpack) | `@pakka/mas-devpack` | `mas_*` 模型工具、Telegraph、协作流程脚本、成员资源服务与可视化插件（[`docs/OVERVIEW.md`](https://github.com/mapleluvr/pakka-mas-devpack/blob/dev/docs/OVERVIEW.md)、[`docs/reference/MAS-DEVPack-API.md`](https://github.com/mapleluvr/pakka-mas-devpack/blob/dev/docs/reference/MAS-DEVPack-API.md)、[`docs/guides/MAS-WORKFLOWS.md`](https://github.com/mapleluvr/pakka-mas-devpack/blob/dev/docs/guides/MAS-WORKFLOWS.md)） |
+| [`mapleluvr/pakka-memo`](https://github.com/mapleluvr/pakka-memo)               | `@pakka/memo`        | 独立 SQLite 知识库、Wiki 与来源版本、检索、持久 Patchouli 与 History Book 图书馆适配（[`docs/OVERVIEW.md`](https://github.com/mapleluvr/pakka-memo/blob/dev/docs/OVERVIEW.md)、[`docs/reference/MEMO-API.md`](https://github.com/mapleluvr/pakka-memo/blob/dev/docs/reference/MEMO-API.md)）                                                                                                                                    |
+| [`mapleluvr/pakka-rsi`](https://github.com/mapleluvr/pakka-rsi)                 | `@pakka/rsi`         | 工单持久化、原工作贡献、独立修订报告、派发恢复与通知（[`docs/OVERVIEW.md`](https://github.com/mapleluvr/pakka-rsi/blob/dev/docs/OVERVIEW.md)、[`docs/reference/RSI-API.md`](https://github.com/mapleluvr/pakka-rsi/blob/dev/docs/reference/RSI-API.md)）                                                                                                                                                                        |
+| [`mapleluvr/pakka-webui`](https://github.com/mapleluvr/pakka-webui)             | `@pakka/webui-sdk`   | React 19 / Astryx 浏览器工作台、通用插件宿主、驻留组件与浮层生命周期                                                                                                                                                                                                                                                                                                                                                            |
 
-插件工厂拥有领域配置解析和服务绑定。宿主核对 profile 属于启动批准集、工具名称不冲突；装配失败时释放已有贡献并关闭已取得的 Runtime writer。插件声明固定 profile 权限时，server 拒绝能绕过该绑定的远程 spawn/configure/fork grants。正常关闭、初始化失败与 worker 断连都释放贡献。
+## 通用 RuntimeContribution 装配契约
 
-DevPack 的 `@pakka/mas-devpack/server` 提供 `masServerContribution()` 与 `createServerContribution()`。grants、Telegraph、原 owner 算法与祖先权限上限由插件维护。`BootstrapConfig.contributions` / `WorkerConfiguration.contributions` 替换专用 `devpack` 字段；旧字段明确拒绝，迁移只改变启动装配，不改原 Session、namespace、incarnation、profileHash 和回执身份。
+`@pakka/server/contributions` 定义宿主显式选择的通用贡献接口，直接 `bootstrapServer` 与隔离 `worker` 共用同一契约：
 
-## 独立能力与产品
+- **输入边界**：宿主仅接收明确批准的模块名（已安装公开包出口或本机 `file://` 模块）与有限 JSON `options`（最多 32 个键、128 KiB、32 层嵌套）。模型、浏览器与远端 RPC 均不能选择或替换贡献模块。
+- **能力与生命周期钩子**：插件工厂 `createServerContribution(options, context)` 返回冻结的 `RuntimeContribution`，可提供按批准 `profile` 映射的 `tools/instructions`、`fixedProfileAuthority`（阻止通过远程 `spawn/configure/fork` 绕过固定 profile 权限）、重开成员校验 `validateRetainedMembers(members, roots)`、启动后 `install(runtime, mas)`、成员撤权 `revokeMember(memberKey)`、Runtime 关闭前 `beforeRuntimeClose()` 与最终 `close()`。
+- **失败闭合**：同步参数构造或异步初始化任一步骤抛错时，宿主按逆序释放已取得的贡献并关闭 Runtime writer。旧 `BootstrapConfig.devpack` 与 `BootstrapConfig.dynamite` 专属字段均已退役并由解码器明确拒绝；辅助模型推理预算继续通过通用的 `runtime.inference` 提供。
 
-MAS 核心无需 DevPack 就能完成成员登记、消息投递、回执和生命周期。Memo、RSI 和确定性程序直接消费 MAS API。DevPack 的 Agent-only 安装无需 WebUI、React 或 Astryx；Backend 资源与服务按需装配。
+## 独立能力与产品装配
 
-旧 Board 页面、team 命令、member sheet、组件和样式退出发行包。原 Backend/Conversation source 保持独立，继续承接原成员的授权导航、历史、输入、配置和原请求核对。UI 的退出不会退休成员、删除历史或重复派发。新图形界面属于独立后续设计。
+- `@pakka/mas` 无需 DevPack 即可完成成员登记、身份化投递、回执和生命周期管理；Memo、RSI 与确定性应用直接消费 `@pakka/mas` 公开接口。
+- 旧 MAS Board 页面与 `team` 命令已退出；原成员 Conversation 的授权导航、历史、输入、目录配置与原请求回执继续通过公开资源服务保留。
+- 默认 `pakka` 产品通过 [`product/`](../../product/README.md) 固定当前前端包、WebUI SDK 与默认内置 WebUI 扩展（Dynamite），不反向捆绑其他下游领域包。
 
-产品清单固定实际选择的外部插件包及 hash；各领域独立版本化。当前领域契约和领域验证归各仓，Pakka 保留通用宿主与组合安装的验证。历史来源记录保留固定身份。
-
-形成与验收：[迁移记录](../changes/domain-repositories.md)。
+形成与验收：[领域仓库拆迁](../changes/domain-repositories.md)、[单仓清理整备](../changes/monorepo-cleanup.md)。

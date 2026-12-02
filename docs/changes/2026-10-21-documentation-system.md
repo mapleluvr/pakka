@@ -6,11 +6,11 @@
 
 ## 完整变更引用
 
-- [organize-project-documentation change](../../openspec/changes/organize-project-documentation/)。
-- [proposal](../../openspec/changes/organize-project-documentation/proposal.md)。
-- [design](../../openspec/changes/organize-project-documentation/design.md)。
-- [tasks](../../openspec/changes/organize-project-documentation/tasks.md)。
-- 全部 delta：[project-documentation spec](../../openspec/changes/organize-project-documentation/specs/project-documentation/spec.md)。
+- [organize-project-documentation change](../../openspec/changes/archive/2026-12-01-organize-project-documentation/)。
+- [proposal](../../openspec/changes/archive/2026-12-01-organize-project-documentation/proposal.md)。
+- [design](../../openspec/changes/archive/2026-12-01-organize-project-documentation/design.md)。
+- [tasks](../../openspec/changes/archive/2026-12-01-organize-project-documentation/tasks.md)。
+- 全部 delta：[project-documentation spec](../../openspec/changes/archive/2026-12-01-organize-project-documentation/specs/project-documentation/spec.md)。
 - 主 spec：该新 capability 尚未汇入主 specs；不把这项整理等同于产品验收。
 
 当前入口见 [OVERVIEW](../OVERVIEW.md)与 [state](../state/README.md)。实际移除项、外置备份、核验和恢复见[清理记录](../verification/DOCUMENTATION-CLEANUP.md)。

@@ -36,7 +36,7 @@ MAS 区分三类协作语义：`inform` 是无需对方答复的被动信息贡�
 
 流程定义随应用代码保存；消息与投递由原生会话和 MAS 回执记录，应用状态通过受控 store 保存。长期程序可通过命名、版本化的 Runtime job 与 checkpoint 表达阶段及续行。产物、外部效果和当前权限按各自的保存、确认与重开条件处理。
 
-人和 Agent 的编写入口为[协作流程编程指南](../guides/MAS-WORKFLOWS.md)，指南要求见[相应场景](../../openspec/changes/document-scripted-mas-workflows/specs/mas-devpack/spec.md)。
+人和 Agent 的编写入口位于独立仓库 [`pakka-mas-devpack`](domain-repositories.md)，历史形成场景保存在[归档记录](../../openspec/changes/archive/2026-12-01-document-scripted-mas-workflows/specs/mas-devpack/spec.md)。
 
 ## 可选贡献
 
@@ -44,14 +44,13 @@ Team 通过 MAS DevPack 的 Backend/WebUI/Client facets 提供，与其他扩展
 
 宿主可通过 DevPack 的 `telegraph` 或按 profile 的 `telegraphByProfile` 独立选择紧凑 reasoning 与 inter-agent communication，默认均关闭。选择只增加 prompt guidance；工具、权限、admission、投递身份、持久化和预算保持所属服务契约。共同规则保留语义锚点、证据与 unknown，面向人的产物按最终读者保持可读。内部交流按有用增量、具体请求和单根实质回复推进，不以重复 inform 投影、同一 URL 或新 requestId 制造确认循环；真正阻塞的新问题可提出有具体目的的澄清请求。
 
-版本化 `mas-telegraph/SKILL.md` 随 DevPack 归档交付，具有公开文件 export 和显式加载语义；Pi 自动模型选择被关闭。选项、安装与移除条件见 [DevPack API](../reference/MAS-DEVPack-API.md#可选-mas-telegraph)。提示不构成模型遵守、无损或 token/成本降低的保证。
+版本化 `mas-telegraph/SKILL.md` 随独立 `@pakka/mas-devpack` 包交付，具有公开文件 export 和显式加载语义；Pi 自动模型选择被关闭。选项、安装与移除条件见独立仓库文档（入口见[领域独立仓库](domain-repositories.md)）。提示不构成模型遵守、无损或 token/成本降低的保证。
 
 ## 契约定位
 
-| 领域                        | 详细声明                                                                                                     |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| 同 Session 身份、接纳、寿命 | [MAS API](../reference/MAS-API.md)、[领域场景](../../openspec/specs/same-session-mas/spec.md)                |
-| 跨 Session 与 worker        | [Broker API](../reference/BROKER-API.md)、[恢复场景](../../openspec/specs/recoverable-multi-session/spec.md) |
-| DevPack Agent contribution  | [DevPack API](../reference/MAS-DEVPack-API.md)、[基础规范](../../openspec/specs/mas-devpack/spec.md)         |
-| 可选 Backend/Client 及用户交互 | [独立 DevPack](https://github.com/mapleluvr/pakka-mas-devpack/blob/pakka/extract-domain/docs/reference/MAS-DEVPack-API.md) |
-| 宿主装配与旧 Board 退出 | [领域仓库契约](domain-repositories.md) |
+| 领域                               | 详细声明                                                                                                                                                     |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 同 Session 身份、接纳、寿命        | [MAS API](../reference/MAS-API.md)、[领域场景](../../openspec/specs/same-session-mas/spec.md)                                                                |
+| 跨 Session 与 worker               | [Broker API](../reference/BROKER-API.md)、[恢复场景](../../openspec/specs/recoverable-multi-session/spec.md)                                                 |
+| DevPack 工具、Telegraph 与用户交互 | [领域独立仓库](domain-repositories.md)、[`pakka-mas-devpack` API](https://github.com/mapleluvr/pakka-mas-devpack/blob/dev/docs/reference/MAS-DEVPack-API.md) |
+| 宿主装配与旧 Board 退出            | [领域仓库契约](domain-repositories.md)                                                                                                                       |

@@ -4,7 +4,7 @@
 
 基线 `2dbccff`；产品/测试候选 `ba2b2f089baa0259132900c6ab9d1ed415c55df5`。只将 People & Invitations 的 Invite Role 从原生 select 改为现有 Menu；原 Viewer/Sender/Driver/Admin、Viewer 默认、邀请 scope/一小时 ttl/一次性及服务器授权不变。无协议、依赖或服务变更，不声明其他页面 select 已统一。
 
-形成记录：[change 摘要](../changes/webui-invitation-role-menu.md)、[proposal](../../openspec/changes/polish-webui-invitation-role-menu/proposal.md)、[design](../../openspec/changes/polish-webui-invitation-role-menu/design.md)、[tasks](../../openspec/changes/polish-webui-invitation-role-menu/tasks.md)、[全部 delta](../../openspec/changes/polish-webui-invitation-role-menu/specs/devin-frontend/spec.md)。预期由 [frontend state](../state/frontend.md#创建与导航) 维护。
+形成记录：[change 摘要](../changes/webui-invitation-role-menu.md)、[proposal](../../openspec/changes/archive/2026-12-01-polish-webui-invitation-role-menu/proposal.md)、[design](../../openspec/changes/archive/2026-12-01-polish-webui-invitation-role-menu/design.md)、[tasks](../../openspec/changes/archive/2026-12-01-polish-webui-invitation-role-menu/tasks.md)、[全部 delta](../../openspec/changes/archive/2026-12-01-polish-webui-invitation-role-menu/specs/devin-frontend/spec.md)。预期由 [frontend state](../state/frontend.md#创建与导航) 维护。
 
 ## 实际证据
 

@@ -1,6 +1,6 @@
 # WebUI 澄清文案调查（原始调查与后续采用）
 
-后续用户授权采用 D1–D13 和 Q1–Q8 的推荐，并纠正此前回答引入了项目不存在的产品术语。本文件下文保留调查当时的时态、引文和静态边界；其中“待采用/尚未决定”不再表示当前状态。采用、实现和实际回归由[独立文案 change](../../openspec/changes/simplify-webui-explanatory-copy/)、[变更摘要](../changes/webui-explanatory-copy.md)及 [frontend state](../state/frontend.md#文案与操作信息)承接。
+后续用户授权采用 D1–D13 和 Q1–Q8 的推荐，并纠正此前回答引入了项目不存在的产品术语。本文件下文保留调查当时的时态、引文和静态边界；其中“待采用/尚未决定”不再表示当前状态。采用、实现和实际回归由[独立文案 change](../../openspec/changes/archive/2026-12-01-simplify-webui-explanatory-copy/)、[变更摘要](../changes/webui-explanatory-copy.md)及 [frontend state](../state/frontend.md#文案与操作信息)承接。
 
 日期：2026-10-27。用户指出 `Send work only after the Conversation is ready.` 多余，要求全仓检查 UI 澄清文本并先呈现删除建议及需要用户决定的项。
 

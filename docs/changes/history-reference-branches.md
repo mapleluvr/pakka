@@ -26,13 +26,13 @@ Book/Historian、宿主页式产物/历史工作及真实 Memo/Patchouli headles
 
 关键结果和本地证据包整体 hash 见[整改验证](../verification/REVIEWED-PUBLICATION.md)，各历史候选、旧 BLOCK 和 Windows 全量子进程失败保持原时点。原始日志、TAP、逐文件清单、依赖树及证据包均只在本地保全，不随分支上传。产品安装归档 hash 与证据包 hash 分开记录，历史归档不倒写新提交号。
 
-最后八阶段双方 OK with notes 限 RSI 六文件修正，不能称为整包 release 放行。整包组合审查/收口、Historian 对 MAS 的能力映射、未分类 Windows 子进程退出和 GUI 仍有未关闭事项。接续见[History 任务](../../openspec/changes/add-history-book/tasks.md)及[整改任务](../../openspec/changes/fix-reviewed-publication/tasks.md)，不默认重跑全部历史验证。
+最后八阶段双方 OK with notes 限 RSI 六文件修正，不能称为整包 release 放行。整包组合审查/收口、Historian 对 MAS 的能力映射、未分类 Windows 子进程退出和 GUI 仍有未关闭事项。接续见[History 任务](../../openspec/changes/archive/2026-12-01-add-history-book/tasks.md)及[整改任务](../../openspec/changes/archive/2026-12-01-fix-reviewed-publication/tasks.md)，不默认重跑全部历史验证。
 
 ## 新采用的发布/插件边界与待实现需求
 
 用户明确 pakka-webui 将独立于 monorepo 发布；RSI、MAS、Memo 通过插件实现自己的可视化、业务控制及管线。通用宿主默认有足够公开能力，不把领域模型耦合进核心。本分支仍保留旧 apps/webui 作为当前实现/兼容参考，未搬迁目录或发布独立产品。
 
-[通用插件能力需求](../requirements/WEBUI-PLUGIN-CAPABILITIES.md)面向远端重构规划；[RSI 原工作与报告](../requirements/RSI-WORK-REPORTS.md)是消费侧领域设计。在 2026-11-13 的参考保存点，报告/状态分离尚未实现，原代码仍追加 reported 事件并推进 state。后续独立分支 `pakka/rsi-work-reports` 已形成[原工作与独立报告 headless 候选](rsi-work-reports.md)，不倒写原参考保存点或其固定验证结果。通用 Session 浏览与交接 UI 仍未验收。
+[通用插件能力需求](../requirements/WEBUI-PLUGIN-CAPABILITIES.md)面向远端重构规划；[RSI 原工作与报告](../state/domain-repositories.md)是消费侧领域设计。在 2026-11-13 的参考保存点，报告/状态分离尚未实现，原代码仍追加 reported 事件并推进 state。后续独立分支 `pakka/rsi-work-reports` 已形成[原工作与独立报告 headless 候选](rsi-work-reports.md)，不倒写原参考保存点或其固定验证结果。通用 Session 浏览与交接 UI 仍未验收。
 
 形成与任务见[独立插件规划](../../openspec/changes/plan-independent-webui-plugins/proposal.md)、[设计](../../openspec/changes/plan-independent-webui-plugins/design.md)、[任务](../../openspec/changes/plan-independent-webui-plugins/tasks.md)和[扩展场景](../../openspec/changes/plan-independent-webui-plugins/specs/webui-extensions/spec.md)。现有扩展场景入口为[活动 WebUI change](../../openspec/changes/pakka-webui/specs/webui-extensions/spec.md)，暂无独立主 spec；新规划未归档为已实施产品。
 

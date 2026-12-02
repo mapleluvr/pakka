@@ -53,4 +53,4 @@ Windows x64，Node 24.15.0、npm 11.12.1。源码候选分别基于 Pakka `cc1cd
 
 原始日志、TAP、逐文件清单、截图和归档只在受限本地目录保存，未进入 Git 或上传 GitHub；云端由用户处理。验证收尾时工作树完整差异已核对、暂存区为空，尚未提交或推送。后续按用户授权保存开发分支，不创建 PR/合并；这不改变上述固定结果或扩展其验收范围。
 
-相关契约与取舍见[形成记录](../changes/reviewed-publication.md)和[所属任务](../../openspec/changes/fix-reviewed-publication/tasks.md)。
+相关契约与取舍见[形成记录](../changes/reviewed-publication.md)和[所属任务](../../openspec/changes/archive/2026-12-01-fix-reviewed-publication/tasks.md)。

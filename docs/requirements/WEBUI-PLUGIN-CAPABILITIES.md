@@ -73,7 +73,7 @@ Session/Conversation 是可供通用导航的持久对象：已知、宿主可�
 | MAS 成员、通信、交接与投递核对   | 自定义关系图、命令、事件和 operation 观察 | MAS/其插件的地址、拓扑、通信与交接适配。                            |
 | Memo 书库、来源与 Patchouli      | 搜索/分页视图、服务调用、长工作观察       | Memo/其插件的图书馆、研究和发表语义。                               |
 
-这些例子验证插件能力的充分性，不是核心功能清单。RSI 报告/状态演进另见[RSI 消费需求](RSI-WORK-REPORTS.md)，该文属于下游领域设计，不向 WebUI 提出 ticket/report 专用 API。Memo 不获得 Dynamite Book 服务所有权，RSI 也不因可引用产物而隐式依赖 Memo。
+这些例子验证插件能力的充分性，不是核心功能清单。RSI 报告/状态演进另见[RSI 消费需求](../state/domain-repositories.md)，该文属于下游领域设计，不向 WebUI 提出 ticket/report 专用 API。Memo 不获得 Dynamite Book 服务所有权，RSI 也不因可引用产物而隐式依赖 Memo。
 
 ## 5. 通用验收
 

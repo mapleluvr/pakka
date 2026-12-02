@@ -1,4 +1,4 @@
-import type { HostOptions } from "@pakka/agent";
+import type { HostOptions, Runtime } from "@pakka/agent";
 import type { Mas, Member, MemberSpec } from "@pakka/mas";
 
 export interface RuntimeContributionSpec {
@@ -8,6 +8,8 @@ export interface RuntimeContributionSpec {
 }
 export interface RuntimeContributionContext {
 	readonly profiles: readonly string[];
+	readonly members?: readonly { readonly key: string; readonly owner: string; readonly profile?: string }[];
+	readonly masNamespace?: string;
 	readonly getMas: () => Mas | undefined;
 }
 export interface RuntimeProfileContribution {
@@ -19,10 +21,20 @@ export interface RuntimeContribution {
 	/** A host plugin may bind authority to a fixed set of approved profiles. */
 	readonly fixedProfileAuthority?: boolean;
 	readonly validateRetainedMembers?: (members: readonly Member[], roots: readonly MemberSpec[]) => void;
+	/** Attach runtime or member-scoped services after Runtime and MAS roots are active. */
+	readonly install?: (runtime: Runtime, mas: Mas) => void | Promise<void>;
+	/** Drain or detach Runtime-bound leases before Runtime closes. */
+	readonly beforeRuntimeClose?: () => void | Promise<void>;
+	/** Revoke a specific root member's contribution lease while keeping the server running. */
+	readonly revokeMember?: (key: string) => boolean | void;
 	close?(): void | Promise<void>;
 }
 export interface LoadedRuntimeContributions extends RuntimeContribution {
 	readonly hasRetainedMemberPolicy: boolean;
+	readonly hasMemberRevocation: boolean;
+	install(runtime: Runtime, mas: Mas): Promise<void>;
+	beforeRuntimeClose(): Promise<void>;
+	revokeMember(key: string): void;
 	close(): Promise<void>;
 }
 function object(value: unknown): value is Record<string, unknown> {
@@ -63,7 +75,12 @@ export function validateRuntimeContributions(
 		const packageName =
 			/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(?:\/[a-zA-Z0-9_-][a-zA-Z0-9._-]*)*$/;
 		if (name.startsWith("file:")) {
-			const url = new URL(name);
+			let url: URL;
+			try {
+				url = new URL(name);
+			} catch {
+				throw new Error("Invalid explicit contribution module");
+			}
 			if (
 				url.protocol !== "file:" ||
 				url.hostname ||
@@ -87,11 +104,26 @@ export async function loadRuntimeContributions(
 	validateRuntimeContributions(specs);
 	const profiles = new Map<string, RuntimeProfileContribution>();
 	const loaded: RuntimeContribution[] = [];
+	let beforeClosed: Promise<void> | undefined;
 	let closed: Promise<void> | undefined;
+	const beforeRuntimeClose = () =>
+		(beforeClosed ??= (async () => {
+			const failures: unknown[] = [];
+			for (let index = loaded.length - 1; index >= 0; index--) {
+				const contribution = loaded[index]!;
+				try {
+					await contribution.beforeRuntimeClose?.();
+				} catch (error) {
+					failures.push(error);
+				}
+			}
+			if (failures.length) throw new AggregateError(failures, "Contribution pre-runtime cleanup failed");
+		})());
 	const close = () =>
 		(closed ??= (async () => {
 			const failures: unknown[] = [];
-			for (const contribution of [...loaded].reverse()) {
+			for (let index = loaded.length - 1; index >= 0; index--) {
+				const contribution = loaded[index]!;
 				try {
 					await contribution.close?.();
 				} catch (error) {
@@ -101,13 +133,20 @@ export async function loadRuntimeContributions(
 			if (failures.length) throw new AggregateError(failures, "Contribution cleanup failed");
 		})());
 	try {
+		const frozenMembers = context.members
+			? Object.freeze(context.members.map((member) => Object.freeze({ ...member })))
+			: undefined;
 		for (const spec of specs ?? []) {
 			const implementation = await import(spec.module);
 			if (typeof implementation.createServerContribution !== "function")
 				throw new Error("Missing public createServerContribution export: " + spec.module);
 			const contribution = (await implementation.createServerContribution(
 				structuredClone(spec.options),
-				Object.freeze({ ...context, profiles: Object.freeze([...context.profiles]) }),
+				Object.freeze({
+					...context,
+					profiles: Object.freeze([...context.profiles]),
+					...(frozenMembers ? { members: frozenMembers } : {}),
+				}),
 			)) as RuntimeContribution;
 			if (!contribution || typeof contribution !== "object")
 				throw new Error("Invalid runtime contribution result");
@@ -118,11 +157,15 @@ export async function loadRuntimeContributions(
 				typeof contribution.fixedProfileAuthority !== "boolean"
 			)
 				throw new Error("Invalid contribution profile policy");
-			if (
-				contribution.validateRetainedMembers !== undefined &&
-				typeof contribution.validateRetainedMembers !== "function"
-			)
-				throw new Error("Invalid retained member policy");
+			for (const hook of [
+				"validateRetainedMembers",
+				"install",
+				"beforeRuntimeClose",
+				"revokeMember",
+			] as const) {
+				if (contribution[hook] !== undefined && typeof contribution[hook] !== "function")
+					throw new Error("Invalid contribution lifecycle hook: " + hook);
+			}
 			for (const [id, profile] of contribution.profiles) {
 				if (!context.profiles.includes(id)) throw new Error("Unapproved contribution profile: " + id);
 				if (!profile || !Array.isArray(profile.tools) || typeof profile.instructions !== "string")
@@ -143,9 +186,24 @@ export async function loadRuntimeContributions(
 		return Object.freeze({
 			profiles,
 			fixedProfileAuthority: loaded.some((item) => item.fixedProfileAuthority),
-			hasRetainedMemberPolicy: loaded.some((item) => item.validateRetainedMembers),
+			hasRetainedMemberPolicy: loaded.some((item) => Boolean(item.validateRetainedMembers)),
+			hasMemberRevocation: loaded.some((item) => Boolean(item.revokeMember)),
 			validateRetainedMembers(members: readonly Member[], roots: readonly MemberSpec[]) {
 				for (const item of loaded) item.validateRetainedMembers?.(members, roots);
+			},
+			async install(runtime: Runtime, mas: Mas) {
+				for (const item of loaded) await item.install?.(runtime, mas);
+			},
+			beforeRuntimeClose,
+			revokeMember(key: string) {
+				if (closed || beforeClosed) throw new Error("Runtime contributions closed");
+				let revoked = false;
+				for (const item of loaded) {
+					if (!item.revokeMember) continue;
+					const result = item.revokeMember(key);
+					if (result !== false) revoked = true;
+				}
+				if (!revoked) throw new Error("No active contribution lease for member: " + key);
 			},
 			close,
 		});

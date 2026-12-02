@@ -34,4 +34,4 @@
 - 未分类的执行失败、无法识别的结果封套或未知效果使 Host 失败关闭；reader 和普通方法遵守相同规则，工具捕获异常或请求取消不解除未知状态。已观测到的文件效果保留，不自动重放。
 - Session provenance 保存默认执行配置的指纹，managed Runtime 还保存各 profile 的指纹。重开保持相同配置，显式添加、移除或改变执行配置需重新选择 Session，不能绕过原存储核对。进程内能力和打开的句柄由本次宿主重新建立。
 
-细粒度场景见 [Runtime 补充](../../openspec/changes/add-execution-environment/specs/conversation-runtime/spec.md)，类型见 [execution-types.ts](../../packages/agent/src/execution-types.ts)，用法见[执行环境指南](../guides/EXECUTION-ENVIRONMENT.md)。原生拒绝与结算由 [Durable 补丁契约](durable-patch.md)维护。
+细粒度场景见 [Runtime 补充](../../openspec/changes/archive/2026-12-01-add-execution-environment/specs/conversation-runtime/spec.md)，类型见 [execution-types.ts](../../packages/agent/src/execution-types.ts)，用法见[执行环境指南](../guides/EXECUTION-ENVIRONMENT.md)。原生拒绝与结算由 [Durable 补丁契约](durable-patch.md)维护。
