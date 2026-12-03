@@ -72,6 +72,10 @@ export async function startPairControl(
 			return;
 		}
 		if (req.method === "POST" && req.url === "/pakka-webui/pair-codes") {
+			if (stopping) {
+				res.writeHead(503).end();
+				return;
+			}
 			void issue()
 				.then((pair) => {
 					if (!pair) res.writeHead(429).end();
@@ -159,8 +163,21 @@ export async function startPairControl(
 		await close();
 		throw error;
 	}
-	return async () => {
-		await close();
-		await unlink(path);
-	};
+	let controlClosed = false;
+	return Object.assign(
+		async () => {
+			if (controlClosed) return;
+			controlClosed = true;
+			stopping = true;
+			await close();
+			await unlink(path).catch((error) => {
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+			});
+		},
+		{
+			markStopping() {
+				stopping = true;
+			},
+		},
+	);
 }

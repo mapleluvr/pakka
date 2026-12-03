@@ -109,7 +109,8 @@ export interface PocketHttpOptions {
 export interface PocketHttp {
 	readonly origin: string;
 	readonly serverId: string;
-	close(): Promise<void>;
+	close(options?: { readonly deferControl?: boolean }): Promise<void>;
+	closeControl?(): Promise<void>;
 }
 class Refusal extends Error {
 	readonly status: number;
@@ -1663,7 +1664,8 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 	origin = external?.origin ?? `http://${listeningHost}`;
 	endpoints = nodeEndpoints(origin, host, address.port, !!external);
 	const pairing = options.localPairing;
-	let stopControl: (() => Promise<void>) | undefined;
+	const initialSessionId = runtime.view().sessionId;
+	let stopControl: Awaited<ReturnType<typeof startPairControl>> | undefined;
 	if (pairing) {
 		try {
 			stopControl = await startPairControl(
@@ -1677,6 +1679,12 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 				{
 					status: async () => {
 						const { nodeId, bootId, fingerprint } = (await nodeReady).fields;
+						let sessionId = initialSessionId;
+						try {
+							sessionId = runtime.view().sessionId;
+						} catch {
+							/* Keep initial Session identity readable while runtime is closing. */
+						}
 						return {
 							pid: process.pid,
 							nodeId,
@@ -1685,7 +1693,7 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 							serverId,
 							origin,
 							endpoints,
-							sessionId: runtime.view().sessionId,
+							sessionId,
 						};
 					},
 					onStop: pairing.stop,
@@ -1700,20 +1708,26 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 			throw error;
 		}
 	}
+	const closeControl = async () => {
+		await stopControl?.();
+	};
 	return Object.freeze({
 		origin,
 		serverId,
-		close: async () => {
-			if (closed) return;
-			closed = true;
-			modelLifetime.abort();
-			for (const stream of streams) stream.end();
-			await new Promise<void>((resolve, reject) => {
-				server.close((error) => (error ? reject(error) : resolve()));
-				server.closeAllConnections();
-			});
-			await stopControl?.();
-			await Promise.allSettled([nodeReady, ...notificationWork]);
+		closeControl,
+		close: async (closeOptions?: { readonly deferControl?: boolean }) => {
+			if (!closed) {
+				closed = true;
+				stopControl?.markStopping();
+				modelLifetime.abort();
+				for (const stream of streams) stream.end();
+				await new Promise<void>((resolve, reject) => {
+					server.close((error) => (error ? reject(error) : resolve()));
+					server.closeAllConnections();
+				});
+				await Promise.allSettled([nodeReady, ...notificationWork]);
+			}
+			if (!closeOptions?.deferControl) await closeControl();
 		},
 	});
 }

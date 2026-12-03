@@ -164,6 +164,7 @@ test("local control gates readiness, bounds requests, preserves pairing and stop
 
 test("HTTP local status uses live node, listener and Session identity; library stop is absent", async () => {
 	const m = await fixture();
+	let mClosed = false;
 	let ready = false;
 	const http = await createPocketHttp({
 		runtime: m.runtime,
@@ -204,9 +205,20 @@ test("HTTP local status uses live node, listener and Session identity; library s
 			(await fetch(http.origin + stopPath, { method: "POST", headers: { Origin: http.origin } })).status,
 			404,
 		);
+		// Deferring control shutdown keeps active.json alive in phase="stopping" until runtime.close() finishes.
+		await http.close({ deferControl: true });
+		const stopping = await call(control);
+		assert.equal(stopping.status, 200);
+		assert.equal(stopping.body.phase, "stopping");
+		assert.equal((await call(control, "/pakka-webui/pair-codes", "POST")).status, 503);
+		await m.close();
+		mClosed = true;
+		assert.equal((await call(control)).body.sessionId, stopping.body.sessionId);
+		await http.closeControl!();
+		await assert.rejects(controlAt(m.f.root), { code: "ENOENT" });
 	} finally {
 		await http.close();
-		await m.close();
+		if (!mClosed) await m.close();
 	}
 });
 

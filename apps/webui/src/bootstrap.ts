@@ -399,24 +399,32 @@ export async function startPocket(options: PocketProductOptions) {
 				if (closed) return;
 				closed = true;
 				try {
-					await http!.close();
+					await http!.close({ deferControl: true });
 				} finally {
 					try {
 						await releaseServices();
 					} finally {
-						await runtime.close();
+						try {
+							await runtime.close();
+						} finally {
+							await http!.closeControl?.();
+						}
 					}
 				}
 			},
 		});
 	} catch (error) {
 		try {
-			await http?.close();
+			await http?.close({ deferControl: true });
 		} finally {
 			try {
 				await releaseServices();
 			} finally {
-				await runtime.close();
+				try {
+					await runtime.close();
+				} finally {
+					await http?.closeControl?.();
+				}
 			}
 		}
 		throw error;
