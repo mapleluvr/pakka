@@ -410,7 +410,9 @@ test(
 			const control = await controlAt(dataDir);
 			assert.equal((await call(control)).status, 200);
 			await assert.rejects(app.close(), /WebUI service shutdown unconfirmed/);
-			assert.equal((await controlAt(dataDir)).port, control.port);
+			const preserved = (await controlAt(dataDir)) as Control & { phase?: string };
+			assert.equal(preserved.port, control.port);
+			assert.equal(preserved.phase, "shutdown_unconfirmed");
 			await assert.rejects(call(control));
 		} finally {
 			await m.close();

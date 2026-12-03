@@ -170,11 +170,15 @@ export async function startPairControl(
 			controlClosed = true;
 			stopping = true;
 			await close();
-			if (!options?.preserveRecord) {
-				await unlink(path).catch((error) => {
-					if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+			if (options?.preserveRecord) {
+				await replacePrivateJson(path, { ...record, phase: "shutdown_unconfirmed" }).catch(() => {
+					/* Retain the existing active.json record if writing the unconfirmed phase fails. */
 				});
+				return;
 			}
+			await unlink(path).catch((error) => {
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+			});
 		},
 		{
 			markStopping() {

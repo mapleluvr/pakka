@@ -398,29 +398,35 @@ export async function startPocket(options: PocketProductOptions) {
 			close: async () => {
 				if (closed) return;
 				closed = true;
-				let unconfirmed = false;
-				try {
-					await http!.close({ deferControl: true });
-				} catch (error) {
-					unconfirmed = true;
-					throw error;
-				} finally {
-					try {
-						await releaseServices();
-					} catch (error) {
-						unconfirmed = true;
-						throw error;
-					} finally {
-						try {
-							await runtime.close();
-						} catch (error) {
-							unconfirmed = true;
-							throw error;
-						} finally {
-							await http!.closeControl?.({ preserveRecord: unconfirmed });
-						}
+				let failure: unknown;
+				let failed = false;
+				const recordFailure = (error: unknown) => {
+					if (!failed) {
+						failed = true;
+						failure = error;
 					}
+				};
+				try {
+					await http?.close({ deferControl: true });
+				} catch (error) {
+					recordFailure(error);
 				}
+				try {
+					await releaseServices();
+				} catch (error) {
+					recordFailure(error);
+				}
+				try {
+					await runtime.close();
+				} catch (error) {
+					recordFailure(error);
+				}
+				try {
+					await http?.closeControl?.({ preserveRecord: failed });
+				} catch (error) {
+					recordFailure(error);
+				}
+				if (failed) throw failure;
 			},
 		});
 	} catch (error) {
