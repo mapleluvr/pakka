@@ -71,7 +71,13 @@ export interface PocketHttpOptions {
 	readonly dataDir?: string;
 	readonly ownerId?: string;
 	readonly displayName?: string;
-	readonly localPairing?: { dataDir: string; ownerFile: string; redeem(): Promise<PocketSession> };
+	readonly localPairing?: {
+		dataDir: string;
+		ownerFile: string;
+		redeem(): Promise<PocketSession>;
+		stop?: () => void | Promise<void>;
+		ready?: () => boolean;
+	};
 	readonly runtime: Runtime;
 	readonly people: PocketPeople;
 	readonly workspace: PocketWorkspace;
@@ -1660,12 +1666,32 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 	let stopControl: (() => Promise<void>) | undefined;
 	if (pairing) {
 		try {
-			stopControl = await startPairControl(pairing, async () => {
-				const fields = (await nodeReady).fields;
-				if (closed || !options.ownerId) throw new Refusal(403, "FORBIDDEN");
-				people.authorizePerson(options.ownerId, "invite");
-				return pairs.issue(pairing.redeem, 300, fields, endpoints);
-			});
+			stopControl = await startPairControl(
+				pairing,
+				async () => {
+					const fields = (await nodeReady).fields;
+					if (closed || !options.ownerId) throw new Refusal(403, "FORBIDDEN");
+					people.authorizePerson(options.ownerId, "invite");
+					return pairs.issue(pairing.redeem, 300, fields, endpoints);
+				},
+				{
+					status: async () => {
+						const { nodeId, bootId, fingerprint } = (await nodeReady).fields;
+						return {
+							pid: process.pid,
+							nodeId,
+							bootId,
+							fingerprint,
+							serverId,
+							origin,
+							endpoints,
+							sessionId: runtime.view().sessionId,
+						};
+					},
+					onStop: pairing.stop,
+					ready: pairing.ready,
+				},
+			);
 		} catch (error) {
 			await new Promise<void>((done) => {
 				server.close(() => done());

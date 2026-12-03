@@ -47,6 +47,9 @@ export interface PocketProductOptions {
 	readonly frontend?: WebUiArtifactSource;
 	/** Set by the local launcher to publish per-boot CLI pairing control. */
 	readonly pairOwnerFile?: string;
+	/** Trusted launcher lifecycle hooks for the private loopback control listener. */
+	readonly onLocalStop?: () => void | Promise<void>;
+	readonly isLocalReady?: () => boolean;
 	readonly owner: string;
 	readonly initial?: readonly { readonly name: string; readonly profile: string }[];
 	readonly profiles?: readonly string[];
@@ -362,6 +365,8 @@ export async function startPocket(options: PocketProductOptions) {
 							dataDir: options.runtime.dataDir,
 							ownerFile: options.pairOwnerFile,
 							redeem: () => issueLocalDevice!(ownerId),
+							stop: options.onLocalStop,
+							ready: options.isLocalReady,
 						}
 					: undefined,
 			ownerId,

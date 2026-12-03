@@ -228,6 +228,7 @@ function stopSignal(controlStdin: boolean) {
 		finish = done;
 	});
 	const stop = () => {
+		if (requested) return;
 		requested = true;
 		finish();
 	};
@@ -246,6 +247,7 @@ function stopSignal(controlStdin: boolean) {
 	}
 	return {
 		wait,
+		request: stop,
 		get requested() {
 			return requested;
 		},
@@ -345,6 +347,7 @@ export async function runLauncher(args: readonly string[]): Promise<number> {
 	}
 	let app: Awaited<ReturnType<typeof startPocket>> | undefined;
 	let stop: ReturnType<typeof stopSignal> | undefined;
+	let launchReady = false;
 	let ownedModels: PocketProductOptions["modelConfiguration"];
 	try {
 		const flags = parse(args);
@@ -443,6 +446,8 @@ export async function runLauncher(args: readonly string[]): Promise<number> {
 		app = await startPocket({
 			...options,
 			pairOwnerFile: ownerFile,
+			onLocalStop: () => stop?.request(),
+			isLocalReady: () => launchReady,
 			runtime: {
 				...options.runtime,
 				reservedSessionId: state.sessionId,
@@ -481,6 +486,7 @@ export async function runLauncher(args: readonly string[]): Promise<number> {
 			sessionId: state.sessionId,
 			sessionFile: ready.sessionFile,
 		});
+		launchReady = true;
 		if (flags.controlStdin) process.stdout.write(JSON.stringify(ready) + "\n");
 		else process.stdout.write(`Pakka WebUI\n  ${ready.origin}\n  Session: ${ready.sessionFile}\n`);
 		process.stderr.write(
