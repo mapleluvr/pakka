@@ -398,16 +398,26 @@ export async function startPocket(options: PocketProductOptions) {
 			close: async () => {
 				if (closed) return;
 				closed = true;
+				let unconfirmed = false;
 				try {
 					await http!.close({ deferControl: true });
+				} catch (error) {
+					unconfirmed = true;
+					throw error;
 				} finally {
 					try {
 						await releaseServices();
+					} catch (error) {
+						unconfirmed = true;
+						throw error;
 					} finally {
 						try {
 							await runtime.close();
+						} catch (error) {
+							unconfirmed = true;
+							throw error;
 						} finally {
-							await http!.closeControl?.();
+							await http!.closeControl?.({ preserveRecord: unconfirmed });
 						}
 					}
 				}
@@ -423,7 +433,7 @@ export async function startPocket(options: PocketProductOptions) {
 				try {
 					await runtime.close();
 				} finally {
-					await http?.closeControl?.();
+					await http?.closeControl?.({ preserveRecord: true });
 				}
 			}
 		}

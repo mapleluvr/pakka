@@ -110,7 +110,7 @@ export interface PocketHttp {
 	readonly origin: string;
 	readonly serverId: string;
 	close(options?: { readonly deferControl?: boolean }): Promise<void>;
-	closeControl?(): Promise<void>;
+	closeControl?(options?: { readonly preserveRecord?: boolean }): Promise<void>;
 }
 class Refusal extends Error {
 	readonly status: number;
@@ -1708,8 +1708,8 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 			throw error;
 		}
 	}
-	const closeControl = async () => {
-		await stopControl?.();
+	const closeControl = async (options?: { readonly preserveRecord?: boolean }) => {
+		await stopControl?.(options);
 	};
 	return Object.freeze({
 		origin,

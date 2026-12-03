@@ -165,14 +165,16 @@ export async function startPairControl(
 	}
 	let controlClosed = false;
 	return Object.assign(
-		async () => {
+		async (options?: { readonly preserveRecord?: boolean }) => {
 			if (controlClosed) return;
 			controlClosed = true;
 			stopping = true;
 			await close();
-			await unlink(path).catch((error) => {
-				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-			});
+			if (!options?.preserveRecord) {
+				await unlink(path).catch((error) => {
+					if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+				});
+			}
 		},
 		{
 			markStopping() {

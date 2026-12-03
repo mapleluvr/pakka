@@ -216,6 +216,21 @@ test("HTTP local status uses live node, listener and Session identity; library s
 		assert.equal((await call(control)).body.sessionId, stopping.body.sessionId);
 		await http.closeControl!();
 		await assert.rejects(controlAt(m.f.root), { code: "ENOENT" });
+		// Unconfirmed shutdown (e.g. service/writer release failure) closes socket but preserves active.json.
+		const unconfirmedDir = await mkdtemp(join(tmpdir(), "pakka-unconfirmed-stop-"));
+		try {
+			const ucClose = await startPairControl(
+				{ dataDir: unconfirmedDir, ownerFile: join(unconfirmedDir, "owner.txt") },
+				async () => ({}),
+				{ status: () => identity },
+			);
+			const uc = await controlAt(unconfirmedDir);
+			await ucClose({ preserveRecord: true });
+			assert.equal((await controlAt(unconfirmedDir)).port, uc.port);
+			await assert.rejects(call(uc));
+		} finally {
+			await rm(unconfirmedDir, { recursive: true, force: true });
+		}
 	} finally {
 		await http.close();
 		if (!mClosed) await m.close();
