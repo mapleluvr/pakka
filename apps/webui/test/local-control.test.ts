@@ -9,6 +9,8 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { startPairControl } from "../src/pair-control.ts";
 import { createPocketHttp } from "../src/http.ts";
+import { startPocket } from "../src/bootstrap.ts";
+import { runtimeFixture } from "../../../packages/agent/test/runtime-fixture.ts";
 import { fixture } from "./fixture.ts";
 
 const statusPath = "/pakka-webui/local-status";
@@ -377,6 +379,41 @@ test(
 			}
 		} finally {
 			await rm(root, { recursive: true, force: true });
+		}
+	},
+);
+
+test(
+	"startPocket preserves pair-control/active.json when service shutdown throws",
+	{ timeout: 30000 },
+	async () => {
+		const m = await runtimeFixture();
+		const dataDir = join(m.f.root, "unconfirmed-shutdown-data");
+		let app: Awaited<ReturnType<typeof startPocket>> | undefined;
+		try {
+			await m.runtime.close();
+			app = await startPocket({
+				runtime: { ...m.config, dataDir },
+				owner: "Owner",
+				initial: [],
+				pairOwnerFile: join(dataDir, "owner.txt"),
+				extensionServices: {
+					failing: {
+						permission: "read",
+						bind: () => ({}),
+						dispose: async () => {
+							throw new Error("injected-service-close-failure");
+						},
+					},
+				},
+			});
+			const control = await controlAt(dataDir);
+			assert.equal((await call(control)).status, 200);
+			await assert.rejects(app.close(), /WebUI service shutdown unconfirmed/);
+			assert.equal((await controlAt(dataDir)).port, control.port);
+			await assert.rejects(call(control));
+		} finally {
+			await m.close();
 		}
 	},
 );
