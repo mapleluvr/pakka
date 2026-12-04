@@ -373,7 +373,10 @@ export type PocketOriginalCommand =
 			readonly profile: string;
 			readonly entryId: string;
 	  };
+export type PocketDirectoryCreation = { readonly parent: string; readonly name: string };
 export type PocketCommand =
+	| { readonly op: "creation.directory.create"; readonly input: PocketDirectoryCreation }
+	| { readonly op: "directory.create"; readonly target: AgentRef; readonly input: PocketDirectoryCreation }
 	| { readonly op: "navigation.read" }
 	| { readonly op: "navigation.update"; readonly input: PocketNavigationUpdate }
 	| { readonly op: "navigation.lookup"; readonly original: PocketNavigationUpdate }
@@ -526,6 +529,7 @@ export type PocketResult =
 	| { readonly kind: "configuration"; readonly configuration: PocketConfiguration }
 	| { readonly kind: "directories"; readonly target: AgentRef; readonly view: PocketDirectoryView }
 	| { readonly kind: "creation.directories"; readonly view: PocketDirectoryView }
+	| { readonly kind: "directory.created"; readonly path: string; readonly target?: AgentRef }
 	| { readonly kind: "notification"; readonly target: AgentRef; readonly status: PocketNotificationStatus }
 	| { readonly kind: "credential"; readonly status: PocketCredentialStatus }
 	| { readonly kind: "collaboration"; readonly snapshot: PocketCollaborationView }
@@ -686,11 +690,13 @@ const part = (v: unknown): v is PocketPart => {
 	}
 };
 const modelCall = (v: unknown): v is PocketModelCall =>
-	shape(v,["model","provider","timestamp","inherited","usage"]) &&
-	(v.model === null || string(v.model,512)) &&
-	(v.provider === null || string(v.provider,512)) &&
-	(v.timestamp === null || (typeof v.timestamp === "number" && Number.isFinite(v.timestamp) && v.timestamp >= 0)) &&
-	typeof v.inherited === "boolean" && (v.usage === null || isPocketUsage(v.usage));
+	shape(v, ["model", "provider", "timestamp", "inherited", "usage"]) &&
+	(v.model === null || string(v.model, 512)) &&
+	(v.provider === null || string(v.provider, 512)) &&
+	(v.timestamp === null ||
+		(typeof v.timestamp === "number" && Number.isFinite(v.timestamp) && v.timestamp >= 0)) &&
+	typeof v.inherited === "boolean" &&
+	(v.usage === null || isPocketUsage(v.usage));
 const message = (v: unknown): v is PocketMessage => {
 	if (
 		!record(v) ||
@@ -704,7 +710,11 @@ const message = (v: unknown): v is PocketMessage => {
 	if (v.role === "user") return shape(v, ["role", "content"], ["contentReference"]);
 	if (v.role === "assistant")
 		return (
-			shape(v, ["role", "content"], ["stopReason", "errorMessage", "contentReference", "errorReference", "call"]) &&
+			shape(
+				v,
+				["role", "content"],
+				["stopReason", "errorMessage", "contentReference", "errorReference", "call"],
+			) &&
 			(v.call === undefined || modelCall(v.call)) &&
 			(v.errorMessage === undefined || string(v.errorMessage)) &&
 			(v.stopReason === undefined ||
@@ -1231,6 +1241,15 @@ function command(v: unknown): v is PocketCommand {
 				!!v.name.trim() &&
 				!/[\x00-\x1f\x7f]/.test(v.name)
 			);
+		case "creation.directory.create":
+		case "directory.create":
+			return (
+				shape(v, v.op === "directory.create" ? ["op", "target", "input"] : ["op", "input"]) &&
+				(v.op !== "directory.create" || ref(v.target)) &&
+				shape(v.input, ["parent", "name"]) &&
+				configurationText(v.input.parent, 8192) &&
+				configurationText(v.input.name, 255)
+			);
 		case "configure.agent":
 			return shape(v, ["op", "target", "change"]) && ref(v.target) && configurationChange(v.change);
 		case "creation.directories":
@@ -1550,6 +1569,12 @@ function result(v: unknown): v is PocketResult {
 				shape(v.status, ["version", "configured"]) &&
 				integer(v.status.version) &&
 				typeof v.status.configured === "boolean"
+			);
+		case "directory.created":
+			return (
+				shape(v, ["kind", "path"], ["target"]) &&
+				configurationText(v.path, 8192) &&
+				(v.target === undefined || ref(v.target))
 			);
 		case "creation.directories":
 			return shape(v, ["kind", "view"]) && directoryView(v.view);

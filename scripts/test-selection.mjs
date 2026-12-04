@@ -25,13 +25,11 @@ const core = new Set([
 export function inventory(root) {
 	const scan = (directory) => {
 		try {
-			return readdirSync(join(root, directory), { withFileTypes: true }).flatMap((e) =>
-				e.isDirectory()
-					? scan(directory + "/" + e.name)
-					: /\.test\.(ts|mjs)$/.test(e.name)
-						? [directory + "/" + e.name]
-						: [],
-			);
+			return readdirSync(join(root, directory), { withFileTypes: true }).flatMap((e) => {
+				const path = `${directory}/${e.name}`;
+				if (e.isDirectory()) return scan(path);
+				return /\.test\.(ts|mjs)$/.test(e.name) ? [path] : [];
+			});
 		} catch (e) {
 			if (e.code === "ENOENT") return [];
 			throw e;
@@ -41,7 +39,7 @@ export function inventory(root) {
 		.flatMap((area) =>
 			readdirSync(join(root, area), { withFileTypes: true })
 				.filter((e) => e.isDirectory())
-				.flatMap((e) => scan(area + "/" + e.name + "/test")),
+				.flatMap((e) => scan(`${area}/${e.name}/test`)),
 		)
 		.concat(scan("scripts/test"))
 		.sort();
@@ -49,6 +47,8 @@ export function inventory(root) {
 // Explicitly audited list: adding a new test never silently admits a heavy
 // dependency into the parallel pool. client.test.ts creates a real Runtime.
 const lightFiles = new Set([
+	// Bounded temporary filesystem only; no Runtime, SQLite or listeners.
+	"apps/server/test/directory-create.test.ts",
 	"scripts/test/runner.test.mjs",
 	"scripts/test/durable-patch-selection.test.mjs",
 	// Pure bounded plugin UI manifest decoder, no Runtime or storage.
@@ -126,12 +126,12 @@ export function select(files, args) {
 		else if (arg === "--files") explicit.push(...(args[++i] ?? "").replaceAll("\\", "/").split(","));
 		else if (arg === "--workers") workers = Number(args[++i]);
 		else if (arg.startsWith("--test-name-pattern=")) nodeArgs.push(arg);
-		else throw Error("Unknown test option: " + arg);
+		else throw Error(`Unknown test option: ${arg}`);
 	}
-	if (!["core", "affected", "release"].includes(suite)) throw Error("Unknown suite: " + suite);
+	if (!["core", "affected", "release"].includes(suite)) throw Error(`Unknown suite: ${suite}`);
 	if (![1, 2, 4].includes(workers)) throw Error("--workers must be 1, 2 or 4 (light files only)");
 	if (selectedScopes.some((s) => !Object.hasOwn(scopes, s)))
-		throw Error("Unknown scope; choose " + Object.keys(scopes).join(","));
+		throw Error(`Unknown scope; choose ${Object.keys(scopes).join(",")}`);
 	if (suite === "affected" && !selectedScopes.length) throw Error("affected requires --scope");
 	if (explicit.length && (suite !== "core" || selectedScopes.length))
 		throw Error("--files cannot combine with suite/scope");

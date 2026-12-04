@@ -56,6 +56,8 @@ pakka-webui 的人类身份与权限由服务端绑定，浏览器请求按该�
 
 个人模式下本人可在新建 Session、创建或修改 Conversation 时选择主机上任意现存可访问目录；服务规范化 realpath 并在提交时检查当前身份和模式。选定 cwd 持久化，原 Session 重开继续生效。协作模式沿宿主 roots 范围选择。文件访问与执行隔离由 opt-in EI 独立承担；选择 cwd 不自动装配 EI 或扩大 Files 插件授权。
 
+cwd 选择器可通过 `creation.directory.create` 或 `directory.create` 在目标主机的当前获准父目录创建单个子目录，沿用创建或目标 Conversation 配置权限。创建立即生效，选择及保存 cwd 各自显式完成；同名路径拒绝覆盖，结果未知时刷新核对且不自动重试。完整边界见[目录创建契约](../../openspec/changes/add-cwd-directory-creation/design.md)。
+
 ## Session 管理与个人导航
 
 一个 WebUI 身份可管理多个真实 Durable Session；每项各有独立 storage、writer、Runtime 和原生预算，服务按完整 Session/Conversation 地址路由。New Session 复用现有创建权限，稳定原请求登记与 native ready 确认分别核对；unknown 不自动初始化、解锁或重放。已有单 Session 的资源 grant 不向另一个 Session 的同号 Conversation 扩权。
