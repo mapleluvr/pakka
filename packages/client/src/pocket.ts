@@ -1,8 +1,4 @@
-import {
-	deviceTransport,
-	remoteTransportMode,
-	validateTransportOptions,
-} from "./device-transport.ts";
+import { deviceTransport, remoteTransportMode, validateTransportOptions } from "./device-transport.ts";
 import {
 	POCKET_VERSION,
 	decodePocketRequest,
@@ -184,6 +180,10 @@ function correlated(command: PocketCommand, result: PocketResult, personId?: str
 			return result.kind === "notification" && sameRef(command.target, result.target);
 		case "configuration":
 			return result.kind === "configuration" && sameRef(command.target, result.configuration.ref);
+		case "creation.directory.create":
+			return result.kind === "directory.created" && result.target === undefined;
+		case "directory.create":
+			return result.kind === "directory.created" && !!result.target && sameRef(command.target, result.target);
 		case "creation.directories":
 			return result.kind === "creation.directories";
 		case "directory.list":

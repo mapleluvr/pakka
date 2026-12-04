@@ -12,7 +12,7 @@ import {
 export class PocketConfigurationRefused extends Error {
 	readonly code: "FORBIDDEN" | "UNSUPPORTED" | "CONFLICT";
 	constructor(code: "FORBIDDEN" | "UNSUPPORTED" | "CONFLICT") {
-		super("Conversation configuration " + code);
+		super(`Conversation configuration ${code}`);
 		this.code = code;
 		this.name = "PocketConfigurationRefused";
 	}
@@ -40,6 +40,8 @@ import type {
 import type { PocketAuthority, PocketPeople, PocketPermission, PocketPerson } from "./pocket-people.ts";
 import {
 	listDirectories,
+	createDirectory,
+	type DirectoryCreation,
 	resolveDirectory,
 	directoryWithin,
 	type PocketDirectories,
@@ -142,6 +144,7 @@ export interface PocketWorkspaceClient {
 		ref: ConversationRef,
 		input: { readonly path?: string; readonly places?: readonly string[] },
 	): Promise<PocketDirectories>;
+	createDirectory(ref: ConversationRef, input: DirectoryCreation): Promise<string>;
 	fork(ref: ConversationRef, input: PocketFork): Promise<ConversationRef>;
 	read(ref: ConversationRef, page?: ConversationReadOptions): Promise<ConversationSnapshot>;
 	/** Passive browser projection: complete bodies remain on the authorized content port. */
@@ -504,7 +507,7 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 					from = source ? structuredClone(source) : undefined,
 					personId = current().id;
 				const fingerprint = hash({ ...saved, source: from ?? null, entryId: entryId ?? null }),
-					id = "human-" + hash([personId, saved.requestId]).slice(0, 40);
+					id = `human-${hash([personId, saved.requestId]).slice(0, 40)}`;
 				let effectiveConfiguration = saved.configuration;
 				let inheritedConfiguration: { model: string; cwd: string } | undefined;
 				let initialDirectory: string | undefined;
@@ -909,6 +912,19 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 					const result = await listDirectories(roots(), config.cwd, saved, authorize);
 					authorize();
 					return result;
+				},
+				createDirectory: async (raw: ConversationRef, input: DirectoryCreation) => {
+					const ref = structuredClone(raw),
+						saved = structuredClone(input),
+						generation = people.mode().generation;
+					const authorize = () => {
+						check("manage", ref);
+						if (people.mode().generation !== generation) denied();
+					};
+					authorize();
+					const provider = await resource(ref, authorize);
+					if (provider && !provider.canManage(ref)) denied();
+					return createDirectory(roots(), saved, authorize);
 				},
 				configureAgent: (raw: ConversationRef, rawChange: ConversationConfigurationChange) =>
 					serial(async () => {

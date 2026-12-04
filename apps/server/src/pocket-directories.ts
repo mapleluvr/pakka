@@ -1,5 +1,5 @@
 import { realpath, stat, opendir, access } from "node:fs/promises";
-import { constants } from "node:fs";
+import { constants, mkdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, relative, dirname, join, parse } from "node:path";
 
@@ -34,6 +34,64 @@ export async function resolveDirectory(path: unknown, roots: readonly string[] |
 	} catch {
 		throw new Error("Directory authority denied");
 	}
+}
+export interface DirectoryCreation {
+	readonly parent: string;
+	readonly name: string;
+}
+export class DirectoryCreationRefused extends Error {
+	readonly code: "INVALID_REQUEST" | "FORBIDDEN" | "CONFLICT";
+	constructor(code: "INVALID_REQUEST" | "FORBIDDEN" | "CONFLICT") {
+		super(code);
+		this.code = code;
+	}
+}
+/** Creates exactly one child. Existing paths are never adopted or overwritten; callers never auto-retry. */
+export async function createDirectory(
+	roots: readonly string[] | null,
+	input: DirectoryCreation,
+	check: () => void,
+): Promise<string> {
+	check();
+	if (
+		!input ||
+		Object.keys(input).some((key) => !["parent", "name"].includes(key)) ||
+		!valid(input.parent) ||
+		typeof input.name !== "string" ||
+		!input.name.trim() ||
+		input.name.length > 255 ||
+		input.name === "." ||
+		input.name === ".." ||
+		/[<>:"/\\\\|?*\x00-\x1f\x7f]/.test(input.name) ||
+		/[. ]$/.test(input.name) ||
+		/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(input.name)
+	)
+		throw new DirectoryCreationRefused("INVALID_REQUEST");
+	const saved = { ...input };
+	let parent: string;
+	try {
+		parent = await resolveDirectory(saved.parent, roots);
+	} catch {
+		throw new DirectoryCreationRefused("FORBIDDEN");
+	}
+	check();
+	const child = join(parent, saved.name);
+	try {
+		// Recheck canonical identity immediately before the synchronous, non-recursive mutation.
+		if (realpathSync.native(parent) !== parent || !directoryWithin(child, roots))
+			throw new DirectoryCreationRefused("FORBIDDEN");
+		mkdirSync(child);
+	} catch (error) {
+		if (error instanceof DirectoryCreationRefused) throw error;
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "EEXIST") throw new DirectoryCreationRefused("CONFLICT");
+		if (["EACCES", "EPERM", "ENOENT", "ENOTDIR"].includes(code ?? ""))
+			throw new DirectoryCreationRefused("FORBIDDEN");
+		throw error;
+	}
+	// An error after the mutation is an unknown publication outcome, never a no-effect refusal.
+	check();
+	return child;
 }
 /** Read-only server navigation. Neither listing nor selecting grants file/tool access or creates folders. */
 export async function listDirectories(

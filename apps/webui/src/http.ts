@@ -21,6 +21,7 @@ import { decodeWebUiInlineStyleHashes } from "@pakka/protocol/webui-assets";
 import { listenHttp } from "@pakka/server/http-listener";
 import QRCode from "qrcode";
 import {
+	DirectoryCreationRefused,
 	PocketCollaborationConflict,
 	PocketCredentialConflict,
 	PocketMetadataConflict,
@@ -426,10 +427,12 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 			case "conversation.set":
 			case "configure":
 			case "configure.agent":
+			case "directory.create":
 			case "directory.list":
 				permission = "manage";
 				resource = people.resourceId(command.target);
 				break;
+			case "creation.directory.create":
 			case "creation.directories":
 			case "session.create":
 			case "session.lookup":
@@ -723,6 +726,30 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 						...(command.inherit ? { inherit: command.inherit } : {}),
 					}),
 				};
+			case "creation.directory.create":
+			case "directory.create": {
+				try {
+					if (command.op === "creation.directory.create" && !options.sessions)
+						throw new Refusal(404, "UNSUPPORTED", true);
+					const path =
+						command.op === "directory.create"
+							? await client.createDirectory(command.target, command.input)
+							: await options.sessions!.createDirectory(a, command.input);
+					return {
+						kind: "directory.created",
+						path,
+						...(command.op === "directory.create" ? { target: command.target } : {}),
+					};
+				} catch (error) {
+					if (error instanceof DirectoryCreationRefused)
+						throw new Refusal(
+							error.code === "CONFLICT" ? 409 : error.code === "FORBIDDEN" ? 403 : 400,
+							error.code,
+							true,
+						);
+					throw error;
+				}
+			}
 			case "creation.directories":
 				if (!options.sessions) throw new Refusal(404, "UNSUPPORTED");
 				return {

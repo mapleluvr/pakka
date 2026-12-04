@@ -20,7 +20,13 @@ import type {
 	PocketWorkspace,
 	PocketWorkspaceClient,
 } from "@pakka/server/pocket";
-import { resolveDirectory, listDirectories, directoryWithin } from "@pakka/server/pocket";
+import {
+	resolveDirectory,
+	listDirectories,
+	createDirectory,
+	directoryWithin,
+	type DirectoryCreation,
+} from "@pakka/server/pocket";
 
 export type ManagedSession = PocketManagedSession;
 export interface SessionCreation {
@@ -53,6 +59,7 @@ export interface ManagedSessions {
 		actor: PocketAuthority,
 		input: { readonly path?: string; readonly places?: readonly string[] },
 	): Promise<PocketDirectoryView>;
+	createDirectory(actor: PocketAuthority, input: DirectoryCreation): Promise<string>;
 	create(actor: PocketAuthority, input: SessionCreation): Promise<ManagedSession>;
 	lookup(actor: PocketAuthority, input: SessionCreation): Promise<ManagedSession | null>;
 	/** Explicitly reopen the original confirmed storage; never initialize or replace it. */
@@ -374,6 +381,7 @@ export async function createManagedSessions(options: {
 				configure: (ref, profile) => clientFor(actor, ref).configure(ref, profile),
 				configureAgent: (ref, change) => clientFor(actor, ref).configureAgent(ref, change),
 				directories: (ref, input) => clientFor(actor, ref).directories(ref, input),
+				createDirectory: (ref, input) => clientFor(actor, ref).createDirectory(ref, input),
 				fork: (ref, input) => clientFor(actor, ref).fork(ref, input),
 				read: (ref, page) => clientFor(actor, ref).read(ref, page),
 				preview: (ref, page, check) => clientFor(actor, ref).preview(ref, page, check),
@@ -498,6 +506,20 @@ export async function createManagedSessions(options: {
 				mode.personal ? null : runtime.directorySelectionRoots(options.profiles),
 				defaults.cwd,
 				input,
+				() => {
+					checkCreate(actor);
+					if (people.mode().generation !== mode.generation)
+						throw new SessionCreationRefused("Directory scope changed");
+				},
+			);
+		},
+		createDirectory: async (actor, input) => {
+			const saved = structuredClone(input);
+			await creationDefaults(actor);
+			const mode = people.mode();
+			return createDirectory(
+				mode.personal ? null : runtime.directorySelectionRoots(options.profiles),
+				saved,
 				() => {
 					checkCreate(actor);
 					if (people.mode().generation !== mode.generation)
