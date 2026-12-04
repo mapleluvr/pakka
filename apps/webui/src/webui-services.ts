@@ -215,7 +215,7 @@ export async function createWebUiServices(options: {
 								"resource.history",
 								"resource.content",
 								"model-defaults",
-								...(models ? ["model-connections", "model-catalog", "model-reference", "provider-accounts"] : []),
+								...(models ? ["model-connections", "model-catalog", "model-reference", "provider-accounts", "provider-models.list"] : []),
 							],
 						},
 					};
@@ -266,6 +266,10 @@ export async function createWebUiServices(options: {
 					result = { kind: "model-reference", page: await reference.read(command.query, check, signal) };
 					break;
 				}
+				case "provider-models.list":
+					result = { kind: "provider-models", provider: command.provider, ids: await modelService().listProviderModels(actor, command.provider, signal) };
+					people.check(actor, "extensions.install");
+					break;
 				case "model-catalog.read":
 					result = { kind: "model-catalog", page: await modelService().catalog(actor, command.query) };
 					break;

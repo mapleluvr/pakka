@@ -1,17 +1,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
+import { fetchProviderModelIds } from "../src/provider-model-discovery.ts";
+import { createServer } from "node:http";
+import { once } from "node:events";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { WEBUI_SERVICE_API } from "@pakka/protocol/webui";
 import { POCKET_VERSION, decodePocketResponse } from "@pakka/protocol/pocket";
 import { startPocket } from "../src/bootstrap.ts";
 import { openProductModels } from "../src/product-models.ts";
 import { isolated, configuration } from "./product-model-fixture.ts";
 import { runtimeLimits } from "../../../packages/agent/test/runtime-fixture.ts";
 
-async function product(configured = true) {
+async function product(configured = true, catalogEndpoint?: string) {
 	const { f, agentDir } = await isolated();
-	if (configured) await configuration(agentDir, f.endpoint);
+	if (configured) await configuration(agentDir, catalogEndpoint ?? f.endpoint);
 	const source = await openProductModels({ agentDir, cwd: f.cwd });
 	let app: Awaited<ReturnType<typeof startPocket>>;
 	try {
@@ -48,6 +53,14 @@ async function product(configured = true) {
 		const actor = await app.people.authenticate(/pakka_pocket=([^;]+)/.exec(cookie)![1]!);
 		return {
 			actor,
+      async discover(provider: string) {
+        const personId = app.people.current(actor).id, serverId = app.http.serverId;
+        const response = await fetch(origin + "/pakka-webui/services", {
+          method: "POST", headers: {Origin:origin, Cookie:cookie, "Content-Type":"application/json", "X-Pakka-CSRF":csrf, "X-Pakka-Person":personId, "X-Pakka-Server":serverId},
+          body: JSON.stringify({api:WEBUI_SERVICE_API,requestId:crypto.randomUUID(),binding:{personId,serverId},command:{op:"provider-models.list",provider}}),
+        });
+        return {status:response.status, body:await response.json()};
+      },
 			async rpc(command: object, options: { requestId?: string; csrf?: string; path?: string; binding?: boolean } = {}) {
 				const requestId = options.requestId ?? crypto.randomUUID();
 				const response = await fetch(origin + (options.path ?? "/pocket/models/rpc"), {
@@ -90,6 +103,101 @@ async function product(configured = true) {
 		},
 	};
 }
+
+test("Provider model discovery reads live IDs and requires management permission and leaves local configuration intact", async () => {
+	const calls: string[] = [];
+	const server = createServer((req, res) => {
+		calls.push(req.method + " " + req.url);
+		res.writeHead(req.headers.authorization === "Bearer local-alpha-secret" ? 200 : 401, {
+			"Content-Type": "application/json",
+		});
+		res.end(JSON.stringify({ data: [{ id: "remote-only" }, { id: "reasoner" }, { id: "remote-only" }] }));
+	});
+	server.listen(0, "127.0.0.1");
+	await once(server, "listening");
+	try {
+		const p = await product(true, "http://127.0.0.1:" + (server.address() as AddressInfo).port + "/v1");
+		try {
+			const path = join(p.agentDir, "models.json"),
+				before = await readFile(path);
+			const reply = await p.owner.discover("alpha");
+			assert.equal(reply.status, 200, JSON.stringify(reply.body));
+			assert.deepEqual(reply.body.result, {
+				kind: "provider-models",
+				provider: "alpha",
+				ids: ["reasoner", "remote-only"],
+			});
+			const invitation = await p.app.people.invite(p.owner.actor, {
+				requestId: "viewer",
+				role: "viewer",
+				resources: "*",
+				ttlMs: 60000,
+			});
+			const viewer = await p.login((await p.app.people.redeem(invitation.token!, "Viewer")).token);
+			assert.equal((await viewer.discover("alpha")).status, 403);
+			assert.deepEqual(calls, ["GET /v1/models"]);
+			assert.deepEqual(await readFile(path), before);
+		} finally {
+			await p.close();
+		}
+	} finally {
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+	}
+});
+
+test("Provider discovery uses catalog-specific authentication, paths and pagination", async () => {
+	const { f, agentDir } = await isolated();
+	const requests: [string, string | undefined][] = [];
+	const server = createServer((req, res) => {
+		const path = req.url!;
+		const key = req.headers["x-goog-api-key"] ?? req.headers["x-api-key"] ?? req.headers.authorization;
+		requests.push([path, Array.isArray(key) ? key[0] : key]);
+		const page = path.startsWith("/v1beta/")
+			? { models: [{ name: "models/first" }], ...(path.includes("?") ? {} : { nextPageToken: "cursor" }) }
+			: {
+					data: [{ id: "first" }],
+					...(path === "/v1/models" && req.headers["anthropic-version"]
+						? { has_more: true, last_id: "cursor" }
+						: {}),
+				};
+		res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(page));
+	});
+	try {
+		server.listen(0, "127.0.0.1");
+		await once(server, "listening");
+		const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+		const apis = ["anthropic-messages", "google-generative-ai", "mistral-conversations"];
+		const providers = Object.fromEntries(
+			apis.map((api) => [api, { api, baseUrl, apiKey: "fixture-key", models: [{ id: "known" }] }]),
+		);
+		await writeFile(join(agentDir, "models.json"), JSON.stringify({ providers }));
+		const source = await openProductModels({ agentDir, cwd: f.cwd });
+		try {
+			for (const api of apis) {
+				const ids = await fetchProviderModelIds(
+					source.models(),
+					api,
+					api,
+					AbortSignal.timeout(3000),
+					() => {},
+				);
+				assert.deepEqual(ids, ["first"]);
+			}
+			assert.deepEqual(requests, [
+				["/v1/models", "fixture-key"],
+				["/v1/models?after_id=cursor", "fixture-key"],
+				["/v1beta/models", "fixture-key"],
+				["/v1beta/models?pageToken=cursor", "fixture-key"],
+				["/v1/models", "Bearer fixture-key"],
+			]);
+		} finally {
+			await source.close();
+		}
+	} finally {
+		await new Promise<void>((resolve) => server.close(() => resolve()));
+		await f.close();
+	}
+});
 
 test("Product model HTTP: authenticated paging returns genuine capabilities without credentials or inference", async () => {
 	const p = await product();

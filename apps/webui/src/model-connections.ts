@@ -31,6 +31,7 @@ import {
 	publicModelDocument,
 	type ModelFileSnapshot,
 } from "./model-configuration-file.ts";
+import { fetchProviderModelIds } from "./provider-model-discovery.ts";
 import { untrustedProviders } from './provider-routes.ts';
 import { WebUiServiceRefusal } from "./service-refusal.ts";
 
@@ -44,6 +45,7 @@ export interface ModelConnections {
 	): Promise<ModelConfigurationReceipt | null>;
 	reload(actor: PocketAuthority): Promise<"ready" | "unavailable">;
 	catalog(actor: PocketAuthority, query: ModelCatalogQuery): Promise<ModelCatalogPage>;
+	listProviderModels(actor: PocketAuthority, provider: string, signal?: AbortSignal): Promise<readonly string[]>;
 	refreshCatalog(
 		actor: PocketAuthority,
 		input: { readonly allowNetwork: boolean; readonly provider?: string },
@@ -483,6 +485,21 @@ export async function createModelConnections({
 			owner.check();
 			return result.page;
 		},
+		listProviderModels: (actor: PocketAuthority, provider: string, requestSignal?: AbortSignal) => serial(async () => {
+			const owner = authority(actor, true);
+			const grant = people.lease(actor, "extensions.install", { ttlMs: 15000 });
+			try {
+				const signal = AbortSignal.any([grant.signal, lifetime.signal, AbortSignal.timeout(12000), ...(requestSignal ? [requestSignal] : [])]);
+				const check = () => { signal.throwIfAborted(); grant.check(); owner.check(); };
+				const file = await readModelFile(path);
+				check();
+				if (loadedDigest !== file.digest || !nativeReady(owner) || untrustedProviders(file.document).includes(provider)) throw new WebUiServiceRefusal("CONFLICT");
+				const configs = file.document.providers as Record<string, { api?: string }> | undefined;
+				const ids = await fetchProviderModelIds(source.models(), provider, configs && Object.hasOwn(configs,provider) ? configs[provider]?.api : undefined, signal, check);
+				check();
+				return ids;
+			} finally { grant.close(); }
+		}),
 		refreshCatalog: (
 			actor: PocketAuthority,
 			input: { readonly allowNetwork: boolean; readonly provider?: string },
