@@ -96,7 +96,9 @@ const scopes = {
 		f.startsWith("packages/client/") ||
 		/runtime-records|record-work|records-migration|lookup|extension/.test(f),
 	// CLI alias and release-cohort regressions remain heavy; both also belong to webui/release.
-	maintenance: (f) => /maintenance|writer-recovery|launcher|private-files|extension-config/.test(f),
+	// Local control exercises real listeners, Runtime and daemon shutdown/reopen; keep heavy.
+	maintenance: (f) =>
+		/maintenance|writer-recovery|launcher|local-control|private-files|extension-config/.test(f),
 	webui: (f) =>
 		f.startsWith("apps/") ||
 		f.startsWith("packages/client/") ||

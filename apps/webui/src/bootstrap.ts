@@ -47,6 +47,9 @@ export interface PocketProductOptions {
 	readonly frontend?: WebUiArtifactSource;
 	/** Set by the local launcher to publish per-boot CLI pairing control. */
 	readonly pairOwnerFile?: string;
+	/** Trusted launcher lifecycle hooks for the private loopback control listener. */
+	readonly onLocalStop?: () => void | Promise<void>;
+	readonly isLocalReady?: () => boolean;
 	readonly owner: string;
 	readonly initial?: readonly { readonly name: string; readonly profile: string }[];
 	readonly profiles?: readonly string[];
@@ -362,6 +365,8 @@ export async function startPocket(options: PocketProductOptions) {
 							dataDir: options.runtime.dataDir,
 							ownerFile: options.pairOwnerFile,
 							redeem: () => issueLocalDevice!(ownerId),
+							stop: options.onLocalStop,
+							ready: options.isLocalReady,
 						}
 					: undefined,
 			ownerId,
@@ -393,25 +398,49 @@ export async function startPocket(options: PocketProductOptions) {
 			close: async () => {
 				if (closed) return;
 				closed = true;
-				try {
-					await http!.close();
-				} finally {
-					try {
-						await releaseServices();
-					} finally {
-						await runtime.close();
+				let failure: unknown;
+				let failed = false;
+				const recordFailure = (error: unknown) => {
+					if (!failed) {
+						failed = true;
+						failure = error;
 					}
+				};
+				try {
+					await http?.close({ deferControl: true });
+				} catch (error) {
+					recordFailure(error);
 				}
+				try {
+					await releaseServices();
+				} catch (error) {
+					recordFailure(error);
+				}
+				try {
+					await runtime.close();
+				} catch (error) {
+					recordFailure(error);
+				}
+				try {
+					await http?.closeControl?.({ preserveRecord: failed });
+				} catch (error) {
+					recordFailure(error);
+				}
+				if (failed) throw failure;
 			},
 		});
 	} catch (error) {
 		try {
-			await http?.close();
+			await http?.close({ deferControl: true });
 		} finally {
 			try {
 				await releaseServices();
 			} finally {
-				await runtime.close();
+				try {
+					await runtime.close();
+				} finally {
+					await http?.closeControl?.({ preserveRecord: true });
+				}
 			}
 		}
 		throw error;

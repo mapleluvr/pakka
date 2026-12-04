@@ -71,7 +71,13 @@ export interface PocketHttpOptions {
 	readonly dataDir?: string;
 	readonly ownerId?: string;
 	readonly displayName?: string;
-	readonly localPairing?: { dataDir: string; ownerFile: string; redeem(): Promise<PocketSession> };
+	readonly localPairing?: {
+		dataDir: string;
+		ownerFile: string;
+		redeem(): Promise<PocketSession>;
+		stop?: () => void | Promise<void>;
+		ready?: () => boolean;
+	};
 	readonly runtime: Runtime;
 	readonly people: PocketPeople;
 	readonly workspace: PocketWorkspace;
@@ -103,7 +109,8 @@ export interface PocketHttpOptions {
 export interface PocketHttp {
 	readonly origin: string;
 	readonly serverId: string;
-	close(): Promise<void>;
+	close(options?: { readonly deferControl?: boolean }): Promise<void>;
+	closeControl?(options?: { readonly preserveRecord?: boolean }): Promise<void>;
 }
 class Refusal extends Error {
 	readonly status: number;
@@ -1657,15 +1664,42 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 	origin = external?.origin ?? `http://${listeningHost}`;
 	endpoints = nodeEndpoints(origin, host, address.port, !!external);
 	const pairing = options.localPairing;
-	let stopControl: (() => Promise<void>) | undefined;
+	const initialSessionId = runtime.view().sessionId;
+	let stopControl: Awaited<ReturnType<typeof startPairControl>> | undefined;
 	if (pairing) {
 		try {
-			stopControl = await startPairControl(pairing, async () => {
-				const fields = (await nodeReady).fields;
-				if (closed || !options.ownerId) throw new Refusal(403, "FORBIDDEN");
-				people.authorizePerson(options.ownerId, "invite");
-				return pairs.issue(pairing.redeem, 300, fields, endpoints);
-			});
+			stopControl = await startPairControl(
+				pairing,
+				async () => {
+					const fields = (await nodeReady).fields;
+					if (closed || !options.ownerId) throw new Refusal(403, "FORBIDDEN");
+					people.authorizePerson(options.ownerId, "invite");
+					return pairs.issue(pairing.redeem, 300, fields, endpoints);
+				},
+				{
+					status: async () => {
+						const { nodeId, bootId, fingerprint } = (await nodeReady).fields;
+						let sessionId = initialSessionId;
+						try {
+							sessionId = runtime.view().sessionId;
+						} catch {
+							/* Keep initial Session identity readable while runtime is closing. */
+						}
+						return {
+							pid: process.pid,
+							nodeId,
+							bootId,
+							fingerprint,
+							serverId,
+							origin,
+							endpoints,
+							sessionId,
+						};
+					},
+					onStop: pairing.stop,
+					ready: pairing.ready,
+				},
+			);
 		} catch (error) {
 			await new Promise<void>((done) => {
 				server.close(() => done());
@@ -1674,20 +1708,26 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 			throw error;
 		}
 	}
+	const closeControl = async (options?: { readonly preserveRecord?: boolean }) => {
+		await stopControl?.(options);
+	};
 	return Object.freeze({
 		origin,
 		serverId,
-		close: async () => {
-			if (closed) return;
-			closed = true;
-			modelLifetime.abort();
-			for (const stream of streams) stream.end();
-			await new Promise<void>((resolve, reject) => {
-				server.close((error) => (error ? reject(error) : resolve()));
-				server.closeAllConnections();
-			});
-			await stopControl?.();
-			await Promise.allSettled([nodeReady, ...notificationWork]);
+		closeControl,
+		close: async (closeOptions?: { readonly deferControl?: boolean }) => {
+			if (!closed) {
+				closed = true;
+				stopControl?.markStopping();
+				modelLifetime.abort();
+				for (const stream of streams) stream.end();
+				await new Promise<void>((resolve, reject) => {
+					server.close((error) => (error ? reject(error) : resolve()));
+					server.closeAllConnections();
+				});
+				await Promise.allSettled([nodeReady, ...notificationWork]);
+			}
+			if (!closeOptions?.deferControl) await closeControl();
 		},
 	});
 }

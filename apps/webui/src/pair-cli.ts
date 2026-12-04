@@ -73,6 +73,7 @@ async function pairCredential(home: string, ownerFile?: string) {
 		typeof control.secret !== "string" ||
 		!/^[A-Za-z0-9_-]{43}$/.test(control.secret) ||
 		!("ownerFile" in control) ||
+		("phase" in control && control.phase === "shutdown_unconfirmed") ||
 		(ownerFile && control.ownerFile !== ownerFile)
 	)
 		throw Error();

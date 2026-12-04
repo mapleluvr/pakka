@@ -22,6 +22,10 @@ RSI、MAS、Memo 的可视化、业务控制及管线由各自插件按[开发�
 
 本机启动器通过 `pakka pair` 签发一次性设备配对码。独立的回环监听端口和每次启动随机生成的控制凭据位于 `<dataDir>/pair-control/active.json`，读取时校验文件及目录的私有权限。指定 `--owner-file` 时还会校验该私密文件及其与节点的关联。浏览器兑换初始登录链接后，该链接失效，本机仍可签发配对码。
 
+可信本机宿主通过同一私密监听器调用 `GET /pakka-webui/local-status` 和 `POST /pakka-webui/local-stop`，全部控制路由使用 `X-Pakka-Pair-Control`。监听器只绑定 `127.0.0.1` 的临时端口，核对精确 Host、43 字符随机凭据及恒时比较；浏览器、Cookie、Authorization、代理转发或 Fetch 元数据头均以 403 拒绝。控制凭据只在本机私密文件保存，正常关闭时移除该文件。
+
+状态响应包含进程、节点、启动、监听器、端点和原 Session 身份；owner 文件、ready 启动记录、启动来源与维护定位全部落盘前返回 `503 {"error":"OPENING"}`。停止操作只有可信宿主注入回调时启用，接受空正文或最多 64 字节的空 JSON 对象；先完成 `pakka.local.stopping` 响应，再幂等请求正常关闭。该响应确认接纳停止请求，实际进程退出及 writer 释放仍须分别观察。状态请求拒绝非空正文，控制路由拒绝查询参数；未启用的停止入口返回 404。相关采用与场景见[本机宿主控制](../changes/local-host-control.md)。
+
 设备使用 Bearer 访问 Pocket RPC、扩展 RPC、服务、清单、资产和 SSE 时，`X-Pakka-Person` 与 `X-Pakka-Server` 必须匹配当前 Person 和监听实例。Pocket `hello` 可省略这两项以取得绑定。SSE 也接受 `expectedPersonId` 和 `expectedServerId` 查询参数，同时提供的绑定必须一致。
 
 `GET /pakka-webui/modpack` 中可读取的 WebUI 资产提供 `url`、`sha256` 和字节数。带正确 `?sha256=<digest>` 的 URL 允许私有不可变缓存。相同版本的无摘要 URL 使用强 ETag 并要求重新验证。服务只返回当前已发布快照的字节。

@@ -15,6 +15,7 @@
 - [RSI 长期工单持久化](rsi-persistence.md)：多记录事务、分页、原请求恢复及 UI 消费；承接[薄层形成](rsi-ticket-layer.md)。
 - [本地验证证据与提交检查](local-verification-evidence.md)：验证目录仅含关键信息和本地证据包整体 hash，原始证据不上 GitHub，提交及 PR 前检查完整产物。
 - [有界观察与 DOM 懒加载](bounded-lazy-observation.md)：333 ms 小预览、按需完整内容、虚拟窗口与预算化空闲补取。
+- [本机宿主控制](local-host-control.md)：私密回环状态、首次启动就绪门禁、响应完成后的后台正常停止与原 Session 重开。
 - [本机维护与交付](local-maintenance-and-delivery.md)：原 owner 私密恢复、无执行引擎维护、完整冷备份、停机恢复与固定归档升级；附近期 OOM 任务。
 - [长期投递记录](long-lived-deliveries.md)：原请求独立存储、按未完成工作接纳、累计历史持续保留及旧格式原子迁移。
 - [MAS Telegraph](mas-telegraph.md)：版本化显式 Skill、按 profile 独立选择的 reasoning/communication 提示与清晰的人类产物边界。

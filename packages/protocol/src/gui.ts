@@ -1,6 +1,27 @@
 import type { PocketPerson } from "./pocket.ts";
 import type { ExtensionMetadata, ExtensionInterface } from "./extensions.ts";
 
+export interface GuiLocalStatusResponse {
+	readonly kind: "pakka.local.status";
+	readonly schema: 1;
+	readonly pid: number;
+	readonly nodeId: string;
+	readonly bootId: string;
+	readonly fingerprint: string;
+	readonly serverId: string;
+	readonly origin: string;
+	readonly endpoints: readonly string[];
+	readonly sessionId: string;
+	readonly phase: "ready" | "stopping";
+}
+
+export interface GuiLocalStoppingResponse {
+	readonly kind: "pakka.local.stopping";
+	readonly schema: 1;
+	readonly pid: number;
+	readonly bootId: string;
+}
+
 export interface GuiNodePingResponse {
 	readonly kind: "pakka.node.ping";
 	readonly schema: 1;
@@ -103,8 +124,7 @@ export async function verifyGuiNodePing(ping: GuiNodePingResponse): Promise<bool
 			return false;
 		const der = Uint8Array.from(atob(ping.publicKey), (c) => c.charCodeAt(0));
 		const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", der));
-		const fingerprint =
-			"ed25519-sha256:" + Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+		const fingerprint = `ed25519-sha256:${Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("")}`;
 		const id =
 			"node_" +
 			btoa(String.fromCharCode(...digest.subarray(0, 16)))
