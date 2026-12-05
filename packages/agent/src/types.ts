@@ -508,8 +508,34 @@ export interface RuntimeContextSource {
 	readonly profiles: readonly string[];
 	render(
 		/** Current approved native Conversation cwd, including later directory changes. */
-		input: Readonly<{ target: ConversationRef; cwd: string; signal: AbortSignal | undefined }>,
+		input: Readonly<{
+			target: ConversationRef;
+			cwd: string;
+			signal: AbortSignal | undefined;
+			skills?: readonly string[] | null;
+		}>,
 	): RuntimeContextValue | Promise<RuntimeContextValue>;
+	/** Discover selectable, data-only Skill identities in the same scope as render. */
+	skillIds?(cwd: string): Promise<readonly string[]>;
+}
+export interface ConversationExecutionProfile {
+	readonly model: string;
+	readonly thinkingLevel: ModelThinkingLevel | null;
+	readonly cwd: string | null;
+	readonly instructions: string;
+	readonly plugins: readonly string[] | null;
+	readonly skills: readonly string[] | null;
+}
+export interface ConversationProfileWrite {
+	readonly values: ConversationExecutionProfile;
+	/** Durable consumer metadata, committed with the native configuration and original receipt. */
+	readonly metadata: JsonObject;
+}
+export interface ConversationProfileSnapshot {
+	readonly saved: ConversationProfileWrite | null;
+	readonly effective: ConversationExecutionProfile;
+	readonly plugins: readonly { readonly id: string; readonly available: boolean }[];
+	readonly skills: readonly string[];
 }
 export interface ConversationConfiguration {
 	readonly model: string;
@@ -525,8 +551,9 @@ export interface RuntimeOptions extends HostOptions {
 	/** Trusted composition before a new/reopened/configured Conversation is returned.
 	 * Use the supplied Host; do not recursively request the same Conversation.
 	 * The callback must undo partial installation when it throws. Cleanup runs on identity rotation and close. */
-	readonly setupConversation?: (context: Readonly<{runtime: Runtime; target: ConversationRef; host: Host}>) =>
-		void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>;
+	readonly setupConversation?: (
+		context: Readonly<{ runtime: Runtime; target: ConversationRef; host: Host }>,
+	) => void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>;
 	/** Fixed, trusted Agent contributions; each explicitly selects its allowed profiles and starts disabled. */
 	readonly agentFacets?: readonly import("./agent-facet.ts").AgentFacet[];
 	/** Product cold browsing is opt-in; independent SDK hosts keep the existing eager frame behavior. */
@@ -837,7 +864,8 @@ export interface DeliveryReceipt {
 }
 export type CatalogConfigurationSelection =
 	| { readonly kind: "agent"; readonly change: ConversationConfigurationChange }
-	| { readonly kind: "profile"; readonly profile: string };
+	| { readonly kind: "profile"; readonly profile: string }
+	| { readonly kind: "composed-profile"; readonly change: ConversationProfileWrite };
 export interface CatalogConfigurationIdentity {
 	readonly requestId: string;
 	readonly principal: string;
@@ -888,6 +916,13 @@ export interface RuntimeCatalog {
 		check: () => void,
 		request?: CatalogConfigurationIdentity,
 		/** Canonical directory approved by the caller, independent of original request identity. */
+		expectedCwd?: string,
+	): Promise<CatalogMember>;
+	configureProfile(
+		ref: ConversationRef,
+		change: ConversationProfileWrite,
+		check: () => void,
+		request: CatalogConfigurationIdentity,
 		expectedCwd?: string,
 	): Promise<CatalogMember>;
 	/** Exact original read; accepts its historical binding and never applies a configuration. */
@@ -1035,6 +1070,7 @@ export interface Runtime {
 	/** Current catalog membership only; this does not grant access or resolve credentials. */
 	modelAllowed(selection: string): boolean;
 	configuration(ref: ConversationRef): Promise<ConversationConfiguration>;
+	composedProfile(ref: ConversationRef, check: () => void): Promise<ConversationProfileSnapshot>;
 	directoryRoots(profiles?: readonly string[]): readonly string[];
 	/** Native canonical selection roots fixed at startup, independent of legacy bootstrap spelling. */
 	directorySelectionRoots(profiles?: readonly string[]): readonly string[];

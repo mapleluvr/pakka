@@ -32,18 +32,28 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 		throw new Error("Unsupported production backend");
 	let port!: ManagedAdapterPort;
 	let runtime!: Runtime;
-	const setups = new Map<string, {incarnation:string; ready:Promise<void>; dispose?:()=>void | Promise<void>}>();
-	async function setup(ref:ConversationRef, host:Host) {
+	const setups = new Map<
+		string,
+		{ incarnation: string; ready: Promise<void>; dispose?: () => void | Promise<void> }
+	>();
+	async function setup(ref: ConversationRef, host: Host) {
 		if (!options.setupConversation) return;
 		const previous = setups.get(ref.key);
 		if (previous?.incarnation === ref.incarnation) return previous.ready;
-		const entry:{incarnation:string;ready:Promise<void>;dispose?:()=>void | Promise<void>} = {incarnation:ref.incarnation,ready:Promise.resolve()};
-		setups.set(ref.key,entry);
-		entry.ready = (async()=>{
-			if(previous){await previous.ready;await previous.dispose?.();previous.dispose=undefined;}
+		const entry: { incarnation: string; ready: Promise<void>; dispose?: () => void | Promise<void> } = {
+			incarnation: ref.incarnation,
+			ready: Promise.resolve(),
+		};
+		setups.set(ref.key, entry);
+		entry.ready = (async () => {
+			if (previous) {
+				await previous.ready;
+				await previous.dispose?.();
+				previous.dispose = undefined;
+			}
 			port.validateReference(ref);
-			const dispose = await options.setupConversation!({runtime,target:Object.freeze({...ref}),host});
-			if(dispose) entry.dispose=dispose;
+			const dispose = await options.setupConversation!({ runtime, target: Object.freeze({ ...ref }), host });
+			if (dispose) entry.dispose = dispose;
 			port.validateReference(ref);
 		})();
 		return entry.ready;
@@ -66,7 +76,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 		const existing = hosts.get(ref.key);
 		if (existing && existing.host.view().conversationId === ref.conversationId) {
 			hosts.set(ref.key, { incarnation: ref.incarnation, host: existing.host });
-			await setup(ref,existing.host);
+			await setup(ref, existing.host);
 			return existing.host;
 		}
 		const attaching = pending.get(ref.key);
@@ -78,7 +88,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 		)
 			.then(async (host) => {
 				hosts.set(ref.key, { incarnation: ref.incarnation, host });
-				await setup(ref,host);
+				await setup(ref, host);
 				return host;
 			})
 			.finally(() => {
@@ -100,6 +110,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 		modelChoices: () => port.modelChoices(),
 		modelAllowed: (selection: string) => port.modelAllowed(selection),
 		configuration: (ref: ConversationRef) => port.configuration(ref),
+		composedProfile: (ref: ConversationRef, check: () => void) => port.composedProfile(ref, check),
 		directoryRoots: (profiles?: readonly string[]) => port.directoryRoots(profiles),
 		directorySelectionRoots: (profiles?: readonly string[]) => port.directorySelectionRoots(profiles),
 		conversation: attach,
@@ -138,6 +149,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 			const catalog = port.catalog(options);
 			return Object.freeze({
 				...catalog,
+				configureProfile: async (...args: Parameters<RuntimeCatalog["configureProfile"]>) => {
+					const member = await catalog.configureProfile(...args);
+					await attach(member.ref);
+					return member;
+				},
 				configureAgent: async (
 					ref: ConversationRef,
 					change: ConversationConfigurationChange,
@@ -171,11 +187,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 		waitForIdle: () => port.waitForIdle(),
 		close: () =>
 			(closing ??= (async () => {
-				await Promise.allSettled([...setups.values()].map(entry=>entry.ready));
-				const cleanup = await Promise.allSettled([...setups.values()].map(entry=>entry.dispose?.()));
+				await Promise.allSettled([...setups.values()].map((entry) => entry.ready));
+				const cleanup = await Promise.allSettled([...setups.values()].map((entry) => entry.dispose?.()));
 				const results = await Promise.allSettled([...hosts.values()].map(({ host }) => host.dispose()));
 				await port.close();
-				const failure = [...cleanup,...results].find((result) => result.status === "rejected");
+				const failure = [...cleanup, ...results].find((result) => result.status === "rejected");
 				if (failure?.status === "rejected") throw failure.reason;
 			})()),
 	});

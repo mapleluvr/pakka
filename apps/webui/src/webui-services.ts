@@ -24,6 +24,7 @@ import { createResourceHistory } from "./resource-history.ts";
 import { executeSessionBudget } from "./session-budget.ts";
 import { executePeople } from "./people-service.ts";
 import { executeConversationConfiguration } from "./conversation-configuration.ts";
+import { createPresetService } from "./agent-presets.ts";
 import { createConversationNotebook } from "./conversation-notebook.ts";
 import { executeCollaboration } from "./collaboration-service.ts";
 import { EXTENSION_VERSION } from "@pakka/protocol/extension-rpc";
@@ -50,6 +51,12 @@ export async function createWebUiServices(options: {
 	const models = options.models
 		? await createModelConnections({ runtime, people, source: options.models })
 		: undefined;
+	const presets = createPresetService({
+		runtime,
+		people,
+		workspace: options.workspace,
+		runtimeFor: (ref) => (ref.sessionId === runtime.view().sessionId ? runtime : sessions!.runtimeFor(ref)),
+	});
 	const reference = createModelReference();
 	const history = createResourceHistory({ runtime, people, sessions });
 	const notebook =
@@ -127,6 +134,14 @@ export async function createWebUiServices(options: {
 						{ people, actor, collaboration: options.collaboration, signal, check: () => current(actor) },
 						command,
 					);
+					break;
+				case "agent-presets.read":
+				case "agent-presets.write":
+				case "agent-presets.lookup":
+				case "conversation-profile.read":
+				case "conversation-profile.write":
+				case "conversation-profile.lookup":
+					result = await presets(actor, command, signal);
 					break;
 				case "conversation-configuration.read":
 				case "conversation-configuration.write":
@@ -206,6 +221,8 @@ export async function createWebUiServices(options: {
 								...(notebook ? ["notebook"] : []),
 								...(options.notifications ? ["notification.lookup"] : []),
 								"conversation-configuration",
+								"agent-presets",
+								"conversation-profile",
 								"people.invite.lookup",
 								"people.operations",
 								"session-budget",
@@ -299,6 +316,9 @@ export async function createWebUiServices(options: {
 						"notebook.write",
 						"collaboration.write",
 						"conversation-configuration.write",
+						"conversation-profile.read",
+						"conversation-profile.write",
+						"agent-presets.write",
 						"people.write",
 						"session-budget.write",
 						"model-connections.write",

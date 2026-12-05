@@ -115,6 +115,8 @@ import type {
 	ConversationSpec,
 	ConversationConfiguration,
 	ConversationConfigurationChange,
+	ConversationProfileSnapshot,
+	ConversationProfileWrite,
 	RuntimeOptions,
 	RuntimeLimits,
 	RuntimeBudgetChange,
@@ -189,6 +191,12 @@ import type {
 } from "./execution-types.ts";
 
 import { agentFacetSource, AgentFacetRevoked, type AgentFacet } from "./agent-facet.ts";
+import {
+	profileBaseName,
+	profileExtensionName,
+	profileFacetName,
+	validProfileWrite,
+} from "./composed-profile.ts";
 
 // Fixed public filesystem operations. The count is the number of arguments before signal/Context.
 const executionMethods = {
@@ -792,7 +800,12 @@ const CompresserJobDoc = defineDoc<CompresserJobState>({
 		incidents: {},
 	}),
 });
-type AuxiliaryModel = { model: Model<Api>; apiKey?: string; headers?: Record<string, string>; registry?: Models };
+type AuxiliaryModel = {
+	model: Model<Api>;
+	apiKey?: string;
+	headers?: Record<string, string>;
+	registry?: Models;
+};
 const CompressorPolicy = CompresserPolicyDoc,
 	CompressorJob = CompresserJobDoc;
 const HistorianPolicyDoc = defineDoc<CompresserPolicy>({
@@ -1096,9 +1109,12 @@ async function createAuxiliarySession(
 					const source = definition.registry;
 					const stream: Provider["streamSimple"] = (_model, transcript, streamOptions) => {
 						raw.clear();
-						const incoming = source.streamSimple({...definition.model, maxTokens: input.cap}, transcript, {
-							...streamOptions, apiKey: undefined, headers: undefined,
-							maxRetries: 0, timeoutMs: input.timeoutMs,
+						const incoming = source.streamSimple({ ...definition.model, maxTokens: input.cap }, transcript, {
+							...streamOptions,
+							apiKey: undefined,
+							headers: undefined,
+							maxRetries: 0,
+							timeoutMs: input.timeoutMs,
 							onPayload: async (payload, model) => {
 								const adjusted = await streamOptions?.onPayload?.(payload, model);
 								input.check();
@@ -1112,7 +1128,7 @@ async function createAuxiliarySession(
 							for await (const event of incoming) {
 								if (event.type === "toolcall_start" || event.type === "toolcall_delta") {
 									const part = event.partial.content[event.contentIndex];
-									const value = raw.get(event.contentIndex) ?? {id:"", text:"", bytes:0};
+									const value = raw.get(event.contentIndex) ?? { id: "", text: "", bytes: 0 };
 									if (part?.type === "toolCall") value.id = part.id;
 									if (event.type === "toolcall_delta") {
 										value.bytes += Buffer.byteLength(event.delta, "utf8");
@@ -1127,30 +1143,45 @@ async function createAuxiliarySession(
 						return outgoing;
 					};
 					models.setProvider({
-						id:providerId, name:definition.model.name,
-						auth:{apiKey:{name:"Configured auxiliary model",resolve:async()=>({auth:{apiKey:"internal-forwarded"}})}},
-						getModels:()=>[{...definition.model, provider:providerId, maxTokens:input.cap}],
-						stream: () => {throw new Error("Governed auxiliary Conversations use streamSimple");}, streamSimple:stream,
-					});
-				} else models.setProvider(
-					createProvider({
 						id: providerId,
-						name: providerId,
-						baseUrl: definition.model.baseUrl,
+						name: definition.model.name,
 						auth: {
 							apiKey: {
-								name: "Host-approved auxiliary model",
-								resolve: async () => ({
-									auth: { apiKey: definition.apiKey, baseUrl: definition.model.baseUrl },
-								}),
+								name: "Configured auxiliary model",
+								resolve: async () => ({ auth: { apiKey: "internal-forwarded" } }),
 							},
 						},
-						api: { "openai-completions": providerApi },
-						models: [
-							{ ...definition.model, api: "openai-completions", provider: providerId, maxTokens: input.cap },
-						],
-					}),
-				);
+						getModels: () => [{ ...definition.model, provider: providerId, maxTokens: input.cap }],
+						stream: () => {
+							throw new Error("Governed auxiliary Conversations use streamSimple");
+						},
+						streamSimple: stream,
+					});
+				} else
+					models.setProvider(
+						createProvider({
+							id: providerId,
+							name: providerId,
+							baseUrl: definition.model.baseUrl,
+							auth: {
+								apiKey: {
+									name: "Host-approved auxiliary model",
+									resolve: async () => ({
+										auth: { apiKey: definition.apiKey, baseUrl: definition.model.baseUrl },
+									}),
+								},
+							},
+							api: { "openai-completions": providerApi },
+							models: [
+								{
+									...definition.model,
+									api: "openai-completions",
+									provider: providerId,
+									maxTokens: input.cap,
+								},
+							],
+						}),
+					);
 				const check = () => {
 					guard(key);
 					input.signal.throwIfAborted();
@@ -2159,6 +2190,15 @@ const ConversationDirectoryDoc = defineDoc<{ cwd: string | null }>({
 	checkpointWhen: () => true,
 	initial: () => ({ cwd: null }),
 });
+const ComposedProfileDoc = defineDoc<{ saved: JsonRepresentation<ConversationProfileWrite> | null }>({
+	kind: "pakka.composed-profile",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	checkpointWhen: () => true,
+	initial: () => ({ saved: null }),
+});
 const RuntimeDoc = defineDoc<RuntimeRecord>({
 	kind: "pakka.runtime",
 	version: 3,
@@ -2527,6 +2567,7 @@ interface ManagedState {
 	profileSelectionRoots: ReadonlyMap<string, string>;
 	explicitCwdRoots: boolean;
 	contextSources: readonly RuntimeContextSource[];
+	agentFacets: readonly AgentFacet[];
 	jobTasks: Map<string, { definition: RuntimeJobDefinition; task: ReturnType<typeof backendJobTask> }>;
 	state: Readonly<RuntimeRecord>;
 	closed: boolean;
@@ -2549,6 +2590,7 @@ export interface ManagedAdapterPort {
 	profileOptions(id: string): HostOptions;
 	optionsFor(ref: ConversationRef): Promise<HostOptions>;
 	configuration(ref: ConversationRef): Promise<ConversationConfiguration>;
+	composedProfile(ref: ConversationRef, check: () => void): Promise<ConversationProfileSnapshot>;
 	directoryRoots(profiles?: readonly string[]): readonly string[];
 	/** Native canonical selection roots fixed at startup, independent of legacy bootstrap spelling. */
 	directorySelectionRoots(profiles?: readonly string[]): readonly string[];
@@ -2633,7 +2675,8 @@ function prepareContextSources(
 				throw new Error("Invalid context source");
 			const row = source as Record<string, unknown>;
 			if (
-				Object.keys(row).some((key) => !["id", "version", "profiles", "render"].includes(key)) ||
+				Object.keys(row).some((key) => !["id", "version", "profiles", "render", "skillIds"].includes(key)) ||
+				(row.skillIds !== undefined && typeof row.skillIds !== "function") ||
 				typeof row.id !== "string" ||
 				!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(row.id) ||
 				ids.has(row.id) ||
@@ -2655,6 +2698,7 @@ function prepareContextSources(
 				version: Number(row.version),
 				profiles: Object.freeze([...row.profiles]),
 				render: (input: Parameters<RuntimeContextSource["render"]>[0]) => render(input),
+				...(row.skillIds ? { skillIds: row.skillIds as NonNullable<RuntimeContextSource["skillIds"]> } : {}),
 			});
 		}),
 	);
@@ -3457,7 +3501,12 @@ export class DurableAdapter {
 				? {
 						...structuredClone({ models: options.inference.models, policies: options.inference.policies }),
 						compresserSession: options.inference.compresserSession,
-						configured: options.inference.configured ? {models: options.inference.configured.models, policies: structuredClone(options.inference.configured.policies)} : undefined,
+						configured: options.inference.configured
+							? {
+									models: options.inference.configured.models,
+									policies: structuredClone(options.inference.configured.policies),
+								}
+							: undefined,
 					}
 				: undefined,
 		};
@@ -3662,11 +3711,15 @@ export class DurableAdapter {
 			for (const [id, profile] of profiles) {
 				const extension = DurableAdapter.#extension(profile, routes, id, agentFacets);
 				registry.install(extension);
+				registry.install(DurableAdapter.#extension(profile, routes, id, [], profileBaseName(id)));
 				extensions.set(id, extension);
 			}
 			for (const facet of agentFacets) {
+				const publish = () => registry.install(DurableAdapter.#configuredFacet(facet, routes));
+				publish();
 				facetSubscriptions.push(
 					agentFacetSource(facet).subscribe(() => {
+						publish();
 						for (const id of facet.profiles) {
 							const extension = DurableAdapter.#extension(profiles.get(id)!, routes, id, agentFacets);
 							registry.install(extension);
@@ -3839,6 +3892,7 @@ export class DurableAdapter {
 					profileSelectionRoots,
 					explicitCwdRoots: managedOptions.cwdRoots !== undefined,
 					contextSources,
+					agentFacets,
 					jobTasks,
 					state: savedRuntime!,
 					closed: false,
@@ -4037,11 +4091,56 @@ export class DurableAdapter {
 		});
 	}
 
+	static #registeredTool(
+		tool: NonNullable<HostOptions["tools"]>[number],
+		routes: Map<ConversationId, DurableAdapter>,
+	) {
+		return defineTool({
+			name: tool.name,
+			description: tool.description,
+			// The bootstrap tool schema is validated by Durable before execution.
+			parameters: tool.parameters as Schema,
+			execute: async (args, api, context) => {
+				const adapter = routes.get(api.conversationId);
+				if (!adapter || adapter.#disposed) throw new Error("Conversation authority is not bound");
+				const result = await adapter.#invokeExecutionTool(api, context, (invocation) =>
+					tool.execute(args as Record<string, unknown>, context.abortSignal, invocation),
+				);
+				return { output: [{ type: "text", text: result }] };
+			},
+		});
+	}
+	static #configuredFacet(facet: AgentFacet, routes: Map<ConversationId, DurableAdapter>) {
+		const name = profileFacetName(facet.id);
+		const status = facet.status();
+		if (status.phase !== "ready") return defineExtension({ name });
+		const source = agentFacetSource(facet);
+		const { definition } = source;
+		return defineExtension({
+			name,
+			tools: definition.tools.map((tool) =>
+				DurableAdapter.#registeredTool(
+					{
+						...tool,
+						execute(args, signal, scope) {
+							source.check(status.generation);
+							return tool.execute(args, signal, scope);
+						},
+					},
+					routes,
+				),
+			),
+			sections: definition.instructions
+				? [section("facet-" + definition.id, () => definition.instructions, { tag: false })]
+				: [],
+		});
+	}
 	static #extension(
 		options: HostOptions,
 		routes: Map<ConversationId, DurableAdapter>,
 		profile: string,
 		facets: readonly AgentFacet[],
+		name = profileExtensionName(profile),
 	) {
 		const active = facets
 			.filter((facet) => facet.profiles.includes(profile) && facet.status().phase === "ready")
@@ -4097,23 +4196,11 @@ export class DurableAdapter {
 			});
 		});
 		return defineExtension({
-			name: profile === "default" ? "pakka-core-extension" : "pakka-profile-" + profile,
+			name,
 			tools: [
 				...nativeTools,
 				...[...(options.tools ?? []), ...contributedTools].map((tool) =>
-					defineTool({
-						name: tool.name,
-						description: tool.description,
-						// SAFETY: bootstrap tool parameters are JSON Schema; Durable validates arguments before execute.
-						parameters: tool.parameters as Schema,
-						execute: async (args, api, context) => {
-							const adapter = resolveAdapter(api.conversationId);
-							const result = await adapter.#invokeExecutionTool(api, context, (invocation) =>
-								tool.execute(args as Record<string, unknown>, context.abortSignal, invocation),
-							);
-							return { output: [{ type: "text", text: result }] };
-						},
-					}),
+					DurableAdapter.#registeredTool(tool, routes),
 				),
 			],
 			sections: [
@@ -4159,8 +4246,23 @@ export class DurableAdapter {
 								check();
 								let result: unknown;
 								try {
+									const skillSelection = source.skillIds
+										? (
+												await currentAdapter.#harness.snapshot(
+													ComposedProfileDoc,
+													api.conversationId,
+													BACKGROUND_CONTEXT,
+												)
+											)?.saved?.values.skills
+										: undefined;
+									check();
 									result = await source.render(
-										Object.freeze({ target: ref, cwd, signal: context.abortSignal }),
+										Object.freeze({
+											target: ref,
+											cwd,
+											signal: context.abortSignal,
+											...(skillSelection !== undefined ? { skills: skillSelection } : {}),
+										}),
 									);
 								} catch {
 									throw new Error("Context source unavailable");
@@ -4494,6 +4596,50 @@ export class DurableAdapter {
 					model: options.model,
 					cwd: options.cwd,
 					...(options.models ? { thinkingLevel: options.thinkingLevel } : {}),
+				});
+			},
+			composedProfile: async (ref: ConversationRef, check: () => void) => {
+				checkAuthority(check);
+				const options = await this.#conversationOptions(ref);
+				const id = conversationId(ref.conversationId);
+				const conversation = await this.#harness.conversation(id, BACKGROUND_CONTEXT);
+				if (!conversation) throw new MutationDenied("Conversation is unavailable");
+				const agent = await conversation.agent(BACKGROUND_CONTEXT);
+				const saved =
+					(await this.#harness.snapshot(ComposedProfileDoc, id, BACKGROUND_CONTEXT))?.saved ?? null;
+				const managed = this.#managedReady();
+				const skills = [
+					...new Set(
+						(
+							await Promise.all(
+								managed.contextSources
+									.filter((source) => source.profiles.includes(ref.profile) && source.skillIds)
+									.map((source) => source.skillIds!(options.cwd)),
+							)
+						).flat(),
+					),
+				]
+					.sort()
+					.slice(0, 64);
+				const plugins = managed.agentFacets
+					.filter((facet) => facet.profiles.includes(ref.profile))
+					.map((facet) => ({ id: facet.id, available: facet.status().phase === "ready" }));
+				this.#validateReference(ref);
+				checkAuthority(check);
+				return copy({
+					saved,
+					skills,
+					plugins,
+					effective: {
+						model: options.model,
+						cwd: options.cwd,
+						thinkingLevel: options.thinkingLevel ?? null,
+						instructions: agent.instructions ?? "",
+						plugins: plugins
+							.filter(({ id, available }) => available && (saved?.values.plugins?.includes(id) ?? true))
+							.map(({ id }) => id),
+						skills: skills.filter((id) => saved?.values.skills?.includes(id) ?? true),
+					},
 				});
 			},
 			directoryRoots: (ids?: readonly string[]) => {
@@ -5083,7 +5229,10 @@ export class DurableAdapter {
 			maxAttempts: options.maxAttempts,
 		});
 		const policy = (plan: HistoricalPlan) => {
-			const selected = [...(this.#options.inference?.policies ?? []), ...(this.#options.inference?.configured?.policies ?? [])].find((p) => p.strategyId === plan.strategyId);
+			const selected = [
+				...(this.#options.inference?.policies ?? []),
+				...(this.#options.inference?.configured?.policies ?? []),
+			].find((p) => p.strategyId === plan.strategyId);
 			if (
 				!selected ||
 				(selected.modelKeys !== null && !selected.modelKeys.includes(plan.request.modelKey)) ||
@@ -5839,7 +5988,7 @@ export class DurableAdapter {
 				ref.sessionId !== this.#sessionId ||
 				![ref.sessionId, ref.key, ref.incarnation, ref.profile].every(validKey) ||
 				!selection ||
-				!["agent", "profile"].includes(selection.kind)
+				!["agent", "profile", "composed-profile"].includes(selection.kind)
 			)
 				throw new MutationDenied("Invalid original configuration identity");
 			try {
@@ -5847,7 +5996,10 @@ export class DurableAdapter {
 			} catch {
 				throw new MutationDenied("Invalid original Conversation identity");
 			}
-			if (selection.kind === "profile") {
+			if (selection.kind === "composed-profile") {
+				if (Object.keys(selection).sort().join(",") !== "change,kind" || !validProfileWrite(selection.change))
+					throw new MutationDenied("Invalid original composed Profile change");
+			} else if (selection.kind === "profile") {
 				if (Object.keys(selection).sort().join(",") !== "kind,profile" || !validKey(selection.profile))
 					throw new MutationDenied("Invalid original profile selection");
 			} else {
@@ -5882,7 +6034,11 @@ export class DurableAdapter {
 			if (doc.receipt)
 				throw new MutationDenied("Configuration request identity conflict; query the original");
 			doc.namespace = options.namespace;
-			doc.receipt = storedJson<CatalogConfigurationReceipt>({ original, ref, at: Date.now() });
+			doc.receipt = storedJson<JsonRepresentation<CatalogConfigurationReceipt>>({
+				original,
+				ref,
+				at: Date.now(),
+			});
 		};
 		const configurationReceipt = async (raw: CatalogConfigurationRequest, check: () => void) => {
 			this.#managedReady();
@@ -6460,6 +6616,102 @@ export class DurableAdapter {
 					throw error;
 				}
 			},
+			configureProfile: async (
+				ref: ConversationRef,
+				raw: ConversationProfileWrite,
+				check: () => void,
+				request: CatalogConfigurationIdentity,
+				expectedCwd?: string,
+			) => {
+				let committed = false;
+				try {
+					const original = configurationOriginal({
+						...request,
+						target: ref,
+						selection: { kind: "composed-profile", change: raw },
+					});
+					if (original.selection.kind !== "composed-profile")
+						throw new MutationDenied("Invalid Profile operation");
+					const { values, metadata } = original.selection.change;
+					checkAuthority(check);
+					validateRef(ref);
+					const to = conversationId(ref.conversationId);
+					const route = this.#routes.get(to);
+					if (!route || route.#disposed || route.#failedReason) throw new MutationDenied("Member not ready");
+					const managed = this.#managedReady();
+					const base = managed.profiles.get(ref.profile)!;
+					const model = values.model || base.model;
+					const thinking = values.thinkingLevel;
+					if (
+						(model && !this.#approvedModel(model)) ||
+						(thinking !== null && !this.#approvedThinking(model, thinking))
+					)
+						throw new MutationDenied("Profile model or Thinking level is incompatible");
+					const cwd = approvedDirectory(values.cwd ?? base.cwd, directoryRoots);
+					const checkDirectory = () => {
+						if (
+							(expectedCwd !== undefined && expectedCwd !== cwd) ||
+							approvedDirectory(values.cwd ?? base.cwd, directoryRoots) !== cwd
+						)
+							throw new MutationDenied("Directory changed");
+					};
+					const member = await this.#persist(async (tx) => {
+						const state = await mutableState(tx, check),
+							runtime = await tx.doc(RuntimeDoc);
+						const found = requireMember(state, ref);
+						if (
+							found.data.phase !== "active" ||
+							(await tx.doc(LiveDoc, to)).run ||
+							(await tx.doc(InboxDoc, to)).items.length
+						)
+							throw new MutationDenied("Configure requires active idle member");
+						checkAuthority(check);
+						checkDirectory();
+						const registry = this.#registry!.snapshot();
+						const permittedFacets = managed.agentFacets.filter((facet) =>
+							facet.profiles.includes(ref.profile),
+						);
+						const selected = values.plugins;
+						const names =
+							selected === null
+								? [profileExtensionName(ref.profile)]
+								: [
+										profileBaseName(ref.profile),
+										...permittedFacets
+											.filter((facet) => selected.includes(facet.id))
+											.map((facet) => profileFacetName(facet.id)),
+									];
+						await configure(tx, to, {
+							model: modelReference(base, model) ?? null,
+							thinkingLevel: thinking,
+							cwd,
+							instructions: values.instructions,
+							extensions: names.map((name) => registry.extension(name)!),
+						});
+						(await tx.doc(ConversationDirectoryDoc, to)).cwd = cwd;
+						(await tx.doc(ComposedProfileDoc, to)).saved = storedJson<
+							JsonRepresentation<ConversationProfileWrite>
+						>({ values, metadata });
+						const next = { ...ref, incarnation: randomUUID() };
+						await retainConfiguration(tx, original, next);
+						checkAuthority(check);
+						checkDirectory();
+						runtime.resources[ref.key] = next;
+						state.members[found.key]!.ref = next;
+						state.version++;
+						return storedJson<StoredMember>(state.members[found.key]);
+					});
+					committed = true;
+					route.#options = { ...route.#options, model, cwd, thinkingLevel: thinking ?? undefined };
+					route.#control.configurationChanged();
+					await route.refreshCache();
+					return member;
+				} catch (error) {
+					if (!committed && error instanceof MutationDenied)
+						throw new ConfigurationChangeRefusedError(error.message);
+					throw error;
+				}
+			},
 			configure: async (
 				ref: ConversationRef,
 				profileId: string,
@@ -6511,6 +6763,7 @@ export class DurableAdapter {
 							cwd,
 						});
 						(await tx.doc(ConversationDirectoryDoc, to)).cwd = null;
+						(await tx.doc(ComposedProfileDoc, to)).saved = null;
 						checkAuthority(check);
 						const next = { ...ref, incarnation: randomUUID(), profile: profileId };
 						await retainConfiguration(tx, original, next);
@@ -7471,13 +7724,15 @@ export class DurableAdapter {
 		if (fixed) return fixed;
 		const registry = this.#configuredModels();
 		if (!registry) return undefined;
-		const reference = modelReference({...this.#options, models: registry}, key);
+		const reference = modelReference({ ...this.#options, models: registry }, key);
 		const model = reference ? registry.getModel(reference.provider, reference.modelId) : undefined;
-		return model ? {model, registry} : undefined;
+		return model ? { model, registry } : undefined;
 	}
 	models(): readonly ModelDTO[] {
 		return copy([
-			...(this.#configuredModels()?.getModels() ?? []).map(model => modelDTO(model, `${encodeURIComponent(model.provider)}/${model.id}`, true)),
+			...(this.#configuredModels()?.getModels() ?? []).map((model) =>
+				modelDTO(model, `${encodeURIComponent(model.provider)}/${model.id}`, true),
+			),
 			...[...this.#inferenceModels].map(([key, { model }]) => ({
 				key,
 				model: model.id,
