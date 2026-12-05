@@ -339,6 +339,7 @@ export type WebUiCommand =
 	| { readonly op: "model-connections.lookup"; readonly original: ModelConfigurationChange }
 	| { readonly op: "model-reference.read"; readonly query: ModelReferenceQuery }
 	| { readonly op: "model-catalog.read"; readonly query: ModelCatalogQuery }
+	| { readonly op: "provider-models.list"; readonly provider: string }
 	| { readonly op: "model-catalog.refresh"; readonly provider?: string; readonly allowNetwork: boolean }
 	| { readonly op: "model-defaults.read" }
 	| { readonly op: "model-defaults.write"; readonly change: ModelDefaultsChange }
@@ -442,6 +443,7 @@ export interface WebUiResults extends NotebookResults {
 	};
 	"model-reference.read": { readonly kind: "model-reference"; readonly page: ModelReferencePage };
 	"model-catalog.read": { readonly kind: "model-catalog"; readonly page: ModelCatalogPage };
+	"provider-models.list": { readonly kind: "provider-models"; readonly provider: string; readonly ids: readonly string[] };
 	"model-catalog.refresh": {
 		readonly kind: "model-catalog-refresh";
 		readonly status: "ready" | "unavailable";
@@ -764,6 +766,10 @@ export function decodeWebUiCommand(command: unknown): WebUiCommand {
 				throw new Error("Invalid bounded model catalog query");
 			break;
 		}
+		case "provider-models.list":
+			shape(command, ["op", "provider"]);
+			if (!text(command.provider)) throw Error("Invalid provider ID");
+			break;
 		case "model-catalog.refresh":
 			shape(command, ["op", "allowNetwork"], ["provider"]);
 			if (
@@ -1039,6 +1045,12 @@ export function decodeWebUiResult(value: unknown): WebUiResult {
 			shape(value, ["kind", "receipt"]);
 			if (value.kind !== "model-defaults-operation" || value.receipt !== null)
 				decodeModelDefaultsReceipt(value.receipt);
+			break;
+		case "provider-models":
+			shape(value, ["kind", "provider", "ids"]);
+			if (!text(value.provider) || !Array.isArray(value.ids) || value.ids.length > 2048 ||
+				!value.ids.every(id => text(id)) || new Set(value.ids).size !== value.ids.length)
+				throw Error("Invalid provider model list");
 			break;
 		case "model-catalog-refresh":
 			shape(value, ["kind", "status"]);
