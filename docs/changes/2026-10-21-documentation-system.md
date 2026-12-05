@@ -13,4 +13,4 @@
 - 全部 delta：[project-documentation spec](../../openspec/changes/archive/2026-12-01-organize-project-documentation/specs/project-documentation/spec.md)。
 - 主 spec：该新 capability 尚未汇入主 specs；不把这项整理等同于产品验收。
 
-当前入口见 [OVERVIEW](../OVERVIEW.md)与 [state](../state/README.md)。实际移除项、外置备份、核验和恢复见[清理记录](../verification/DOCUMENTATION-CLEANUP.md)。
+当前入口见 [OVERVIEW](../OVERVIEW.md)与 [state](../state/)。实际移除项、外置备份、核验和恢复见[清理记录](../verification/DOCUMENTATION-CLEANUP.md)。

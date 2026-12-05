@@ -9,7 +9,7 @@ Pakka 是基于 Pi Durable 的 Agent 宿主与协作系统。在 shell 中运行
 - [MAS 应用指南](docs/guides/MAS-APPLICATION-API.md)：显式 loopback server、通用 `RuntimeContribution`、client token 和 CLI。
 - [API 参考](docs/reference/README.md)：Runtime、策略、MAS、Broker 与 WebUI 服务。
 - [领域独立仓库](docs/state/domain-repositories.md)：Dynamite、MAS DevPack、Memo、RSI 与 `pakka-webui` 的仓库边界与装配入口。
-- [预期声明](docs/state/README.md)：产品组成与跨模块契约。
+- [预期声明](docs/state/product.md)：产品组成与跨模块契约。
 
 ## 安装与构建
 
