@@ -4,9 +4,9 @@
 
 | 需要                         | 入口                                                                                                                                   |
 | ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| 当前预期与有效约定           | [state](state/README.md)                                                                                                               |
+| 当前预期与有效约定           | [state](state/)                                                                                                                        |
 | 当前工作和下一步             | [OVERVIEW](OVERVIEW.md)和所属 OpenSpec tasks，本地 `docs/.temp/active-plan.md`                                                         |
-| 形成/调整与完整 change＋spec | [changes 摘要](changes/README.md) → [OpenSpec](../openspec/changes/)                                                                   |
+| 形成/调整与完整 change＋spec | [changes 摘要](changes/) → [OpenSpec](../openspec/changes/)                                                                            |
 | 本机登录、备份、恢复与升级   | [本机维护指南](guides/LOCAL-MAINTENANCE.md)                                                                                            |
 | 使用工作台与领域独立仓库     | [WebUI](guides/WEBUI-GUIDE.md)、[领域独立仓库](state/domain-repositories.md)                                                           |
 | 装配 headless 应用           | [应用配置](guides/MAS-APPLICATION-API.md)、[支持边界](guides/MAS-PRODUCT-SUPPORT.md)                                                   |

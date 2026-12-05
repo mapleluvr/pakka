@@ -4,15 +4,11 @@
 
 Pakka 维护版本固定的 Pi Durable 源补丁与可安装归档。补丁为 generation 提供明确的策略拒绝及请求级检查，为持久档案提供小元数据与连续字节范围读取，并通过独立 reader 观察现存 SQLite 的保存状态。
 
-| 版本与角色 | 固定输入 | 归档与身份 |
-| --- | --- | --- |
-| 生产依赖 `1.7.0-pakka.1` | [baseline](../../patches/pi-durable/1.7.0-pakka.1/baseline.json)、[source patch](../../patches/pi-durable/1.7.0-pakka.1/source.patch)、[构建锁](../../patches/pi-durable/1.7.0-pakka.1/build-lock.json) | [安装包](../../packages/agent/vendor/earendil-works-pi-durable-1.7.0-pakka.1.tgz)、[artifact](../../patches/pi-durable/1.7.0-pakka.1/artifact.json) |
+生产补丁由 [agent package.json](../../packages/agent/package.json) 的精确 vendor 依赖选择，公开依赖 cohort 由[根清单](../../package.json)与锁文件固定。[版本选择器](../../scripts/durable-patch-version.mjs)供构建和默认 `npm run check` 共用。
 
-已退役的历史补丁基线（`1.0.3-pakka.1`、`1.4.0-pakka.1`–`1.4.0-pakka.4`）的固定身份与演进记录保存在追加式[兼容性账本](../PI-DURABLE-COMPATIBILITY.md)。
+对应的 [patch 版本目录](../../patches/pi-durable/)保存 baseline、source.patch、build-lock.json、artifact.json 与使用说明：baseline 固定上游 commit，artifact 固定源码差异、构建锁和安装归档的 SHA-256。历史身份与演进留在追加式[兼容性账本](../PI-DURABLE-COMPATIBILITY.md)。
 
-各 baseline 固定上游 release、commit 与下游版本；artifact 记录源补丁、构建锁和归档的 SHA-256。生产补丁的公开依赖 cohort 为 pi-ai、Chord、pi-codemode、pi-telemetry `1.7.0`。
-
-生产选择由根及 agent 的 package.json/lock 绑定；`pack:agent` 在独立 staging 安装并捆绑所选实现，向仓库外消费者提供精确的下游依赖。生产 cohort 为 Pi AI/Chord/Telemetry 1.7.0 与 Durable 1.7.0-pakka.1；adapter 使用显式 checkpoint、持久任务 timer 和工具 output 契约，Schema 类型从公开 pi-schema 入口取得。业务 Session 与 Compresser 各自使用 SQLite、WAL/FULL；领域工作与恢复关系见[持久化声明](dynamite-persistence.md)。
+`pack:agent` 在独立 staging 安装并捆绑所选实现，向仓库外消费者提供精确的下游依赖。adapter 使用显式 checkpoint、持久任务 timer 和工具 output 契约，Schema 类型从公开 pi-schema 入口取得。业务 Session 与 Compresser 各自使用 SQLite、WAL/FULL；领域工作与恢复关系见[持久化声明](dynamite-persistence.md)。
 
 ## 生成拒绝与请求检查
 
@@ -27,7 +23,7 @@ checks 具有请求/attempt 作用域，保存在执行中的回调链。恢复�
 
 普通扩展异常沿 Durable 的 report-and-skip 路径处理；策略拒绝由 block 或 check 表达。取消及独立的模型/存储异常沿各自契约处理。[Runtime](runtime.md)维护 Host、authority 与 unknown 的跨模块关系。
 
-主模型由可信宿主提供的 Pi Models／目录选择 provider、模型与真实能力；显式旧配置保留原 OpenAI-completions 接缝。原生自动重试和自动压缩处于关闭状态，受控上下文策略由 [Runtime](runtime.md)及所属策略管理。辅助 inference 使用各自的 allowlist、预算及 pre-payload source guard。
+主模型由可信宿主提供的 Pi Models／目录选择 provider、模型与真实能力；显式旧配置保留原 OpenAI-completions 接缝。原生自动重试和自动压缩处于关闭状态，受控上下文策略由 [Runtime](runtime.md)及所属策略管理。辅助 inference 使用各自的 allowlist、预算及 pre-payload source guard。provider transport retry 位于 payload 回调之后；启用重试的组合须另行验证逐请求 guard，当前装配以禁用自动重试维持检查边界。
 
 ## 字节档案读取
 
@@ -35,7 +31,7 @@ checks 具有请求/attempt 作用域，保存在执行中的回调链。恢复�
 
 范围按持久 JSON 编码计量，不按解码后的文本字符计量。SQLite 的 JavaScript 编码字节缓存以 32 MiB LRU 为界，加一个串行取得的行和有界 header；更大记录继续按范围读取。后端原生临时工作仍可能依赖单条记录大小。
 
-Pakka 在适配器内持有这项可信原生能力，在预览与详情请求中检查原资源、内容版本、来源和有效 read 权限，并在等待后重验。读取、模型执行上下文和浏览器 DOM 各自计量。详细接口、能力缺失和重建方式见[生产补丁说明](../../patches/pi-durable/1.7.0-pakka.1/README.md)与[观察声明](conversation-observation.md)。
+Pakka 在适配器内持有这项可信原生能力，在预览与详情请求中检查原资源、内容版本、来源和有效 read 权限，并在等待后重验。读取、模型执行上下文和浏览器 DOM 各自计量。详细接口、能力缺失和重建方式见[所选补丁目录](../../patches/pi-durable/)与[观察声明](conversation-observation.md)。
 
 ## 原生只读历史
 
@@ -45,7 +41,7 @@ reader 的返回能力只有读取。缺文件、不兼容 schema 或错误来�
 
 ## 执行环境接缝
 
-Pakka 通过 1.7.0 的公开 `HarnessOptions.env`、`ExecutionEnv`、`NodeExecutionEnv` 和 `/tools` 接入[执行环境](execution-environment.md)。执行配置与中性 driver 由宿主提供，原生对象保留在 adapter；合作工具接收 invocation 绑定的能力。配置的环境无法取得时，adapter 返回显式 block，由本页的原生事务结算处理。普通 hook/env 异常的 report-and-continue 不作为强制门禁。
+Pakka 通过所选版本的公开 `HarnessOptions.env`、`ExecutionEnv`、`NodeExecutionEnv` 和 `/tools` 接入[执行环境](execution-environment.md)。执行配置与中性 driver 由宿主提供，原生对象保留在 adapter；合作工具接收 invocation 绑定的能力。配置的环境无法取得时，adapter 返回显式 block，由本页的原生事务结算处理。普通 hook/env 异常的 report-and-continue 不作为强制门禁。
 
 该接缝使用上述公开 API。源补丁负责 generation block/check/settlement；执行驱动、工具装配与插件承载属于宿主和 adapter 的能力。
 
@@ -66,11 +62,11 @@ node scripts/verify-durable-patch.mjs
 
 1. 核对 checkout HEAD 与 baseline commit。
 2. 从该 commit 导出源码，在隔离 Git 根检查并应用 source.patch。
-3. 按构建锁执行 `npm ci --ignore-scripts`，使用同 cohort 的公开依赖编译并运行 baseline 所列回归。1.7.0 的 JSONC 配置由锁定 parser 解析。
+3. 按构建锁执行 `npm ci --ignore-scripts`，使用同 cohort 的公开依赖编译并运行 baseline 所列回归。JSONC 配置由锁定 parser 解析。
 4. 生产归档在独立 npm project 中以公开 exports/compiled dist 运行本地 HTTP、EntryArchive 和 Reader 消费者。
 5. 将归档与身份清单写入所属版本目录。原 checkout 和已安装依赖保持各自内容。
 
-[完整性脚本](../../scripts/verify-durable-patch.mjs)按所选版本核对归档、源补丁和构建锁。详细命令见[生产补丁说明](../../patches/pi-durable/1.7.0-pakka.1/README.md)。
+[完整性脚本](../../scripts/verify-durable-patch.mjs)按所选版本核对归档、源补丁和构建锁。详细命令见[所选补丁目录](../../patches/pi-durable/)。
 
 ## 回归与记录
 
