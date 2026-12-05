@@ -99,6 +99,14 @@ Agent 贡献由可信启动明确批准 profiles，以 pi-durable 的公开 Regi
 
 页面结构、菜单位置和视觉交互见[前端声明](frontend.md)。服务 schema、请求身份、期限与权限由[WebUI 开发契约](../development/WEBUI-DEVELOPMENT.md)及公开 exports 维护；独立前端/插件契约见[独立 WebUI 场景](../../openspec/changes/plan-independent-webui/specs/independent-webui/spec.md)，采用来路与实施安排见[分仓规划](../changes/independent-webui.md)。
 
+## Agent Presets 与 Conversation Profile
+
+`agent-presets` 管理节点级版本化模板。全局目录写入要求节点管理权限，从 Fork 提升还要求管理源 Conversation。单次批量变更使用预期版本并原子发布，原请求可查询提交结果。Portable JSON schema 为 `pakka.agent-preset.v1`，可省略 cwd。
+
+`conversation-profile` 在 Workspace 身份和当前管理权限下保存模型、Thinking、目录、指令、Agent facets 与 Skills。Runtime 校验模型、目录和能力，通过同一事务保存期望配置、修改当前 Conversation 并记录回执。配置生成新的 Conversation incarnation，原 Session 与 Conversation ID 继续使用。可选插件或 Skill 不可用时保留期望选择，执行使用可用部分。模型、Thinking 或目录不兼容时保留原执行配置。
+
+追加模式具有来源版本和本地覆盖。节点保存新版本后尝试同步已加载的空闲对话，尚未同步的对话在获准读取 Profile 时再尝试。无重叠字段继承新值，重叠字段保留对话值并等待审阅。删除模板时保留对话快照并转为 Fork。Fork 冻结来源版本，切回追加时保留当前期望值并以来源最新版本计算覆盖。旧节点继续公布既有对话配置能力。
+
 ## 领域场景
 
 | 主题                                                                                 | 维护位置                                                                                                                          |

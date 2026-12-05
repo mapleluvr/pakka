@@ -7,6 +7,8 @@ import {
 	type ConversationConfigurationRequest,
 	type ConversationConfigurationReceipt,
 	type ConversationConfigurationView,
+	type ProfileChange,
+	type ProfileReceipt,
 } from "@pakka/protocol/webui";
 
 export class PocketConfigurationRefused extends Error {
@@ -36,6 +38,7 @@ import type {
 	JsonObject,
 	ConversationConfigurationChange,
 	ConversationConfiguration,
+	ConversationProfileSnapshot,
 } from "@pakka/agent";
 import type { PocketAuthority, PocketPeople, PocketPermission, PocketPerson } from "./pocket-people.ts";
 import {
@@ -119,6 +122,13 @@ export interface PocketConfiguration {
 export interface PocketWorkspaceClient {
 	configuration(ref: ConversationRef): Promise<PocketConfiguration>;
 	configurationOptions(ref: ConversationRef): Promise<ConversationConfigurationView>;
+	composedProfile?(ref: ConversationRef, check: () => void): Promise<ConversationProfileSnapshot>;
+	profileDirectoryAllowed?(ref: ConversationRef, desired: string | null, check: () => void): Promise<boolean>;
+	composedProfileOperation?(
+		change: ProfileChange,
+		check: () => void,
+		lookupOnly: boolean,
+	): Promise<ProfileReceipt | null>;
 	changeConfiguration(
 		original: ConversationConfigurationRequest,
 		check?: () => void,
@@ -846,8 +856,102 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 					throw error;
 				}
 			};
+			const profileAuthority = (ref: ConversationRef, extra: () => void) => () => {
+				extra();
+				try {
+					check("manage", ref);
+					profileCheck(ref.profile);
+				} catch {
+					throw new PocketConfigurationRefused("FORBIDDEN");
+				}
+			};
+			const ownProfile = async (ref: ConversationRef, authorize: () => void, historical: boolean) => {
+				authorize();
+				const snapshot = await catalog.snapshot();
+				authorize();
+				const row = snapshot.members.find(
+					(row) => row.data.kind === "pocket-workspace" && sameResource(row.ref, ref),
+				);
+				if (!row) throw new PocketConfigurationRefused("UNSUPPORTED");
+				if (!historical && !sameRef(row.ref, ref)) throw new PocketConfigurationRefused("CONFLICT");
+			};
+			const resolveProfileDirectory = async (ref: ConversationRef, desired: string | null) => {
+				const cwd =
+					desired === null ? await profileDirectory(ref.profile) : await resolveDirectory(desired, roots());
+				if (!directoryWithin(cwd, runtime.directorySelectionRoots()))
+					throw new Error("Directory is outside the Runtime roots");
+				return cwd;
+			};
 			return Object.freeze({
 				configuration,
+				composedProfile: async (ref: ConversationRef, extra: () => void) => {
+					const authorize = profileAuthority(ref, extra);
+					await ownProfile(ref, authorize, false);
+					const result = await runtime.composedProfile(ref, authorize);
+					authorize();
+					return result;
+				},
+				profileDirectoryAllowed: async (ref: ConversationRef, desired: string | null, extra: () => void) => {
+					const authorize = profileAuthority(ref, extra);
+					authorize();
+					const allowed = await resolveProfileDirectory(ref, desired).then(
+						() => true,
+						() => false,
+					);
+					authorize();
+					return allowed;
+				},
+				composedProfileOperation: (original: ProfileChange, extra: () => void, lookupOnly: boolean) =>
+					serial(async () => {
+						const { target, requestId, profile } = original;
+						const authorize = profileAuthority(target, extra);
+						await ownProfile(target, authorize, lookupOnly);
+						const actorId = current().id;
+						const change = {
+							values: profile.desired,
+							metadata: {
+								mode: profile.mode,
+								source: {
+									id: profile.source.id,
+									revision: profile.source.revision,
+									values: { ...profile.source.values },
+								},
+								conflicts: profile.conflicts.map(({ field, fromRevision }) => ({ field, fromRevision })),
+							},
+						};
+						const selection = { kind: "composed-profile" as const, change };
+						const identity = { requestId, principal: actorId };
+						if (!lookupOnly) {
+							let cwd: string;
+							try {
+								cwd = await resolveProfileDirectory(target, profile.desired.cwd);
+							} catch {
+								authorize();
+								throw new PocketConfigurationRefused("FORBIDDEN");
+							}
+							try {
+								await catalog.configureProfile(
+									target,
+									change,
+									() => {
+										authorize();
+										if (!directoryWithin(cwd, roots())) denied();
+									},
+									identity,
+									cwd,
+								);
+							} catch (error) {
+								if (error instanceof ConfigurationChangeRefusedError)
+									throw new PocketConfigurationRefused("CONFLICT");
+								throw error;
+							}
+						}
+						const receipt = await catalog.configurationReceipt({ ...identity, target, selection }, authorize);
+						authorize();
+						if (receipt) return { actorId, original, ref: receipt.ref, at: receipt.at };
+						if (lookupOnly) return null;
+						throw new Error("Profile write unconfirmed");
+					}),
 				configurationOptions: async (ref: ConversationRef) => {
 					const selected = await configuration(ref),
 						authorize = () => check("read", ref);

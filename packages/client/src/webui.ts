@@ -1,11 +1,8 @@
-import {
-	deviceTransport,
-	remoteTransportMode,
-	validateTransportOptions,
-} from "./device-transport.ts";
+import { deviceTransport, remoteTransportMode, validateTransportOptions } from "./device-transport.ts";
 import {
 	decodeWebUiRequest,
 	notebookIntent,
+	presetIntent,
 	matchesSessionBudgetReceipt,
 	matchesPeopleReceipt,
 	matchesConversationConfigurationReceipt,
@@ -42,6 +39,12 @@ const kinds: { readonly [K in keyof WebUiResults]: WebUiResults[K]["kind"] } = {
 	"conversation-configuration.read": "conversation-configuration",
 	"conversation-configuration.write": "conversation-configuration-receipt",
 	"conversation-configuration.lookup": "conversation-configuration-operation",
+	"conversation-profile.read": "conversation-profile",
+	"conversation-profile.write": "conversation-profile-receipt",
+	"conversation-profile.lookup": "conversation-profile-operation",
+	"agent-presets.read": "agent-presets",
+	"agent-presets.write": "agent-presets-receipt",
+	"agent-presets.lookup": "agent-presets-operation",
 	"people.settings": "people-settings",
 	"people.write": "people-receipt",
 	"people.lookup": "people-operation",
@@ -146,6 +149,39 @@ function correlate(command: WebUiCommand, result: WebUiResult, personId: string 
 			return false;
 		return (
 			result.receipt === null || matchesConversationConfigurationReceipt(result.receipt, original, personId)
+		);
+	}
+	if (command.op === "conversation-profile.read" && result.kind === "conversation-profile") {
+		const ref = result.view.target;
+		const { target } = command;
+		return (
+			ref.sessionId === target.sessionId &&
+			ref.conversationId === target.conversationId &&
+			ref.key === target.key &&
+			ref.profile === target.profile
+		);
+	}
+	if (command.op === "conversation-profile.write" || command.op === "conversation-profile.lookup") {
+		const original = command.op === "conversation-profile.write" ? command.change : command.original;
+		if (
+			result.kind === "conversation-profile-operation" &&
+			(result.actorId !== personId || presetIntent(result.original) !== presetIntent(original))
+		)
+			return false;
+		if (result.kind !== "conversation-profile-operation" && result.kind !== "conversation-profile-receipt")
+			return false;
+		return (
+			result.receipt === null ||
+			(result.receipt.actorId === personId &&
+				presetIntent(result.receipt.original) === presetIntent(original))
+		);
+	}
+	if (command.op === "agent-presets.write" || command.op === "agent-presets.lookup") {
+		const original = command.op === "agent-presets.write" ? command.change : command.original;
+		return (
+			(result.kind === "agent-presets-receipt" || result.kind === "agent-presets-operation") &&
+			result.actorId === personId &&
+			presetIntent(result.original) === presetIntent(original)
 		);
 	}
 	if (command.op === "people.write" || command.op === "people.lookup") {

@@ -1,4 +1,9 @@
-export type { ProviderAccount, ProviderCommand, ProviderFlow, ProviderResult } from './webui-provider-auth.ts';
+export type {
+	ProviderAccount,
+	ProviderCommand,
+	ProviderFlow,
+	ProviderResult,
+} from "./webui-provider-auth.ts";
 import { identity } from "./index.ts";
 import {
 	checkModelReferencePage,
@@ -18,6 +23,19 @@ export type {
 	ModelReferencePage,
 	ModelReferenceQuery,
 } from "./webui-model-reference.ts";
+export * from "./webui-presets.ts";
+import {
+	decodeProfileChange,
+	decodePresetChange,
+	checkPresetCatalog,
+	checkConversationProfileView,
+	checkProfileReceipt,
+	type ProfileChange,
+	type ProfileReceipt,
+	type PresetCatalog,
+	type PresetChange,
+	type ConversationProfileView,
+} from "./webui-presets.ts";
 import {
 	decodeConversationConfigurationView,
 	decodeConversationConfigurationRequest,
@@ -301,6 +319,12 @@ export type WebUiCommand =
 	| { readonly op: "conversation-configuration.read"; readonly target: AgentRef }
 	| { readonly op: "conversation-configuration.write"; readonly change: ConversationConfigurationRequest }
 	| { readonly op: "conversation-configuration.lookup"; readonly original: ConversationConfigurationRequest }
+	| { readonly op: "conversation-profile.read"; readonly target: AgentRef }
+	| { readonly op: "conversation-profile.write"; readonly change: ProfileChange }
+	| { readonly op: "conversation-profile.lookup"; readonly original: ProfileChange }
+	| { readonly op: "agent-presets.read" }
+	| { readonly op: "agent-presets.write"; readonly change: PresetChange }
+	| { readonly op: "agent-presets.lookup"; readonly original: PresetChange }
 	| { readonly op: "people.settings" }
 	| { readonly op: "people.write"; readonly change: PeopleChange }
 	| { readonly op: "people.lookup"; readonly original: PeopleChange }
@@ -366,6 +390,32 @@ export interface WebUiResults extends NotebookResults {
 		readonly actorId: string;
 		readonly original: ConversationConfigurationRequest;
 		readonly receipt: ConversationConfigurationReceipt | null;
+	};
+	"conversation-profile.read": {
+		readonly kind: "conversation-profile";
+		readonly view: ConversationProfileView;
+	};
+	"conversation-profile.write": {
+		readonly kind: "conversation-profile-receipt";
+		readonly receipt: ProfileReceipt;
+	};
+	"conversation-profile.lookup": {
+		readonly kind: "conversation-profile-operation";
+		readonly actorId: string;
+		readonly original: ProfileChange;
+		readonly receipt: ProfileReceipt | null;
+	};
+	"agent-presets.read": { readonly kind: "agent-presets"; readonly catalog: PresetCatalog };
+	"agent-presets.write": {
+		readonly kind: "agent-presets-receipt";
+		readonly actorId: string;
+		readonly original: PresetChange;
+	};
+	"agent-presets.lookup": {
+		readonly kind: "agent-presets-operation";
+		readonly actorId: string;
+		readonly original: PresetChange;
+		readonly committed: boolean;
 	};
 	"people.settings": { readonly kind: "people-settings"; readonly settings: PeopleSettings };
 	"people.write": { readonly kind: "people-receipt"; readonly receipt: PeopleReceipt };
@@ -648,6 +698,27 @@ export function decodeWebUiCommand(command: unknown): WebUiCommand {
 			shape(command, ["op", "original"]);
 			decodeConversationConfigurationRequest(command.original);
 			break;
+		case "conversation-profile.read":
+			shape(command, ["op", "target"]);
+			decodeTarget(command.target);
+			break;
+		case "conversation-profile.write":
+		case "conversation-profile.lookup": {
+			const key = command.op === "conversation-profile.write" ? "change" : "original";
+			shape(command, ["op", key]);
+			decodeProfileChange(command[key]);
+			break;
+		}
+		case "agent-presets.read":
+			shape(command, ["op"]);
+			break;
+		case "agent-presets.write":
+		case "agent-presets.lookup": {
+			const key = command.op === "agent-presets.write" ? "change" : "original";
+			shape(command, ["op", key]);
+			decodePresetChange(command[key]);
+			break;
+		}
 		case "people.write":
 			shape(command, ["op", "change"]);
 			decodePeopleChange(command.change);
@@ -869,6 +940,39 @@ export function decodeWebUiResult(value: unknown): WebUiResult {
 			if (!identity(value.actorId)) throw new Error("Invalid configuration actor");
 			decodeConversationConfigurationRequest(value.original);
 			if (value.receipt !== null) decodeConversationConfigurationReceipt(value.receipt);
+			break;
+		case "conversation-profile":
+			shape(value, ["kind", "view"]);
+			checkConversationProfileView(value.view);
+			break;
+		case "conversation-profile-receipt":
+			shape(value, ["kind", "receipt"]);
+			checkProfileReceipt(value.receipt);
+			break;
+		case "conversation-profile-operation":
+			shape(value, ["kind", "actorId", "original", "receipt"]);
+			if (!identity(value.actorId)) throw new Error("Invalid Profile actor");
+			decodeProfileChange(value.original);
+			if (value.receipt !== null) checkProfileReceipt(value.receipt);
+			break;
+		case "agent-presets":
+			shape(value, ["kind", "catalog"]);
+			checkPresetCatalog(value.catalog);
+			break;
+		case "agent-presets-receipt":
+		case "agent-presets-operation":
+			shape(
+				value,
+				value.kind === "agent-presets-receipt"
+					? ["kind", "actorId", "original"]
+					: ["kind", "actorId", "original", "committed"],
+			);
+			if (
+				!identity(value.actorId) ||
+				(value.kind === "agent-presets-operation" && typeof value.committed !== "boolean")
+			)
+				throw new Error("Invalid Preset operation");
+			decodePresetChange(value.original);
 			break;
 		case "people-settings":
 			shape(value, ["kind", "settings"]);
