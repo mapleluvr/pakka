@@ -362,6 +362,18 @@ export async function createManagedSessions(options: {
 				navigation,
 				configuration: (ref) => clientFor(actor, ref).configuration(ref),
 				configurationOptions: (ref) => clientFor(actor, ref).configurationOptions(ref),
+				composedProfile: (ref, check) => {
+					const client = clientFor(actor, ref);
+					if (!client.composedProfile) throw new Error("Profile unsupported");
+					return client.composedProfile(ref, check);
+				},
+				profileDirectoryAllowed: (ref, desired, check) =>
+					clientFor(actor, ref).profileDirectoryAllowed!(ref, desired, check),
+				composedProfileOperation: (change, check, lookupOnly) => {
+					const client = clientFor(actor, change.target);
+					if (!client.composedProfileOperation) throw new Error("Profile unsupported");
+					return client.composedProfileOperation(change, check, lookupOnly);
+				},
 				changeConfiguration: (original, check) =>
 					clientFor(actor, original.target).changeConfiguration(original, check),
 				configurationReceipt: (original, check) =>

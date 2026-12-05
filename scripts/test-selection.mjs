@@ -7,6 +7,7 @@ const core = new Set([
 	"scripts/test/durable-patch-selection.test.mjs",
 	"packages/protocol/test/codec.test.ts",
 	"packages/protocol/test/webui-assets.test.ts",
+	"packages/protocol/test/webui-presets.test.ts",
 	"packages/protocol/test/session-recovery.test.ts",
 	"packages/protocol/test/observation-patch.test.ts",
 	"packages/client/test/session-recovery.test.ts",
@@ -77,6 +78,7 @@ const lightFiles = new Set([
 	"packages/protocol/test/preview-content.test.ts",
 	"packages/protocol/test/session-recovery.test.ts",
 	"packages/protocol/test/webui-assets.test.ts",
+	"packages/protocol/test/webui-presets.test.ts",
 ]);
 export function light(file) {
 	return lightFiles.has(file);
@@ -105,6 +107,7 @@ const scopes = {
 		f.startsWith("packages/protocol/") ||
 		f === "packages/agent/test/stored-history.test.ts" ||
 		f === "packages/agent/test/conversation-preview.test.ts" ||
+		f === "packages/agent/test/conversation-profile.test.ts" ||
 		f === "packages/agent/test/agent-facet.test.ts" ||
 		f === "packages/agent/test/runtime-configuration.test.ts" ||
 		// Lifecycle/configured-inference use real Pi/SQLite and remain heavy.
