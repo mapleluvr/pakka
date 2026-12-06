@@ -1,6 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
 import { networkInterfaces } from "node:os";
-import QRCode from "qrcode";
 import type { PocketSession } from "@pakka/server/pocket";
 
 export function nodeEndpoints(origin: string, host: string, port: number, proxied: boolean) {
@@ -37,7 +36,7 @@ export class NodePairs {
 				pairToken: token,
 				expiresAt,
 				endpoints,
-				qrDataUri: await QRCode.toDataURL(uri.href),
+				qrDataUri: await (await import("qrcode")).default.toDataURL(uri.href),
 			};
 		} catch (error) {
 			this.pending.delete(key);

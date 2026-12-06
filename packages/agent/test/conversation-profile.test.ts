@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createAgentFacet, createRuntime } from "../src/index.ts";
+import {
+	createAgentFacet,
+	createRuntime,
+	ModelCatalogUnavailableError,
+	type ModelCatalogReadiness,
+} from "../src/index.ts";
 import { runtimeFixture } from "./runtime-fixture.ts";
 
 test("a composed Profile changes actual instructions, facets and Skills, retaining its receipt across reopen", async () => {
@@ -74,5 +79,48 @@ test("a composed Profile changes actual instructions, facets and Skills, retaini
 	} finally {
 		await runtime.close();
 		await m.f.close();
+	}
+});
+
+test("composed Profile admission prepares a cold catalog, refuses unavailable models and preserves receipt identity", async () => {
+	let readiness: ModelCatalogReadiness = "ready";
+	let prepared = 0;
+	let available = false;
+	const m = await runtimeFixture({
+		modelCatalogReadiness: () => readiness,
+		prepareModels: async () => {
+			prepared++;
+			readiness = available ? "ready" : "unavailable";
+			return readiness;
+		},
+	});
+	try {
+		const allow = () => {};
+		const catalog = m.runtime.catalog({ namespace: "cold-profile", maxPending: 4 });
+		const [member] = await catalog.enroll(
+			[{ key: "worker", profile: "default", data: { phase: "active" } }],
+			allow,
+		);
+		const target = member!.ref;
+		const initial = await m.runtime.composedProfile(target, allow);
+		const change = { values: { ...initial.effective, instructions: "COLD-PROFILE" }, metadata: {} };
+		const request = { principal: "operator", requestId: "cold-profile-write" };
+		const original = { ...request, target, selection: { kind: "composed-profile" as const, change } };
+		readiness = "preparing";
+		prepared = 0;
+		await assert.rejects(
+			catalog.configureProfile(target, change, allow, request),
+			ModelCatalogUnavailableError,
+		);
+		assert.equal(prepared, 1);
+		assert.equal(await catalog.configurationReceipt(original, allow), null);
+		available = true;
+		readiness = "preparing";
+		const next = await catalog.configureProfile(target, change, allow, request);
+		assert.equal(prepared, 2);
+		assert.deepEqual((await catalog.configurationReceipt(original, allow))?.ref, next.ref);
+		assert.equal(m.f.requests.length, 0);
+	} finally {
+		await m.close();
 	}
 });

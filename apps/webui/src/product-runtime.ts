@@ -1,4 +1,5 @@
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import {
 	createLocalExecutionEnvironment,
 	type ExecutionConfiguration,
@@ -8,7 +9,17 @@ import { realpath, stat } from "node:fs/promises";
 import type { PocketProductOptions } from "./bootstrap.ts";
 import { openProductModels } from "./product-models.ts";
 import { localResources } from "./product-resources.ts";
-import {assembleBuiltInExtensions} from "./builtin-extensions.ts";
+import { assembleBuiltInExtensions } from "./builtin-extensions.ts";
+
+function defaultAgentDir(): string {
+	const envDir = process.env.PI_CODING_AGENT_DIR;
+	if (envDir) {
+		if (envDir === "~") return homedir();
+		if (envDir.startsWith("~/") || envDir.startsWith("~\\")) return join(homedir(), envDir.slice(2));
+		return envDir;
+	}
+	return join(homedir(), ".pi", "agent");
+}
 
 /** Local tools retain the operator's OS access. This is environment hygiene, not a sandbox. */
 function localExecution(readOnly: boolean): ExecutionConfiguration {
@@ -69,11 +80,12 @@ export async function createLocalProduct(options: {
 	readonly cwd: string;
 	readonly dataDir: string;
 	readonly agentDir?: string;
+	readonly deferModels?: boolean;
 }): Promise<PocketProductOptions> {
 	const cwd = await realpath(options.cwd);
 	if (!(await stat(cwd)).isDirectory()) throw new Error("Local workspace directory is unavailable");
-	const agentDir = options.agentDir ?? getAgentDir();
-	const modelConfiguration = await openProductModels({ cwd, agentDir });
+	const agentDir = options.agentDir ?? defaultAgentDir();
+	const modelConfiguration = await openProductModels({ cwd, agentDir, defer: options.deferModels });
 	const defaults = modelConfiguration.defaults();
 	return assembleBuiltInExtensions({
 		owner: "Owner",
@@ -83,6 +95,8 @@ export async function createLocalProduct(options: {
 			cwd,
 			dataDir: options.dataDir,
 			models: modelConfiguration.models,
+			prepareModels: modelConfiguration.ensureReady,
+			modelCatalogReadiness: modelConfiguration.readiness,
 			model: defaults.model ?? "",
 			thinkingLevel: defaults.thinkingLevel,
 			execution: localExecution(false),

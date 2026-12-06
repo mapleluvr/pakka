@@ -45,12 +45,24 @@ export async function loadWebUiAssets(input: WebUiArtifactSource): Promise<Loade
 	if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink())
 		throw new Error("Frontend artifact directory must be a regular directory");
 	const root = await realpath(directory);
+	const verifiedDirs = new Map<string, Promise<void>>();
+	function ensurePlainDir(relDir: string): Promise<void> {
+		const cached = verifiedDirs.get(relDir);
+		if (cached) return cached;
+		const promise = (async () => {
+			const slash = relDir.lastIndexOf("/");
+			if (slash > 0) await ensurePlainDir(relDir.slice(0, slash));
+			if ((await lstat(join(root, relDir))).isSymbolicLink())
+				throw new Error("Frontend asset links are refused");
+		})();
+		verifiedDirs.set(relDir, promise);
+		return promise;
+	}
 	async function bytes(path: string, max: number): Promise<Buffer> {
-		let current = root;
-		for (const part of path.split("/")) {
-			current = join(current, part);
-			if ((await lstat(current)).isSymbolicLink()) throw new Error("Frontend asset links are refused");
-		}
+		const slash = path.lastIndexOf("/");
+		if (slash > 0) await ensurePlainDir(path.slice(0, slash));
+		const current = join(root, path);
+		if ((await lstat(current)).isSymbolicLink()) throw new Error("Frontend asset links are refused");
 		const file = await open(current, "r");
 		try {
 			const stat = await file.stat();
@@ -84,15 +96,41 @@ export async function loadWebUiAssets(input: WebUiArtifactSource): Promise<Loade
 		manifest.requires.extensions !== EXTENSION_VERSION
 	)
 		throw new Error("Frontend requires an unsupported service version");
-	const assets = new Map<string, { type: string; body: Uint8Array }>();
-	let size = 0;
-	for (const file of manifest.files) {
+	const files = manifest.files;
+	for (const file of files) {
 		if (!media.has(file.type)) throw new Error("Unsupported frontend media type");
-		const body = await bytes(file.path, 32 * 1024 * 1024);
-		size += body.length;
-		if (size > 128 * 1024 * 1024) throw new Error("Frontend artifact exceeds its total byte bound");
-		if (hash(body) !== file.sha256) throw new Error("Frontend asset identity mismatch");
-		assets.set(file.url, { type: file.type, body });
 	}
+	const loaded = new Array<{ readonly url: string; readonly type: string; readonly body: Uint8Array }>(
+		files.length,
+	);
+	let size = 0;
+	let nextIndex = 0;
+	let failure: unknown;
+	let failed = false;
+	const workerCount = Math.min(32, files.length);
+	async function worker() {
+		while (!failed) {
+			const index = nextIndex++;
+			if (index >= files.length) return;
+			const file = files[index]!;
+			try {
+				const body = await bytes(file.path, 32 * 1024 * 1024);
+				size += body.length;
+				if (size > 128 * 1024 * 1024) throw new Error("Frontend artifact exceeds its total byte bound");
+				if (hash(body) !== file.sha256) throw new Error("Frontend asset identity mismatch");
+				loaded[index] = { url: file.url, type: file.type, body };
+			} catch (error) {
+				if (!failed) {
+					failed = true;
+					failure = error;
+				}
+				return;
+			}
+		}
+	}
+	await Promise.all(Array.from({ length: workerCount }, () => worker()));
+	if (failed) throw failure;
+	const assets = new Map<string, { type: string; body: Uint8Array }>();
+	for (const entry of loaded) assets.set(entry.url, { type: entry.type, body: entry.body });
 	return { manifest, assets };
 }

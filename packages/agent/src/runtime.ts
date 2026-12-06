@@ -108,6 +108,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 		budgetHistory: (query: RuntimeBudgetQuery, check: () => void) => port.budgetHistory(query, check),
 		profileChoices: () => port.profileChoices(),
 		modelChoices: () => port.modelChoices(),
+		modelCatalogReadiness: () => port.modelCatalogReadiness(),
+		prepareModels: () => port.prepareModels(),
 		modelAllowed: (selection: string) => port.modelAllowed(selection),
 		configuration: (ref: ConversationRef) => port.configuration(ref),
 		composedProfile: (ref: ConversationRef, check: () => void) => port.composedProfile(ref, check),

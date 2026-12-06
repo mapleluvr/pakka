@@ -13,7 +13,8 @@ import {
 	verifyPrivatePath,
 } from "./private-files.ts";
 
-export type MaintenanceTarget = { version: 1; dataDir: string; sessionId: string; sessionFile: string };
+import { maintenanceGateFile, saveMaintenanceTarget, type MaintenanceTarget } from "./maintenance-gate.ts";
+export { maintenanceGateFile, saveMaintenanceTarget, type MaintenanceTarget };
 function object(value: unknown): Record<string, unknown> {
 	if (!value || typeof value !== "object" || Array.isArray(value))
 		throw new Error("Invalid maintenance record");
@@ -37,13 +38,6 @@ async function json(path: string) {
 	} catch {
 		throw new Error("Invalid maintenance JSON encoding or syntax");
 	}
-}
-export async function saveMaintenanceTarget(home: string, target: MaintenanceTarget) {
-	const path = join(home, "maintenance-target.json"),
-		temp = path + "." + randomUUID() + ".tmp";
-	await mkdir(home, { recursive: true, mode: 0o700 });
-	await writeMetadata(temp, target);
-	await rename(temp, path);
 }
 async function writeMetadata(path: string, data: unknown) {
 	const file = await open(path, "wx", 0o600);
@@ -122,9 +116,6 @@ function parse(args: readonly string[]) {
 	if (command === "recover" && !["login", "writer", "maintenance", "check"].includes(action ?? ""))
 		throw new Error("Usage: pakka recover login|writer|maintenance [--confirm <Session or operation ID>]");
 	return { command, action, values };
-}
-export function maintenanceGateFile(dataDir: string) {
-	return join(dirname(dataDir), basename(dataDir) + ".pakka-maintenance.json");
 }
 export async function productMaintenanceGate(dataDir: string, operation: string) {
 	const path = maintenanceGateFile(dataDir),

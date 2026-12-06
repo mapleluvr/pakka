@@ -1,13 +1,14 @@
-import { dormantProvider, untrustedProviders } from './provider-routes.ts';
-import { mkdir, rename, rm } from 'node:fs/promises';
-import { readModelFile } from './model-configuration-file.ts';
-import { privateDirectory, writePrivateText } from './private-files.ts';
+import { dormantProvider, ensureBuiltinProviders, untrustedProviders } from "./provider-routes.ts";
+import { mkdir, readFile, rename, rm } from "node:fs/promises";
+import { readModelFile } from "./model-configuration-file.ts";
+import { privateDirectory, writePrivateText } from "./private-files.ts";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
-import { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
+import type { ModelRuntime, SettingsManager } from "@earendil-works/pi-coding-agent";
 import {
 	createModels,
-	InMemoryCredentialStore,	getSupportedThinkingLevels,
+	InMemoryCredentialStore,
+	getSupportedThinkingLevels,
 	type Models,
 	type ModelThinkingLevel,
 } from "@earendil-works/pi-ai";
@@ -50,7 +51,7 @@ export interface ProductModelControl {
 	readonly auth: ProductAuthControl;
 	status(): ProductModelStatus;
 	catalog(query: ProductModelQuery): ProductModelPage;
-	baseline(provider:string,model:string):Promise<{contextWindow?:number;maxTokens?:number}>;
+	baseline(provider: string, model: string): Promise<{ contextWindow?: number; maxTokens?: number }>;
 	refresh(): Promise<ProductModelStatus>;
 }
 export interface ProductModelSource {
@@ -59,6 +60,12 @@ export interface ProductModelSource {
 	/** Trusted bootstrap getter, never included in an operational DTO. */
 	models(): Models;
 	defaults(): ProductModelDefaults;
+	/** Current readiness of the native model catalog ("preparing" | "ready" | "unavailable"). */
+	readiness(): "preparing" | "ready" | "unavailable";
+	/** Await completion of deferred native ModelRuntime initialization and return current readiness. */
+	ensureReady(): Promise<"ready" | "unavailable">;
+	/** Kick off background initialization without blocking startup readiness. */
+	startWarmup?: () => void;
 	bind(authority: ProductModelAuthority): ProductModelControl;
 	close(): Promise<void>;
 }
@@ -74,12 +81,51 @@ function frozen<T>(value: T): T {
 	return result;
 }
 
+const VALID_THINKING_LEVELS = new Set<string>(["off", "minimal", "low", "medium", "high", "xhigh"]);
+
+async function readBootstrapDefaults(settingsPath: string): Promise<{
+	defaults: ProductModelDefaults;
+	unavailable: boolean;
+}> {
+	try {
+		const raw = await readFile(settingsPath, "utf8");
+		const parsed: unknown = JSON.parse(raw.replace(/^\uFEFF/, ""));
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+			return { defaults: frozen({}), unavailable: true };
+		}
+		const obj = parsed as Record<string, unknown>;
+		const defaultProvider = typeof obj.defaultProvider === "string" ? obj.defaultProvider : undefined;
+		const defaultModel = typeof obj.defaultModel === "string" ? obj.defaultModel : undefined;
+		const defaultThinkingLevel =
+			typeof obj.defaultThinkingLevel === "string" && VALID_THINKING_LEVELS.has(obj.defaultThinkingLevel)
+				? (obj.defaultThinkingLevel as ModelThinkingLevel)
+				: undefined;
+		return {
+			defaults: frozen({
+				...(defaultProvider && defaultModel
+					? { model: `${encodeURIComponent(defaultProvider)}/${defaultModel}` }
+					: {}),
+				...(defaultThinkingLevel ? { thinkingLevel: defaultThinkingLevel } : {}),
+			}),
+			unavailable: false,
+		};
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+			return { defaults: frozen({}), unavailable: false };
+		}
+		return { defaults: frozen({}), unavailable: true };
+	}
+}
+
 /** Configuration loading is trusted bootstrap work; native execution/storage stay in the agent adapter. */
 export async function openProductModels(options: {
 	agentDir: string;
 	cwd: string;
+	/** Defer importing pi-coding-agent and ModelRuntime until warmup or first model-dependent use. */
+	defer?: boolean;
 }): Promise<ProductModelSource> {
 	const agentDir = resolve(options.agentDir);
+	const resolvedCwd = resolve(options.cwd);
 	const sources = frozen({
 		agentDir,
 		models: join(agentDir, "models.json"),
@@ -88,24 +134,29 @@ export async function openProductModels(options: {
 	});
 	// Pi may reread its modelsPath on catalog refresh and login. Give every native operation
 	// the exact checked bytes, including while an external editor replaces the source file.
-	const staging=join(agentDir,'.pakka-webui-model-edits'), snapshot=join(staging,'runtime-'+randomUUID()+'.json');
-	let digest:string|undefined;
-	let dormant=new Set<string>();
-	const settings = SettingsManager.create(resolve(options.cwd), agentDir, { projectTrusted: false });
+	const staging = join(agentDir, ".pakka-webui-model-edits"),
+		snapshot = join(staging, "runtime-" + randomUUID() + ".json");
+	let digest: string | undefined;
+	let dormant = new Set<string>();
+	let settings: SettingsManager | undefined;
 	const empty = createModels();
 	const lifetime = new AbortController();
 	let runtime: ModelRuntime | undefined;
 	let modelsUnavailable = false;
-	let settingsUnavailable = settings.drainErrors().length > 0;
+	let settingsUnavailable = false;
+	let bootstrapDefaults: ProductModelDefaults = frozen({});
 	let rows: readonly ModelDTO[] = [];
 	let revision = randomUUID();
 	let closed = false;
 	let pending = Promise.resolve();
+	let initialized = false;
+	let initializing: Promise<void> | undefined;
 	function ready() {
 		if (closed) throw new Error("Model configuration is closed");
 	}
 	function defaults(): ProductModelDefaults {
 		ready();
+		if (!settings) return bootstrapDefaults;
 		const value = settings.getGlobalSettings();
 		return frozen({
 			...(value.defaultProvider && value.defaultModel
@@ -145,41 +196,97 @@ export async function openProductModels(options: {
 		);
 		revision = randomUUID();
 	}
+	async function ensureSettings(): Promise<SettingsManager> {
+		if (settings) return settings;
+		const { SettingsManager: SettingsManagerCtor } = await import("@earendil-works/pi-coding-agent");
+		if (!settings) {
+			settings = SettingsManagerCtor.create(resolvedCwd, agentDir, { projectTrusted: false });
+			settingsUnavailable = settings.drainErrors().length > 0;
+		}
+		return settings;
+	}
 	async function load() {
 		const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(10000)]);
 		try {
-			const file=await readModelFile(sources.models);
-			const blocked=new Set(untrustedProviders(file.document));
-			const providers={...(file.document.providers as Record<string,unknown>)};
-			for(const id of blocked)delete providers[id];
-			if(file.digest!==digest){
-				await mkdir(agentDir,{recursive:true,mode:0o700});await privateDirectory(staging);
-				const temporary=snapshot+'.next';
-				try{await writePrivateText(temporary,blocked.size ? JSON.stringify({...file.document,providers}) : file.digest==='missing' ? '{"providers":{}}' : file.content);await rename(temporary,snapshot);}finally{await rm(temporary,{force:true});}
-				digest=file.digest;
+			const [{ ModelRuntime: ModelRuntimeCtor }, file] = await Promise.all([
+				import("@earendil-works/pi-coding-agent"),
+				readModelFile(sources.models),
+				ensureBuiltinProviders(),
+			]);
+			if (closed || lifetime.signal.aborted) return;
+			const blocked = new Set(await untrustedProviders(file.document));
+			const providers = { ...(file.document.providers as Record<string, unknown>) };
+			for (const id of blocked) delete providers[id];
+			if (file.digest !== digest) {
+				await mkdir(agentDir, { recursive: true, mode: 0o700 });
+				await privateDirectory(staging);
+				const temporary = snapshot + ".next";
+				try {
+					await writePrivateText(
+						temporary,
+						blocked.size
+							? JSON.stringify({ ...file.document, providers })
+							: file.digest === "missing"
+								? '{"providers":{}}'
+								: file.content,
+					);
+					await rename(temporary, snapshot);
+				} finally {
+					await rm(temporary, { force: true });
+				}
+				digest = file.digest;
 			}
 			if (runtime) {
 				const result = await runtime.refresh({ allowNetwork: false, signal });
 				modelsUnavailable = result.aborted || result.errors.size > 0 || !!runtime.getError();
 			} else {
-				runtime = await ModelRuntime.create({
+				runtime = await ModelRuntimeCtor.create({
 					authPath: sources.auth,
 					modelsPath: snapshot,
-					modelsStorePath: join(agentDir,'models-store.json'),
+					modelsStorePath: join(agentDir, "models-store.json"),
 					allowModelNetwork: false,
 					signal,
 				});
 				modelsUnavailable = signal.aborted || !!runtime.getError();
 			}
-			const native=runtime;
-			for(const id of blocked)if(!dormant.has(id))native.registerNativeProvider(dormantProvider(id));
-			for(const id of dormant)if(!blocked.has(id))native.unregisterProvider(id);
-			dormant=blocked;
+			const native = runtime;
+			for (const id of blocked) if (!dormant.has(id)) native.registerNativeProvider(dormantProvider(id));
+			for (const id of dormant) if (!blocked.has(id)) native.unregisterProvider(id);
+			dormant = blocked;
 		} catch {
 			// Upstream errors can contain configuration fragments or credential objects.
 			modelsUnavailable = true;
 		}
 		publish();
+	}
+	function readiness(): "preparing" | "ready" | "unavailable" {
+		if (closed) return "unavailable";
+		if (!initialized) return "preparing";
+		return modelsUnavailable ? "unavailable" : "ready";
+	}
+	async function ensureReady(): Promise<"ready" | "unavailable"> {
+		if (closed) return "unavailable";
+		if (!initialized) {
+			if (!initializing) {
+				const run = pending.then(async () => {
+					if (initialized || closed) return;
+					await ensureSettings();
+					if (closed) return;
+					await load();
+					initialized = true;
+				});
+				pending = run.catch(() => {});
+				initializing = run.finally(() => {
+					initializing = undefined;
+				});
+			}
+			await initializing;
+		}
+		return readiness() === "ready" ? "ready" : "unavailable";
+	}
+	function startWarmup(): void {
+		if (initialized || closed || initializing) return;
+		void ensureReady().catch(() => {});
 	}
 	function status(): ProductModelStatus {
 		ready();
@@ -223,13 +330,22 @@ export async function openProductModels(options: {
 		});
 	}
 	const auth = createProductAuth({
-		blocked:id=>dormant.has(id),
+		blocked: (id) => dormant.has(id),
 		runtime: () => runtime,
 		signal: lifetime.signal,
 		changed: publish,
-		getDeviceId: () => settings.getOrCreateDeviceId(),
+		getDeviceId: () => {
+			if (!settings) throw new Error("Settings manager is not yet ready");
+			return settings.getOrCreateDeviceId();
+		},
 	});
-	await load();
+	if (options.defer) {
+		const quick = await readBootstrapDefaults(sources.settings);
+		bootstrapDefaults = quick.defaults;
+		settingsUnavailable = quick.unavailable;
+	} else {
+		await ensureReady();
+	}
 	return Object.freeze({
 		configurationPath: sources.models,
 		models: () => {
@@ -237,6 +353,9 @@ export async function openProductModels(options: {
 			return runtime ?? empty;
 		},
 		defaults,
+		readiness,
+		ensureReady,
+		startWarmup,
 		bind: (authority: ProductModelAuthority): ProductModelControl => {
 			const check = () => {
 				ready();
@@ -253,19 +372,40 @@ export async function openProductModels(options: {
 					check();
 					return catalog(query);
 				},
-				baseline:async(provider:string,model:string)=>{check();const signal=AbortSignal.any([lifetime.signal,AbortSignal.timeout(10000),...(authority.signal?[authority.signal]:[])]);
+				baseline: async (provider: string, model: string) => {
+					check();
+					const signal = AbortSignal.any([
+						lifetime.signal,
+						AbortSignal.timeout(10000),
+						...(authority.signal ? [authority.signal] : []),
+					]);
+					const { ModelRuntime: ModelRuntimeCtor } = await import("@earendil-works/pi-coding-agent");
+					check();
 					// Pi restores its own catalog cache, without loading local parameter overrides or credentials.
-					const clean=await ModelRuntime.create({modelsPath:join(staging,`absent-${randomUUID()}.json`),modelsStorePath:join(agentDir,'models-store.json'),credentials:new InMemoryCredentialStore(),refreshOnCreate:false,allowModelNetwork:false,signal});
-					const result=await clean.refresh({providers:[provider],allowNetwork:false,signal});check();if(result.aborted||result.errors.size)return {};
-					const m=clean.getModel(provider,model);return {contextWindow:m?.contextWindow,maxTokens:m?.maxTokens};},
+					const clean = await ModelRuntimeCtor.create({
+						modelsPath: join(staging, `absent-${randomUUID()}.json`),
+						modelsStorePath: join(agentDir, "models-store.json"),
+						credentials: new InMemoryCredentialStore(),
+						refreshOnCreate: false,
+						allowModelNetwork: false,
+						signal,
+					});
+					const result = await clean.refresh({ providers: [provider], allowNetwork: false, signal });
+					check();
+					if (result.aborted || result.errors.size) return {};
+					const m = clean.getModel(provider, model);
+					return { contextWindow: m?.contextWindow, maxTokens: m?.maxTokens };
+				},
 				refresh: async () => {
 					check();
 					const update = pending.then(async () => {
 						check();
-						await settings.reload();
-						settingsUnavailable = settings.drainErrors().length > 0;
+						const currentSettings = await ensureSettings();
+						await currentSettings.reload();
+						settingsUnavailable = currentSettings.drainErrors().length > 0;
 						check();
 						await load();
+						initialized = true;
 						check();
 					});
 					pending = update.catch(() => {});
@@ -279,9 +419,10 @@ export async function openProductModels(options: {
 			closed = true;
 			lifetime.abort();
 			await auth.close();
+			await initializing?.catch(() => {});
 			await pending;
-			await settings.flush();
-			await rm(snapshot,{force:true});
+			await settings?.flush();
+			await rm(snapshot, { force: true });
 		},
 	});
 }

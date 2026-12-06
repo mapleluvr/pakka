@@ -1,14 +1,12 @@
 #!/usr/bin/env node
 import { readFile, realpath } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
-import { createClient, RemoteError } from "@pakka/client";
 import type { ClientOptions } from "@pakka/client";
-import { decodeRequest, MAX_WIRE_BYTES } from "@pakka/protocol";
 import type { Command } from "@pakka/protocol";
 
-async function readText(file: string): Promise<string> {
+async function readText(file: string, maxWireBytes: number): Promise<string> {
 	const data = await readFile(file);
-	if (data.byteLength > MAX_WIRE_BYTES) throw new Error("CLI input too large");
+	if (data.byteLength > maxWireBytes) throw new Error("CLI input too large");
 	return new TextDecoder("utf-8", { fatal: true }).decode(data);
 }
 function connection(value: unknown): ClientOptions {
@@ -41,17 +39,21 @@ export async function runCli(args: readonly string[]): Promise<number> {
 
 /** No bootstrap/MAS policy in protocol mode. */
 async function runProtocolCli(args: readonly string[]): Promise<number> {
+	const [{ createClient, RemoteError }, { decodeRequest, MAX_WIRE_BYTES }] = await Promise.all([
+		import("@pakka/client"),
+		import("@pakka/protocol"),
+	]);
 	try {
 		if (args[0] !== "--connection" || !args[1] || !["hello", "snapshot", "call"].includes(args[2] ?? ""))
 			throw new Error("Invalid arguments");
 		const op = args[2];
 		if (op === "call" ? args.length !== 5 || args[3] !== "--command" || !args[4] : args.length !== 3)
 			throw new Error("Invalid arguments");
-		const raw: unknown = JSON.parse(await readText(args[1]));
+		const raw: unknown = JSON.parse(await readText(args[1], MAX_WIRE_BYTES));
 		const client = createClient(connection(raw));
 		let command: Command;
 		if (op === "call") {
-			const input: unknown = JSON.parse(await readText(args[4]!));
+			const input: unknown = JSON.parse(await readText(args[4]!, MAX_WIRE_BYTES));
 			command = decodeRequest({ version: 1, requestId: "cli-validation", command: input }).command;
 		} else command = { op: op === "hello" ? "hello" : "snapshot" };
 		const result = await client.request(command);

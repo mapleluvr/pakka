@@ -26,6 +26,8 @@ Pakka 提供受控 Pi 运行时、MAS 服务与可选 pakka-webui Web 工作台�
 
 本机原身份恢复、异常占用、纳管域冷备份、原位置恢复和固定版本升级使用独立的[停服维护面](local-maintenance.md)。维护不创建执行引擎，恢复后不自动推进备份中的未确认工作。
 
+管理入口与模型目录分别就绪；模型相关操作先完成目录准备，在异步等待后重新核验权限，区分目录不可用、目录缺项与权限拒绝。公开能力见 [Runtime API](../reference/RUNTIME-API.md)，形成记录见[分阶段启动](../../openspec/changes/optimize-startup-readiness/proposal.md)。
+
 服务行为细则见 [WebUI](webui.md)，界面结构与交互见[前端](frontend.md)，多 Agent 关系见 [MAS](mas.md)。
 
 ## 数据、信任与上下文策略

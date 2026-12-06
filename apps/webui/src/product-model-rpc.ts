@@ -177,6 +177,8 @@ export async function executeProductModelRequest(
 		};
 		check();
 		if (!source) throw new Error("Native model configuration unavailable");
+		await source.ensureReady?.();
+		check();
 		return {
 			kind: "catalog",
 			page: source.bind({ id: people.current(actor).id, check }).catalog(input.query),
@@ -239,6 +241,8 @@ export async function executeProductModelRequest(
 			}
 		}
 		if (!source) throw new Error("Native model configuration unavailable");
+		await source.ensureReady?.();
+		check();
 		const bound = source.bind({ id: scope.id, check, signal, release: () => scope.close() });
 		switch (input.op) {
 			case 'providers': return {kind:'providers',providers:await bound.auth.accounts()};

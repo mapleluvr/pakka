@@ -58,6 +58,8 @@ import {
 import {
 	createModels,
 	createAssistantMessageEventStream,
+	lazyApi,
+	lazyStream,
 	type Provider,
 	createProvider,
 	validateToolCall,
@@ -70,8 +72,15 @@ import {
 	type Message,
 	type AssistantMessage,
 } from "@earendil-works/pi-ai";
-import * as oac from "@earendil-works/pi-ai/api/openai-completions";
+import type * as OpenAiCompletionsModule from "@earendil-works/pi-ai/api/openai-completions";
 import type { Schema } from "@earendil-works/pi-schema";
+
+let openAiCompletionsPromise: Promise<typeof OpenAiCompletionsModule> | undefined;
+function loadOpenAiCompletions() {
+	openAiCompletionsPromise ??= import("@earendil-works/pi-ai/api/openai-completions");
+	return openAiCompletionsPromise;
+}
+const lazyOpenAiCompletions = lazyApi(loadOpenAiCompletions);
 import { copy, hash, json } from "./artifact-journal.ts";
 import { createArtifactHistoryReader } from "./artifact-history.ts";
 import type { HistoricalEntryInput, HistoricalEntryContent } from "./types.ts";
@@ -103,6 +112,7 @@ import type {
 	ContextFrame,
 	MessageDTO,
 	ModelDTO,
+	ModelCatalogReadiness,
 	UsageDTO,
 	InferenceRequest,
 	InferenceResult,
@@ -1071,38 +1081,46 @@ async function createAuxiliarySession(
 				let child: Conversation;
 				const raw = new Map<number, { id: string; text: string; bytes: number }>();
 				const providerApi = {
-					...oac,
+					...lazyOpenAiCompletions,
 					streamSimple: (
-						model: Parameters<typeof oac.streamSimple>[0],
-						transcript: Parameters<typeof oac.streamSimple>[1],
-						streamOptions: Parameters<typeof oac.streamSimple>[2],
+						model: Parameters<typeof OpenAiCompletionsModule.streamSimple>[0],
+						transcript: Parameters<typeof OpenAiCompletionsModule.streamSimple>[1],
+						streamOptions: Parameters<typeof OpenAiCompletionsModule.streamSimple>[2],
 					) => {
 						raw.clear();
-						return oac.streamSimple(model, transcript, {
-							...streamOptions,
-							maxRetries: 0,
-							timeoutMs: input.timeoutMs,
-							headers: { ...definition.headers, ...streamOptions?.headers },
-							onProviderStreamEvent: async (event, currentModel) => {
-								await streamOptions?.onProviderStreamEvent?.(event, currentModel);
-								const packet = event as {
-									choices?: {
-										delta?: {
-											tool_calls?: { index: number; id?: string; function?: { arguments?: string } }[];
+						return lazyStream(
+							model,
+							async () => {
+								const oac = await loadOpenAiCompletions();
+								return oac.streamSimple(model, transcript, {
+									...streamOptions,
+									maxRetries: 0,
+									timeoutMs: input.timeoutMs,
+									headers: { ...definition.headers, ...streamOptions?.headers },
+									onProviderStreamEvent: async (event, currentModel) => {
+										await streamOptions?.onProviderStreamEvent?.(event, currentModel);
+										const packet = event as {
+											choices?: {
+												delta?: {
+													tool_calls?: { index: number; id?: string; function?: { arguments?: string } }[];
+												};
+											}[];
 										};
-									}[];
-								};
-								for (const choice of packet?.choices ?? [])
-									for (const call of choice.delta?.tool_calls ?? []) {
-										const value = raw.get(call.index) ?? { id: "", text: "", bytes: 0 };
-										if (call.id) value.id = call.id;
-										const delta = call.function?.arguments ?? "";
-										value.bytes += Buffer.byteLength(delta, "utf8");
-										if (value.bytes <= 262144) value.text += delta;
-										raw.set(call.index, value);
-									}
+										for (const choice of packet?.choices ?? [])
+											for (const call of choice.delta?.tool_calls ?? []) {
+												const value = raw.get(call.index) ?? { id: "", text: "", bytes: 0 };
+												if (call.id) value.id = call.id;
+												const delta = call.function?.arguments ?? "";
+												value.bytes += Buffer.byteLength(delta, "utf8");
+												if (value.bytes <= 262144) value.text += delta;
+												raw.set(call.index, value);
+											}
+									},
+								});
 							},
-						});
+							undefined,
+							streamOptions?.signal,
+						);
 					},
 				};
 				if (definition.registry) {
@@ -2569,6 +2587,7 @@ interface ManagedState {
 	contextSources: readonly RuntimeContextSource[];
 	agentFacets: readonly AgentFacet[];
 	jobTasks: Map<string, { definition: RuntimeJobDefinition; task: ReturnType<typeof backendJobTask> }>;
+	modelState: { prepared: boolean; loadFailed: boolean };
 	state: Readonly<RuntimeRecord>;
 	closed: boolean;
 	failure?: string;
@@ -2586,6 +2605,8 @@ export interface ManagedAdapterPort {
 	budgetHistory(query: RuntimeBudgetQuery, check: () => void): Promise<RuntimeBudgetPage>;
 	profileChoices(): readonly { readonly id: string; readonly model: string; readonly cwd: string }[];
 	modelChoices(): Promise<readonly ModelDTO[]>;
+	modelCatalogReadiness(): ModelCatalogReadiness;
+	prepareModels(): Promise<"ready" | "unavailable">;
 	modelAllowed(selection: string): boolean;
 	profileOptions(id: string): HostOptions;
 	optionsFor(ref: ConversationRef): Promise<HostOptions>;
@@ -2899,6 +2920,13 @@ export class ConfigurationChangeRefusedError extends MutationDenied {
 	constructor(message: string) {
 		super(message);
 		this.name = "ConfigurationChangeRefusedError";
+	}
+}
+/** Redacted refusal when the host's model catalog is unavailable; never discloses paths, config or credentials. */
+export class ModelCatalogUnavailableError extends Error {
+	constructor() {
+		super("Model catalog unavailable");
+		this.name = "ModelCatalogUnavailableError";
 	}
 }
 /** A records request was rejected without committing effects. */
@@ -3419,6 +3447,7 @@ export class DurableAdapter {
 	#notify: (notice: Notice) => void;
 	#control: AdapterControl;
 	#options: HostOptions;
+	#localModelState: { prepared: boolean; loadFailed: boolean };
 	#rawModels: Models;
 	#liveObservation: CommitObservation | undefined;
 	#lazyObservation = false;
@@ -3511,6 +3540,7 @@ export class DurableAdapter {
 				: undefined,
 		};
 		this.#rawModels = rawModels;
+		this.#localModelState = { prepared: !options.prepareModels, loadFailed: false };
 	}
 
 	static async create(
@@ -3730,6 +3760,33 @@ export class DurableAdapter {
 			}
 			const ext = extensions.get("default")!;
 
+			let reopenModelsPrepared = !options.prepareModels;
+			let reopenModelsFailed = false;
+			if (options.prepareModels && options.reopenSessionFile !== undefined) {
+				let cursor: Parameters<typeof storage.scanTasks>[2];
+				let hasPendingTask = false;
+				do {
+					const page = await storage.scanTasks({ order: "ascending" }, 64, cursor, BACKGROUND_CONTEXT);
+					if (page.items.some((task) => task.state.status !== "terminal")) {
+						hasPendingTask = true;
+						break;
+					}
+					cursor = page.next;
+				} while (cursor);
+				if (hasPendingTask) {
+					try {
+						const outcome = await options.prepareModels();
+						reopenModelsPrepared = true;
+						if (outcome === "unavailable") reopenModelsFailed = true;
+						else if (outcome === undefined && options.modelCatalogReadiness?.() === "unavailable")
+							reopenModelsFailed = true;
+					} catch {
+						reopenModelsPrepared = true;
+						reopenModelsFailed = true;
+					}
+				}
+			}
+
 			const harness = await Harness.open(
 				storage,
 				{
@@ -3894,6 +3951,7 @@ export class DurableAdapter {
 					contextSources,
 					agentFacets,
 					jobTasks,
+					modelState: { prepared: reopenModelsPrepared, loadFailed: reopenModelsFailed },
 					state: savedRuntime!,
 					closed: false,
 				};
@@ -3928,7 +3986,7 @@ export class DurableAdapter {
 								}),
 							},
 						},
-						api: { "openai-completions": oac },
+						api: { "openai-completions": lazyOpenAiCompletions },
 						models: [
 							{
 								id: def.model,
@@ -4217,6 +4275,9 @@ export class DurableAdapter {
 						let adapter: DurableAdapter | undefined;
 						try {
 							adapter = resolveAdapter(api.conversationId);
+							if ((await adapter.#prepareModels()) !== "ready") {
+								return { block: "Model catalog unavailable" };
+							}
 							try {
 								await adapter.#execution();
 							} catch {
@@ -4562,11 +4623,23 @@ export class DurableAdapter {
 						cwd: resolve(profile.cwd),
 					})),
 				),
+			modelCatalogReadiness: () => {
+				this.#managedReady();
+				return this.#modelCatalogReadiness();
+			},
+			prepareModels: async () => {
+				this.#managedReady();
+				const readiness = await this.#prepareModels();
+				this.#managedReady();
+				return readiness;
+			},
 			modelAllowed: (selection: string) => {
 				this.#managedReady();
 				return this.#approvedModel(selection);
 			},
 			modelChoices: async () => {
+				this.#managedReady();
+				await this.#prepareModels();
 				this.#managedReady();
 				const source = primaryModels(this.#options, this.#rawModels);
 				const available = new Set((await source.getAvailable()).map(modelKey));
@@ -4699,6 +4772,7 @@ export class DurableAdapter {
 				authorize();
 				const route = this.#routes.get(conversationId(ref.conversationId));
 				if (!route || route.#disposed) throw new MutationDenied("Conversation execution frame is not bound");
+				await route.#prepareModels();
 				await route.refreshCache(true);
 				authorize();
 			},
@@ -6290,6 +6364,21 @@ export class DurableAdapter {
 			},
 			enroll: async (rawSpecs: readonly CatalogEnroll[], check: () => void) => {
 				checkAuthority(check);
+				let modelReadiness: "ready" | "unavailable" | undefined;
+				if (
+					Array.isArray(rawSpecs) &&
+					rawSpecs.some(
+						(s) =>
+							s &&
+							(s.configuration?.model !== undefined ||
+								s.configuration?.thinkingLevel !== undefined ||
+								s.inherit !== undefined ||
+								s.fork !== undefined),
+					)
+				) {
+					modelReadiness = await this.#prepareModels();
+					checkAuthority(check);
+				}
 				if (
 					!Array.isArray(rawSpecs) ||
 					rawSpecs.length === 0 ||
@@ -6323,6 +6412,11 @@ export class DurableAdapter {
 							Object.keys(configuration).some((key) => !["model", "cwd", "thinkingLevel"].includes(key))
 						)
 							throw new Error("Invalid initial configuration");
+						if (
+							(configuration.model !== undefined || configuration.thinkingLevel !== undefined) &&
+							(modelReadiness ?? this.#modelCatalogReadiness()) !== "ready"
+						)
+							throw new ModelCatalogUnavailableError();
 						if (configuration.model !== undefined && !this.#approvedModel(configuration.model))
 							throw new Error("Unconfigured initial model");
 						if (configuration.cwd !== undefined) approvedDirectory(configuration.cwd, directoryRoots);
@@ -6389,6 +6483,8 @@ export class DurableAdapter {
 									? modelKey({ provider: agent.model.provider, id: agent.model.modelId })
 									: agent.model.modelId
 								: "";
+							if (agent.model && this.#modelCatalogReadiness() !== "ready")
+								throw new ModelCatalogUnavailableError();
 							if (agent.model ? !this.#approvedModel(selection) : !this.#options.models)
 								throw new MutationDenied("Unapproved inherited model");
 							const directory = await tx.doc(
@@ -6548,6 +6644,16 @@ export class DurableAdapter {
 					const route = this.#routes.get(conversationId(ref.conversationId));
 					if (!route || route.#disposed || route.#failedReason) throw new MutationDenied("Member not ready");
 					if (
+						change &&
+						typeof change === "object" &&
+						!Array.isArray(change) &&
+						(Object.hasOwn(change, "model") || Object.hasOwn(change, "thinkingLevel"))
+					) {
+						const modelReadiness = await route.#prepareModels();
+						checkAuthority(check);
+						if (modelReadiness !== "ready") throw new ModelCatalogUnavailableError();
+					}
+					if (
 						!change ||
 						typeof change !== "object" ||
 						Array.isArray(change) ||
@@ -6642,6 +6748,11 @@ export class DurableAdapter {
 					const base = managed.profiles.get(ref.profile)!;
 					const model = values.model || base.model;
 					const thinking = values.thinkingLevel;
+					if (model || thinking !== null) {
+						const readiness = await route.#prepareModels();
+						checkAuthority(check);
+						if (readiness !== "ready") throw new ModelCatalogUnavailableError();
+					}
 					if (
 						(model && !this.#approvedModel(model)) ||
 						(thinking !== null && !this.#approvedThinking(model, thinking))
@@ -6788,6 +6899,10 @@ export class DurableAdapter {
 			},
 			deliver: async (original: CatalogDeliverySpec, check: () => void) => {
 				checkAuthority(check);
+				if (this.#options.prepareModels) {
+					await this.#prepareModels();
+					checkAuthority(check);
+				}
 				if (
 					!validKey(original.requestId) ||
 					!validKey(original.principal) ||
@@ -7609,7 +7724,54 @@ export class DurableAdapter {
 		};
 	}
 
+	#modelState() {
+		return this.#managed?.modelState ?? this.#localModelState;
+	}
+
+	#modelCatalogReadiness(): ModelCatalogReadiness {
+		if (this.#options.modelCatalogReadiness) {
+			try {
+				const state = this.#options.modelCatalogReadiness();
+				if (state === "preparing" || state === "ready" || state === "unavailable") return state;
+				return "unavailable";
+			} catch {
+				return "unavailable";
+			}
+		}
+		if (!this.#options.prepareModels) return "ready";
+		const state = this.#modelState();
+		if (!state.prepared) return "preparing";
+		return state.loadFailed ? "unavailable" : "ready";
+	}
+
+	async #prepareModels(): Promise<"ready" | "unavailable"> {
+		const state = this.#modelState();
+		if (!this.#options.prepareModels) {
+			return this.#modelCatalogReadiness() === "unavailable" ? "unavailable" : "ready";
+		}
+		try {
+			const outcome = await this.#options.prepareModels();
+			state.prepared = true;
+			if (outcome === "unavailable") {
+				state.loadFailed = true;
+				return "unavailable";
+			}
+			if (outcome === "ready") {
+				state.loadFailed = false;
+				return "ready";
+			}
+			const probed = this.#options.modelCatalogReadiness ? this.#modelCatalogReadiness() : "ready";
+			state.loadFailed = probed === "unavailable";
+			return state.loadFailed ? "unavailable" : "ready";
+		} catch {
+			state.prepared = true;
+			state.loadFailed = true;
+			return "unavailable";
+		}
+	}
+
 	#approvedModel(selection: string): boolean {
+		if (this.#modelCatalogReadiness() !== "ready") return false;
 		if (!this.#options.models)
 			return [...this.#managedReady().profiles.values()].some((profile) => profile.model === selection);
 		try {
@@ -7766,6 +7928,8 @@ export class DurableAdapter {
 	): Promise<InferenceResult> {
 		this.checkCompresser(input.source.jobId);
 		input.check();
+		await this.#prepareModels();
+		input.check();
 		const definition = this.#inferenceModel(input.request.modelKey);
 		if (!definition) throw new Error("Model is not allowlisted");
 		const native = nativeCompresserSessions.get(this.#options.inference!.compresserSession!)!;
@@ -7780,6 +7944,8 @@ export class DurableAdapter {
 		check: () => void,
 		strategy: { strategyId: string; maxCalls: number },
 	): Promise<Omit<InferenceResult, "attemptId">> {
+		await this.#prepareModels();
+		check();
 		const definition = this.#inferenceModel(request.modelKey);
 		if (!definition) throw new Error("Model is not allowlisted");
 		check();
@@ -7876,6 +8042,7 @@ export class DurableAdapter {
 
 		const runPromise = (async () => {
 			if (this.#forkPromise) await this.#forkPromise;
+			await this.#prepareModels();
 			if (!canStart()) throw new Error("Start invalidated by lifecycle transition");
 			const sub = await this.#conversation.submit(
 				{
@@ -7958,6 +8125,7 @@ export class DurableAdapter {
 		const operation = (async () => {
 			try {
 				if (this.#forkPromise) await this.#forkPromise;
+				await this.#prepareModels();
 				const sub = await this.#conversation.submit(
 					{
 						type: "input",

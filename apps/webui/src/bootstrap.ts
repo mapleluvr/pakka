@@ -169,21 +169,32 @@ export async function startPocket(options: PocketProductOptions) {
 	try {
 		let issueLocalDevice: ((ownerId: string) => Promise<PocketSession>) | undefined;
 		const people = await createPocketPeople({
-				bindLocalDeviceIssuer: options.pairOwnerFile
-					? (issue) => {
-							issueLocalDevice = issue;
-						}
-					: undefined,
-				runtime,
-				namespace: "pocket.people",
-				resources: () => (sessions?.runtimes() ?? [runtime]).flatMap((value) => value.view().conversations),
-			}),
-			collaboration = await createPocketCollaboration({
+			bindLocalDeviceIssuer: options.pairOwnerFile
+				? (issue) => {
+						issueLocalDevice = issue;
+					}
+				: undefined,
+			runtime,
+			namespace: "pocket.people",
+			resources: () => (sessions?.runtimes() ?? [runtime]).flatMap((value) => value.view().conversations),
+		});
+		const store = runtime.store({ namespace: "pocket.bootstrap", maxBytes: 65536 });
+		const [collaboration, loadedCredentials, saved] = await Promise.all([
+			createPocketCollaboration({
 				runtime,
 				runtimeFor,
 				people,
 				namespace: "pocket.collaboration",
-			});
+			}),
+			createPocketCredentials({
+				runtime,
+				people,
+				namespace: "pocket.credentials",
+				bootstrap: bootstrapCredential,
+			}),
+			store.snapshot(),
+		]);
+		credentials = loadedCredentials;
 		const personDefaults = createPersonModelDefaults({ runtime, people });
 		const selectionRoots = (ceiling: readonly string[] = profiles) =>
 			runtime.directorySelectionRoots(ceiling);
@@ -211,14 +222,6 @@ export async function startPocket(options: PocketProductOptions) {
 			});
 		const rootWorkspace = workspaceFor(runtime);
 		let workspace = rootWorkspace;
-		credentials = await createPocketCredentials({
-			runtime,
-			people,
-			namespace: "pocket.credentials",
-			bootstrap: bootstrapCredential,
-		});
-		const store = runtime.store({ namespace: "pocket.bootstrap", maxBytes: 65536 }),
-			saved = await store.snapshot();
 		const fingerprint = createHash("sha256")
 			.update(JSON.stringify({ owner: options.owner, initial, profiles }))
 			.digest("hex");
@@ -323,8 +326,14 @@ export async function startPocket(options: PocketProductOptions) {
 			people,
 			namespace: "pocket.notifications",
 		});
-		for (const source of sessions.runtimes())
-			monitors.set(source.view().sessionId, await observeNotifications(source, notifications));
+		const monitorResults = await Promise.allSettled(
+			sessions.runtimes().map(async (source) => {
+				const monitor = await observeNotifications(source, notifications!);
+				monitors.set(source.view().sessionId, monitor);
+			}),
+		);
+		const monitorFailure = monitorResults.find((result) => result.status === "rejected");
+		if (monitorFailure?.status === "rejected") throw monitorFailure.reason;
 		services =
 			typeof options.extensionServices === "function"
 				? await options.extensionServices(
@@ -338,24 +347,32 @@ export async function startPocket(options: PocketProductOptions) {
 				workspace.registerResources(service.conversations);
 			}
 		}
-		extensions = await createExtensionHost({
-			runtime,
-			runtimeFor,
-			people,
-			workspace,
-			sources: options.extensions ?? [],
-			services,
-		});
-		webuiServices = await createWebUiServices({
-			runtime,
-			people,
-			workspace,
-			collaboration,
-			notifications,
-			sessions,
-			models: options.modelConfiguration,
-			defaults: personDefaults,
-		});
+		const [extResult, svcResult] = await Promise.allSettled([
+			createExtensionHost({
+				runtime,
+				runtimeFor,
+				people,
+				workspace,
+				sources: options.extensions ?? [],
+				services,
+			}).then((value) => (extensions = value)),
+			createWebUiServices({
+				runtime,
+				people,
+				workspace,
+				collaboration,
+				notifications,
+				sessions,
+				models: options.modelConfiguration,
+				defaults: personDefaults,
+			}).then((value) => (webuiServices = value)),
+		]);
+		if (extResult.status === "rejected") throw extResult.reason;
+		if (svcResult.status === "rejected") throw svcResult.reason;
+		const resolvedExtensions = extResult.value;
+		const resolvedWebUiServices = svcResult.value;
+		extensions = resolvedExtensions;
+		webuiServices = resolvedWebUiServices;
 		http = await createPocketHttp({
 			...options.transport,
 			dataDir: options.runtime.dataDir,
@@ -378,9 +395,9 @@ export async function startPocket(options: PocketProductOptions) {
 			collaboration,
 			credentials,
 			modelConfiguration: options.modelConfiguration,
-			webuiServices,
+			webuiServices: resolvedWebUiServices,
 			notifications,
-			extensions,
+			extensions: resolvedExtensions,
 			assets,
 			inlineStyleHashes: frontend.manifest.inlineStyleHashes,
 			workers: frontend.manifest.workers,
@@ -392,7 +409,7 @@ export async function startPocket(options: PocketProductOptions) {
 			workspace,
 			sessions,
 			collaboration,
-			extensions,
+			extensions: resolvedExtensions,
 			http,
 			initialOwner,
 			close: async () => {

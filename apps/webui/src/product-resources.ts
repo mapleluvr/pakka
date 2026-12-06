@@ -1,8 +1,4 @@
-import {
-	DefaultResourceLoader,
-	SettingsManager,
-	formatSkillsForPrompt,
-} from "@earendil-works/pi-coding-agent";
+import type { SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { RuntimeContextSource } from "@pakka/agent";
 
 /** Data-only view: disabling extensions alone would still let Pi resolve and install packages. */
@@ -13,6 +9,7 @@ function resourceSettings(settings: ReturnType<SettingsManager["getGlobalSetting
 /** Native local discovery per generation, never a Coding Agent session or an executable extension loader. */
 export function localResources(agentDir: string): RuntimeContextSource {
 	async function load(cwd: string) {
+		const { DefaultResourceLoader, SettingsManager } = await import("@earendil-works/pi-coding-agent");
 		const native = SettingsManager.create(cwd, agentDir, { projectTrusted: true });
 		if (native.drainErrors().length) throw new Error("Local resource settings are unavailable");
 		const global = resourceSettings(native.getGlobalSettings());
@@ -54,6 +51,8 @@ export function localResources(agentDir: string): RuntimeContextSource {
 				);
 		},
 		async render({ cwd, signal, skills: selected }) {
+			signal?.throwIfAborted();
+			const { formatSkillsForPrompt } = await import("@earendil-works/pi-coding-agent");
 			signal?.throwIfAborted();
 			const loader = await load(cwd);
 			signal?.throwIfAborted();

@@ -1042,6 +1042,8 @@ export interface HistoricalEntryContent {
 	readonly offset: number;
 	readonly nextOffset: number | null;
 }
+/** Generic model catalog readiness state; never exposes configuration paths, fragments, or credentials. */
+export type ModelCatalogReadiness = "preparing" | "ready" | "unavailable";
 export interface Runtime {
 	root(): Host;
 	/** Exact archived messages, independent of current projection. Unrecoverable effective versions are refused. */
@@ -1067,6 +1069,11 @@ export interface Runtime {
 	profileChoices(): readonly { readonly id: string; readonly model: string; readonly cwd: string }[];
 	/** Detached native catalog; never credentials, endpoints or mutable Models. */
 	modelChoices(): Promise<readonly ModelDTO[]>;
+	/** Current model catalog readiness without triggering preparation or disclosing private sources. */
+	modelCatalogReadiness(): ModelCatalogReadiness;
+	/** Complete deferred model catalog preparation before checking current model catalog eligibility.
+	 * Returns "ready" (including a healthy empty catalog) or "unavailable" without disclosing raw errors. */
+	prepareModels(): Promise<"ready" | "unavailable">;
 	/** Current catalog membership only; this does not grant access or resolve credentials. */
 	modelAllowed(selection: string): boolean;
 	configuration(ref: ConversationRef): Promise<ConversationConfiguration>;
@@ -1116,6 +1123,11 @@ export interface HostOptions {
 	dataDir: string;
 	/** Trusted native Models/configuration source. Read again for each use, as in Durable. */
 	models?: Models | (() => Models);
+	/** Optional asynchronous model catalog preparation hook invoked before model-dependent operations.
+	 * Returning "unavailable" (or rejecting) marks the catalog unavailable rather than healthy-empty. */
+	prepareModels?: () => Promise<void | "ready" | "unavailable">;
+	/** Optional synchronous probe of current model catalog readiness ("preparing" | "ready" | "unavailable"). */
+	modelCatalogReadiness?: () => ModelCatalogReadiness;
 	/** Legacy compatibility only; not required when native Models are supplied. */
 	endpoint?: string;
 	/** Native provider/model key, or an empty string for an unselected native model. */

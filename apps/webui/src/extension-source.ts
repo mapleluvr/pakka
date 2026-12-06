@@ -47,19 +47,36 @@ const mime: Readonly<Record<string, string>> = {
 	webp: "image/webp",
 	woff2: "font/woff2",
 };
-async function file(root: string, path: string, maximum = 1048576): Promise<Uint8Array> {
-	if (!publicPath(path)) return refuse("INVALID_REQUEST");
-	const realRoot = await realpath(root),
-		rootStat = await lstat(root);
+interface VerifiedRoot {
+	readonly root: string;
+	readonly realRoot: string;
+	readonly verifiedDirs: Map<string, Promise<void>>;
+}
+async function verifyRoot(root: string): Promise<VerifiedRoot> {
+	const [realRoot, rootStat] = await Promise.all([realpath(root), lstat(root)]);
 	if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return refuse("INVALID_REQUEST");
-	let current = root;
-	for (const segment of path.split("/")) {
-		current = join(current, segment);
-		if ((await lstat(current)).isSymbolicLink()) return refuse("INVALID_REQUEST");
-	}
+	return { root, realRoot, verifiedDirs: new Map() };
+}
+async function readVerifiedFile(verified: VerifiedRoot, path: string, maximum = 1048576): Promise<Uint8Array> {
+	if (!publicPath(path)) return refuse("INVALID_REQUEST");
+	const ensureDir = (relDir: string): Promise<void> => {
+		const cached = verified.verifiedDirs.get(relDir);
+		if (cached) return cached;
+		const promise = (async () => {
+			const slash = relDir.lastIndexOf("/");
+			if (slash > 0) await ensureDir(relDir.slice(0, slash));
+			if ((await lstat(join(verified.root, relDir))).isSymbolicLink()) return refuse("INVALID_REQUEST");
+		})();
+		verified.verifiedDirs.set(relDir, promise);
+		return promise;
+	};
+	const slash = path.lastIndexOf("/");
+	if (slash > 0) await ensureDir(path.slice(0, slash));
+	const current = join(verified.root, path);
+	const stat = await lstat(current);
+	if (stat.isSymbolicLink()) return refuse("INVALID_REQUEST");
 	const pathReal = await realpath(current),
-		scope = relative(realRoot, pathReal),
-		stat = await lstat(current);
+		scope = relative(verified.realRoot, pathReal);
 	if (
 		!scope ||
 		scope === ".." ||
@@ -78,27 +95,26 @@ async function file(root: string, path: string, maximum = 1048576): Promise<Uint
 		return refuse("INVALID_REQUEST");
 	return body;
 }
+async function file(root: string, path: string, maximum = 1048576): Promise<Uint8Array> {
+	if (!publicPath(path)) return refuse("INVALID_REQUEST");
+	return readVerifiedFile(await verifyRoot(root), path, maximum);
+}
 async function publicAssets(
 	source: ExtensionSource,
 	manifest: ExtensionManifest,
 ): Promise<ReadonlyMap<string, ExtensionAsset>> {
 	const assets = new Map<string, ExtensionAsset>();
 	const publicRoot = manifest.facets.webui?.publicDir;
-	let total = 0;
-	async function add(path: string, rootPath: string) {
-		const type = mime[path.split(".").at(-1)!];
-		if (!type || assets.size >= 128) return refuse("INVALID_REQUEST");
-		const body = await file(source.root, rootPath);
-		total += body.length;
-		if (total > 8 * 1024 * 1024) return refuse("INVALID_REQUEST");
-		assets.set(path, { type, body, hash: hash(body) });
-	}
+	const verified = await verifyRoot(source.root);
 	if (!publicRoot) {
 		const path = manifest.facets.client!;
 		if (mime[path.split(".").at(-1)!] !== mime.js) return refuse("INVALID_REQUEST");
-		await add(path, path);
+		const body = await readVerifiedFile(verified, path);
+		if (body.length > 8 * 1024 * 1024) return refuse("INVALID_REQUEST");
+		assets.set(path, { type: mime.js, body, hash: hash(body) });
 		return assets;
 	}
+	const planned: { readonly path: string; readonly rootPath: string; readonly type: string }[] = [];
 	async function walk(path: string): Promise<void> {
 		const absolute = join(source.root, publicRoot!, path);
 		if (!publicPath([publicRoot, path].filter(Boolean).join("/")) || (await lstat(absolute)).isSymbolicLink())
@@ -110,11 +126,41 @@ async function publicAssets(
 			if (stat.isDirectory()) await walk(child);
 			else {
 				if (!stat.isFile()) return refuse("INVALID_REQUEST");
-				await add(child, publicRoot + "/" + child);
+				const type = mime[child.split(".").at(-1)!];
+				if (!type || planned.length >= 128) return refuse("INVALID_REQUEST");
+				planned.push({ path: child, rootPath: publicRoot + "/" + child, type });
 			}
 		}
 	}
 	await walk("");
+	const loaded = new Array<ExtensionAsset>(planned.length);
+	let total = 0;
+	let nextIndex = 0;
+	let failure: unknown;
+	let failed = false;
+	const workerCount = Math.min(16, planned.length);
+	async function worker() {
+		while (!failed) {
+			const index = nextIndex++;
+			if (index >= planned.length) return;
+			const item = planned[index]!;
+			try {
+				const body = await readVerifiedFile(verified, item.rootPath);
+				total += body.length;
+				if (total > 8 * 1024 * 1024) return refuse("INVALID_REQUEST");
+				loaded[index] = { type: item.type, body, hash: hash(body) };
+			} catch (error) {
+				if (!failed) {
+					failed = true;
+					failure = error;
+				}
+				return;
+			}
+		}
+	}
+	await Promise.all(Array.from({ length: workerCount }, () => worker()));
+	if (failed) throw failure;
+	for (let i = 0; i < planned.length; i++) assets.set(planned[i]!.path, loaded[i]!);
 	return assets;
 }
 /** Stage immutable public bytes. A later source edit only enters a new, explicitly published facet generation. */

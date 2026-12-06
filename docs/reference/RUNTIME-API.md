@@ -63,7 +63,7 @@ pakka-webui 保留宿主已有 resolver 作为初始来源，仅全局管理员�
 
 `runtime.directorySelectionRoots(profiles?)` 返回 Runtime 启动时固定的原生规范目录。显式根按原策略整体返回；由 profile 推导时只返回请求子集。用于选择、配置展示和提交条件。`directoryRoots()` 是旧 bootstrap 根的公开拼写（包含已有 Windows 短路径身份），不能用目录选择投影替换旧存储的 `@cwdRoots` 指纹。读取配置不重写其存储或原请求。
 
-`runtime.profileChoices()` 向受信任宿主返回冻结的 `{ id, model, cwd }[]`，不包含 instructions、工具代码或密钥。`await runtime.modelChoices()` 独立返回原生模型 DTO：完整 key、provider/model/name、输入种类、上下文/输出上限、thinking levels、目录声明价格及认证可用提示。`modelAllowed(key)` 只检查当前目录成员资格，不授予权限或解析凭据；available 也不是服务端认证成功的保证。
+`runtime.profileChoices()` 向受信任宿主返回冻结的 `{ id, model, cwd }[]`，不包含 instructions、工具代码或密钥。`await runtime.modelChoices()` 独立返回原生模型 DTO：完整 key、provider/model/name、输入种类、上下文/输出上限、thinking levels、目录声明价格及认证可用提示。`runtime.modelCatalogReadiness()` 同步返回 `"preparing" | "ready" | "unavailable"`，不触发加载也不暴露私有配置路径；支持延迟装载的宿主可经 `HostOptions.prepareModels` 与 `HostOptions.modelCatalogReadiness` 接入，下游在校验模型资格前应先调用 `await runtime.prepareModels()` 完成准备并核对返回的 `"ready" | "unavailable"`，区分准备中、加载失败（`ModelCatalogUnavailableError`，去敏）、健康空目录与模型缺项。`modelAllowed(key)` 只检查已就绪目录中的当前成员资格，不授予权限或解析凭据；available 也不是服务端认证成功的保证。
 
 受控 catalog 的 `CatalogEnroll.configuration?: { model?: string; cwd?: string; thinkingLevel?: ModelThinkingLevel }` 将初始配置与新 Conversation 在同一原生提交中建立。非空变更对象只允许这三个字段：模型必须来自当前目录，cwd 必须通过批准 roots，thinking 必须是支持的等级。它不替换基础预设的工具或 instructions，不接纳首条模型输入；继承保留模型、目录和 thinking。WebUI 创建端口另以原请求身份和指纹核对参数。
 

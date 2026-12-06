@@ -526,39 +526,4 @@ export async function rollbackProduct(home: string, target: MaintenanceTarget, i
 		result,
 	};
 }
-export async function delegateActiveRelease(
-	home: string,
-	args: readonly string[],
-): Promise<number | undefined> {
-	if (process.env.PAKKA_RELEASE_ID || args[0] === "upgrade") return;
-	const selected = await active(home);
-	if (!selected) return;
-	await assertPlainPath(selected.entry);
-	if ((await digest(selected.entry)).sha256 !== selected.sha256)
-		throw new Error("Selected release program digest changed");
-	return new Promise<number>((done, reject) => {
-		const task = spawn(process.execPath, [selected.entry, ...args], {
-			env: { ...process.env, PAKKA_RELEASE_ID: selected.id },
-			stdio: "inherit",
-			windowsHide: true,
-		});
-		const interrupt = () => {
-				if (process.platform !== "win32") task.kill("SIGINT");
-			},
-			terminate = () => task.kill("SIGTERM");
-		process.on("SIGINT", interrupt);
-		process.on("SIGTERM", terminate);
-		const cleanup = () => {
-			process.off("SIGINT", interrupt);
-			process.off("SIGTERM", terminate);
-		};
-		task.once("error", (error) => {
-			cleanup();
-			reject(error);
-		});
-		task.once("exit", (code) => {
-			cleanup();
-			done(code ?? 1);
-		});
-	});
-}
+export { delegateActiveRelease } from "./active-release.ts";
