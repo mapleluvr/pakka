@@ -7,6 +7,7 @@ import type { startPocket, PocketProductOptions } from "./bootstrap.ts";
 import { warmPrivateFiles, writeNewPrivateText } from "./private-files.ts";
 import { readRecoveryCredential, prepareRecoveryLink } from "./recovery-link.ts";
 import { maintenanceGateFile, saveMaintenanceTarget } from "./maintenance-gate.ts";
+import { observeRunningRelease } from "./active-release.ts";
 
 type Configuration = { kind: "json" | "module"; path: string } | { kind: "local"; cwd: string };
 type StartupState = {
@@ -317,6 +318,10 @@ async function assertProductMayOpen(home: string) {
 /** Foreground product entry. Model/provider configuration stays with the host, not an onboarding wizard. */
 export async function runLauncher(args: readonly string[]): Promise<number> {
 	const selectionHome = resolve(process.env.PAKKA_HOME || join(homedir(), ".pakka"));
+	if (args[0] === "host-management") {
+		const { runHostManagement } = await import("./host-service.ts");
+		return runHostManagement(args.slice(1), selectionHome);
+	}
 	if (
 		!process.env.PAKKA_RELEASE_ID &&
 		args[0] !== "upgrade" &&
@@ -349,6 +354,7 @@ export async function runLauncher(args: readonly string[]): Promise<number> {
 	let stop: ReturnType<typeof stopSignal> | undefined;
 	let launchReady = false;
 	let ownedModels: PocketProductOptions["modelConfiguration"];
+	let enrolledAuthority: import("@pakka/server/pocket").HostLoginAuthority | undefined;
 	try {
 		const flags = parse(args);
 		// Pre-warm the Windows ACL helper concurrently while bootstrap imports and storage load.
@@ -447,11 +453,22 @@ export async function runLauncher(args: readonly string[]): Promise<number> {
 			// Reserve before any runtime side effect. A crash/race never silently allocates a replacement Session.
 			await writeFile(stateFile, JSON.stringify(state) + "\n", { flag: "wx", mode: 0o600, flush: true });
 		}
+		let enrolled: PocketProductOptions["hostManagement"];
+		if (await exists(join(home, "host-management"))) {
+			const { readHostEnrollment, hostDirectory } = await import("./host-enrollment.ts");
+			const { HostLoginAuthority } = await import("@pakka/server/pocket");
+			const record = await readHostEnrollment(home);
+			if (record.target.sessionId !== sessionId || record.target.sessionFile !== sessionFile) throw new Error("Host enrollment identity mismatch");
+			enrolledAuthority = new HostLoginAuthority(join(hostDirectory(record.home), "authority.sqlite"), sessionId);
+			enrolled = {authority: enrolledAuthority, targetId: sessionId, endpoint: record.endpoint, certificateSha256: record.certificateSha256, certificatePem: await readFile(join(hostDirectory(record.home), "tls-cert.pem"), "utf8")};
+		}
 		app = await startPocket({
 			...options,
+			...(enrolled ? {hostManagement: enrolled} : {}),
 			pairOwnerFile: ownerFile,
 			onLocalStop: () => stop?.request(),
 			isLocalReady: () => launchReady,
+			runningRelease: await observeRunningRelease(home),
 			runtime: {
 				...options.runtime,
 				reservedSessionId: state.sessionId,
@@ -553,5 +570,6 @@ export async function runLauncher(args: readonly string[]): Promise<number> {
 		return 1;
 	} finally {
 		stop?.dispose();
+		enrolledAuthority?.close();
 	}
 }

@@ -5,6 +5,7 @@ import { readFile, lstat, mkdir, open, unlink, rename } from "node:fs/promises";
 import { openStorageMaintenance, recoverStorageWriter } from "@pakka/agent";
 import type { StorageMaintenance } from "@pakka/agent";
 import { inspectPocketOwner, recoverPocketOwner } from "@pakka/server/pocket";
+import { openMaintenanceAuthority } from "./maintenance-authority.ts";
 import {
 	assertPlainPath,
 	privateDirectory,
@@ -99,6 +100,8 @@ function parse(args: readonly string[]) {
 		"--resume",
 		"--rollback",
 		"--review-work",
+		"--release-id",
+		"--status",
 	];
 	for (let n = command === "recover" ? 2 : 1; n < args.length; n++) {
 		const key = args[n],
@@ -252,7 +255,11 @@ async function login(
 			typeof delivery.token !== "string"
 		)
 			throw new Error("Prepared recovery identity mismatch");
-		const receipt = await recoverPocketOwner(maintenance, { recoveryId: id, token: delivery.token });
+		const authority = await openMaintenanceAuthority(home, target);
+		let receipt;
+		try {
+			receipt = await recoverPocketOwner(maintenance, { recoveryId: id, token: delivery.token, loginAuthority: authority });
+		} finally { authority?.close(); }
 		await verifyPrivatePath(prepared);
 		const receiptPath = join(own, "receipt.json");
 		if (!(await exists(receiptPath))) await writePrivateJson(receiptPath, receipt);
@@ -333,7 +340,11 @@ export async function runMaintenance(args: readonly string[]): Promise<number> {
 			);
 		} else if (flags.command === "upgrade") {
 			const release = await import("./maintenance-release.ts");
-			if (flags.values.has("--rollback"))
+			if (flags.values.has("--status")) {
+				if (["--confirm", "--to", "--rollback", "--release-id"].some((key) => flags.values.has(key)))
+					throw new Error("Upgrade status cannot combine with mutation arguments");
+				result = await release.upgradeStatus(home, target, flags.values.get("--status")!);
+			} else if (flags.values.has("--rollback"))
 				result = await release.rollbackProduct(
 					home,
 					target,
@@ -346,7 +357,13 @@ export async function runMaintenance(args: readonly string[]): Promise<number> {
 					throw new Error(
 						"Explicit verified local release manifest required; version labels/latest are not accepted",
 					);
-				result = await release.upgradeProduct(home, target, resolve(path), flags.values.get("--confirm"));
+				result = await release.upgradeProduct(
+					home,
+					target,
+					resolve(path),
+					flags.values.get("--confirm"),
+					flags.values.get("--release-id"),
+				);
 			}
 		} else if (flags.command === "backup") {
 			const out = flags.values.get("--out");

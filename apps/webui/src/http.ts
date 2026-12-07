@@ -67,8 +67,17 @@ import {
 
 import { nodeIdentity } from "./node-identity.ts";
 import { startPairControl } from "./pair-control.ts";
+import type { GuiRunningRelease } from "@pakka/protocol/gui";
 import { NodePairs, nodeEndpoints } from "./node-pair.ts";
 export interface PocketHttpOptions {
+	/** Explicit OS enrollment; native grants derive from the current People login. */
+	readonly hostManagement?: {
+		readonly targetId: string;
+		readonly endpoint: string;
+		readonly certificateSha256?: string;
+		readonly certificatePem?: string;
+		issue(loginId: string, personId: string): string;
+	};
 	readonly dataDir?: string;
 	readonly ownerId?: string;
 	readonly displayName?: string;
@@ -78,6 +87,7 @@ export interface PocketHttpOptions {
 		redeem(): Promise<PocketSession>;
 		stop?: () => void | Promise<void>;
 		ready?: () => boolean;
+		runningRelease?: GuiRunningRelease | null;
 	};
 	readonly runtime: Runtime;
 	readonly people: PocketPeople;
@@ -856,7 +866,9 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 					...(command.personId ? { personId: command.personId } : {}),
 				});
 				const qr = value.token
-					? await (await import("qrcode")).default.toDataURL(origin + "/#invite=" + value.token, {
+					? await (
+							await import("qrcode")
+						).default.toDataURL(origin + "/#invite=" + value.token, {
 							width: 256,
 							margin: 2,
 							errorCorrectionLevel: "M",
@@ -1007,9 +1019,38 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 								extensionCount: options.extensions?.extensionCount ?? 0,
 							},
 						}),
-						// Only this public signed DTO is readable from every origin (protocol §2).
+						// Public signed discovery only; no cookies, bearer authorization or Allow-Credentials.
 						{ "Access-Control-Allow-Origin": "*" },
 					);
+					return;
+				}
+				if (req.method === "POST" && url.pathname === "/pakka-webui/host-management/grant" && !url.search) {
+					if (header(req, "origin") || header(req, "cookie") || !header(req, "authorization"))
+						throw new Refusal(403, "FORBIDDEN");
+					const a = await actor(req);
+					const body = await json(req, 128);
+					if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length)
+						throw new Refusal(400, "INVALID_REQUEST");
+					const host = options.hostManagement;
+					if (!host) throw new Refusal(404, "UNSUPPORTED");
+					const endpoint = new URL(host.endpoint);
+					if (
+						endpoint.protocol !== "https:" ||
+						endpoint.username ||
+						endpoint.password ||
+						endpoint.search ||
+						endpoint.hash
+					)
+						throw new Refusal(503, "UNSUPPORTED");
+					const lease = people.lease(a, "invite");
+					try {
+						lease.check();
+						const token = host.issue(lease.id, people.current(a).id);
+						lease.check();
+						send(res, 200, { targetId: host.targetId, endpoint: host.endpoint, certificateSha256: host.certificateSha256, certificatePem: host.certificatePem, loginId: lease.id, token });
+					} finally {
+						lease.close();
+					}
 					return;
 				}
 				if (req.method === "GET" && url.pathname === "/pakka-webui/modpack" && !url.search) {
@@ -1739,6 +1780,7 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 							origin,
 							endpoints,
 							sessionId,
+							runningRelease: pairing.runningRelease ?? null,
 						};
 					},
 					onStop: pairing.stop,

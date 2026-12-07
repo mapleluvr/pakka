@@ -99,8 +99,11 @@ const scopes = {
 		/runtime-records|record-work|records-migration|lookup|extension/.test(f),
 	// CLI alias and release-cohort regressions remain heavy; both also belong to webui/release.
 	// Local control exercises real listeners, Runtime and daemon shutdown/reopen; keep heavy.
+	// Host management uses real People, SQLite and listeners; keep heavy, maintenance/webui/release.
 	maintenance: (f) =>
-		/maintenance|writer-recovery|launcher|local-control|private-files|extension-config/.test(f),
+		/maintenance|writer-recovery|launcher|local-control|private-files|extension-config|host-management|host-login-authority|pocket-login-authority|offline-login-authority/.test(
+			f,
+		),
 	webui: (f) =>
 		f.startsWith("apps/") ||
 		f.startsWith("packages/client/") ||

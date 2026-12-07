@@ -20,6 +20,8 @@ import {
 	type PocketNotificationsOptions,
 	type PocketCredentials,
 	type PocketSession,
+	type PocketLoginAuthority,
+	type HostLoginAuthority,
 } from "@pakka/server/pocket";
 import { createPocketHttp, type PocketHttpOptions } from "./http.ts";
 import { createPersonalNavigation } from "./navigation.ts";
@@ -32,6 +34,7 @@ import { createWebUiServices, type WebUiServices } from "./webui-services.ts";
 import { createPersonModelDefaults } from "./model-defaults.ts";
 import { loadWebUiAssets, type WebUiArtifactSource } from "./assets.ts";
 import { defaultWebUiArtifact } from "./default-frontend.ts";
+import type { GuiRunningRelease } from "@pakka/protocol/gui";
 export type { PocketServiceContext } from "./backend.ts";
 export { openProductModels, type ProductModelSource } from "./product-models.ts";
 async function childDirectoryRoots(cwd: string, roots: readonly string[]): Promise<readonly string[]> {
@@ -41,6 +44,15 @@ async function childDirectoryRoots(cwd: string, roots: readonly string[]): Promi
 }
 export interface PocketProductOptions {
 	readonly runtime: RuntimeOptions;
+	/** Trusted OS-enrolled authority shared with a separately running host controller. */
+	readonly loginAuthority?: PocketLoginAuthority;
+	readonly hostManagement?: {
+		readonly authority: HostLoginAuthority;
+		readonly targetId: string;
+		readonly endpoint: string;
+		readonly certificateSha256?: string;
+		readonly certificatePem?: string;
+	};
 	/** Trusted native configuration service, never supplied through browser RPC. */
 	readonly modelConfiguration?: ProductModelSource;
 	/** Trusted fixed frontend override. Omitted uses the artifact bundled with this product. */
@@ -50,6 +62,8 @@ export interface PocketProductOptions {
 	/** Trusted launcher lifecycle hooks for the private loopback control listener. */
 	readonly onLocalStop?: () => void | Promise<void>;
 	readonly isLocalReady?: () => boolean;
+	/** Captured by the trusted launcher before Runtime opens; never a live selection read. */
+	readonly runningRelease?: GuiRunningRelease | null;
 	readonly owner: string;
 	readonly initial?: readonly { readonly name: string; readonly profile: string }[];
 	readonly profiles?: readonly string[];
@@ -72,6 +86,7 @@ export interface PocketProductOptions {
 		| "modelConfiguration"
 		| "webuiServices"
 		| "localPairing"
+		| "hostManagement"
 		| "notifications"
 		| "assets"
 		| "workers"
@@ -168,7 +183,14 @@ export async function startPocket(options: PocketProductOptions) {
 	}
 	try {
 		let issueLocalDevice: ((ownerId: string) => Promise<PocketSession>) | undefined;
+		if (
+			options.hostManagement &&
+			options.loginAuthority &&
+			options.loginAuthority !== options.hostManagement.authority
+		)
+			throw new Error("Host management must share the login authority");
 		const people = await createPocketPeople({
+			loginAuthority: options.hostManagement?.authority ?? options.loginAuthority,
 			bindLocalDeviceIssuer: options.pairOwnerFile
 				? (issue) => {
 						issueLocalDevice = issue;
@@ -213,7 +235,7 @@ export async function startPocket(options: PocketProductOptions) {
 						...(value.model
 							? { model: `${encodeURIComponent(value.model.provider)}/${value.model.id}` }
 							: {}),
-						...(value.thinkingLevel !== null ? { thinkingLevel: value.thinkingLevel } : {}),
+						...(value.thinkingLevel === null ? {} : { thinkingLevel: value.thinkingLevel }),
 					};
 				},
 				beforeInput: (actor, ref) => collaboration.checkInput(actor, ref),
@@ -240,7 +262,7 @@ export async function startPocket(options: PocketProductOptions) {
 				client = workspace.bind(actor),
 				ids: string[] = [];
 			for (let index = 0; index < initial.length; index++) {
-				const ref = await client.create({ requestId: "initial." + index, ...initial[index]! });
+				const ref = await client.create({ requestId: `initial.${index}`, ...initial[index]! });
 				ids.push(ref.conversationId);
 			}
 			const current = await store.snapshot();
@@ -375,6 +397,13 @@ export async function startPocket(options: PocketProductOptions) {
 		webuiServices = resolvedWebUiServices;
 		http = await createPocketHttp({
 			...options.transport,
+			hostManagement: options.hostManagement && {
+				targetId: options.hostManagement.targetId,
+				endpoint: options.hostManagement.endpoint,
+				certificateSha256: options.hostManagement.certificateSha256,
+				certificatePem: options.hostManagement.certificatePem,
+				issue: (loginId, personId) => options.hostManagement!.authority.issue(loginId, personId),
+			},
 			dataDir: options.runtime.dataDir,
 			localPairing:
 				options.pairOwnerFile && issueLocalDevice
@@ -384,6 +413,7 @@ export async function startPocket(options: PocketProductOptions) {
 							redeem: () => issueLocalDevice!(ownerId),
 							stop: options.onLocalStop,
 							ready: options.isLocalReady,
+							runningRelease: options.runningRelease,
 						}
 					: undefined,
 			ownerId,

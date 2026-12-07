@@ -3,6 +3,7 @@ import { join, dirname, resolve } from "node:path";
 import { openStorageMaintenance, recoverStorageWriter, type StorageMaintenanceWork } from "@pakka/agent";
 import { createHash } from "node:crypto";
 import { revokeRestoredPocketAccess } from "@pakka/server/pocket";
+import { openMaintenanceAuthority } from "./maintenance-authority.ts";
 import { resumeMaintenanceGate, type MaintenanceTarget } from "./maintenance.ts";
 import {
 	privateDirectory,
@@ -220,6 +221,9 @@ export async function restoreProduct(
 			state.id,
 			state.sessionId,
 		);
+		const authority = await openMaintenanceAuthority(home, target);
+		try { authority?.retireForRestore(state.id); }
+		finally { authority?.close(); }
 		if (state.phase === "prepared") {
 			for (const root of state.roots) if (!(await exists(root.stage))) await privateDirectory(root.stage);
 			for await (const row of backupFiles(source, manifest)) {

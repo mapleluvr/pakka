@@ -338,22 +338,47 @@ export async function checkProductStorage(target: MaintenanceTarget) {
 	return {
 		status: "healthy",
 		maintenanceProtocol: 1,
+		hostManagementProtocol: 1,
 		sessionId: target.sessionId,
 		domains,
 		pendingTasks,
 		queuedInputs,
 	};
 }
+/** Read-only reconciliation: absence is unknown, never permission to replay an effect. */
+export async function upgradeStatus(home: string, target: MaintenanceTarget, id: string) {
+	if (!hash(id)) throw new Error("Invalid original upgrade identity");
+	const path = join(home, "maintenance", `upgrade-${id}`, "operation.json");
+	let phase = "unknown";
+	if (await exists(path)) {
+		const row = object(await readPrivateJson(path));
+		if (
+			row.schema !== 1 ||
+			row.id !== id ||
+			row.sessionId !== target.sessionId ||
+			row.dataDir !== target.dataDir ||
+			!["installed", "backed-up", "activated", "failed-held", "rolled-back"].includes(String(row.phase))
+		)
+			throw new Error("Original upgrade receipt identity mismatch");
+		phase = String(row.phase);
+	}
+	return { operation: "upgrade", releaseId: id, sessionId: target.sessionId, phase };
+}
+
 export async function upgradeProduct(
 	home: string,
 	target: MaintenanceTarget,
 	path: string,
 	confirm?: string,
+	expectedReleaseId?: string,
 ) {
 	const { release, id } = await inspectProductRelease(path);
+	if (expectedReleaseId !== undefined && expectedReleaseId !== id)
+		throw new Error("Previewed release identity changed");
 	if (!confirm)
 		return {
 			operation: "upgrade",
+			supportsBoundRelease: true,
 			releaseId: id,
 			version: release.version,
 			packages: release.packages.map((item) => ({ name: item.name, version: item.version })),
@@ -430,7 +455,8 @@ export async function upgradeProduct(
 			result.code !== 0 ||
 			health?.status !== "healthy" ||
 			health.sessionId !== target.sessionId ||
-			health.maintenanceProtocol !== 1
+			health.maintenanceProtocol !== 1 ||
+			((await exists(join(home, "host-management"))) && health.hostManagementProtocol !== 1)
 		) {
 			state.phase = "failed-held";
 			await replacePrivateJson(journalPath, state);

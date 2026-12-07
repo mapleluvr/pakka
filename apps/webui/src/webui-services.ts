@@ -220,6 +220,7 @@ export async function createWebUiServices(options: {
 								...(options.collaboration && !people.mode().personal ? ["collaboration"] : []),
 								...(notebook ? ["notebook"] : []),
 								...(options.notifications ? ["notification.lookup"] : []),
+								"host-management.enrollment",
 								"conversation-configuration",
 								"agent-presets",
 								"conversation-profile",

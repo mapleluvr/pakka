@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { readFile, realpath } from "node:fs/promises";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import type { ClientOptions } from "@pakka/client";
 import type { Command } from "@pakka/protocol";
 
@@ -73,5 +73,6 @@ async function runProtocolCli(args: readonly string[]): Promise<number> {
 	}
 }
 const invokedFile = process.argv[1] ? await realpath(process.argv[1]).catch(() => undefined) : undefined;
-if (invokedFile && pathToFileURL(invokedFile).href === import.meta.url)
+const moduleFile = await realpath(fileURLToPath(import.meta.url));
+if (invokedFile && invokedFile === moduleFile)
 	process.exitCode = await runCli(process.argv.slice(2));

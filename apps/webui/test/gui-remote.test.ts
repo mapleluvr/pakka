@@ -9,7 +9,68 @@ import { createPocketClient } from "@pakka/client/pocket";
 import { verifyGuiNodePing } from "@pakka/protocol/gui";
 import { POCKET_VERSION } from "@pakka/protocol/pocket";
 
+import { createWebUiServices } from "../src/webui-services.ts";
 const origin = "https://gui.example";
+test("unenrolled target reports enrollment capability while refusing a management grant", async () => {
+ const m=await fixture();
+ const service=await createWebUiServices({runtime:m.runtime,people:m.people,workspace:m.workspace});
+ try {
+  const capabilities=await service.execute(m.actor,{op:"capabilities"});
+  assert.equal(capabilities.kind,"capabilities");
+  assert.ok(capabilities.kind === "capabilities" && capabilities.capabilities.features.includes("host-management.enrollment"));
+  const token=/pakka_pocket=([^;]+)/.exec(m.admin.cookies)![1];
+  const result=await fetch(m.http.origin+"/pakka-webui/host-management/grant",{method:"POST",headers:{"Content-Type":"application/json",Authorization:`Bearer ${token}`,"X-Pakka-Person":m.actor.person.id,"X-Pakka-Server":m.http.serverId},body:"{}"});
+  assert.equal(result.status,404);
+  assert.equal(m.f.requests.length,0);
+ } finally {await service.close(); await m.close();}
+});
+test("native host grants bind the current login and reject cookie/browser requests", async () => {
+	const m = await fixture();
+	const calls: string[] = [];
+	const http = await createPocketHttp({
+		runtime: m.runtime,
+		people: m.people,
+		workspace: m.workspace,
+		hostManagement: {
+			targetId: "host-target",
+			endpoint: "https://host.example/host-management",
+			issue: (loginId, personId) => {
+				calls.push(loginId);
+				assert.equal(personId, m.actor.person.id);
+				return "x".repeat(43);
+			},
+		},
+	});
+	const token = /pakka_pocket=([^;]+)/.exec(m.admin.cookies)![1];
+	const send = (headers: Record<string, string>) =>
+		fetch(http.origin + "/pakka-webui/host-management/grant", {
+			method: "POST",
+			headers: {
+				"Content-Type": "application/json",
+				"X-Pakka-Person": m.actor.person.id,
+				"X-Pakka-Server": http.serverId,
+				...headers,
+			},
+			body: "{}",
+		});
+	try {
+		assert.equal(
+			(await send({ Cookie: m.admin.cookies, Origin: http.origin, "X-Pakka-CSRF": m.admin.csrf })).status,
+			403,
+		);
+		assert.equal((await send({ Authorization: `Bearer ${token}`, Origin: origin })).status, 403);
+		const response = await send({ Authorization: `Bearer ${token}` });
+		assert.equal(response.status, 200);
+		assert.equal((await response.json()).targetId, "host-target");
+		assert.equal(calls.length, 1);
+		await m.people.logout(m.actor);
+		assert.equal((await send({ Authorization: `Bearer ${token}` })).status, 401);
+		assert.equal(calls.length, 1);
+	} finally {
+		await http.close();
+		await m.close();
+	}
+});
 test("public ping derives its identity from the signing key and persists across listener starts", async () => {
 	const m = await fixture();
 	try {
@@ -198,20 +259,34 @@ test("owner-issued pair PNG decodes to exact URI and concurrent redemption issue
 		assert.deepEqual(both.map((x) => x.status).sort(), [200, 401]);
 		const first = await both.find((x) => x.status === 200)!.json();
 		assert.equal(first.person.id, m.actor.person.id);
-		const devices = async () => (await m.people.settings(m.actor)).devices.map(device => device.id).sort();
+		const devices = async () => (await m.people.settings(m.actor)).devices.map((device) => device.id).sort();
 		const beforeLogout = await devices();
 		const actor = await m.people.authenticate(first.sessionToken);
-		const current = (await m.people.settings(actor)).devices.find(device => device.current)!.id;
-		const native = createPocketClient({endpoint:base + "/rpc", bearerToken:first.sessionToken,
-			fetch: async (input, init) => fetch(input, {...init, headers:{...Object.fromEntries(new Headers(init?.headers)), Origin:origin}})});
-		await native.request({op:"hello"});
-		assert.equal((await native.request({op:"session.logout"})).kind,"updated");
-		assert.deepEqual(await devices(),beforeLogout.filter(id => id !== current));
+		const current = (await m.people.settings(actor)).devices.find((device) => device.current)!.id;
+		const native = createPocketClient({
+			endpoint: base + "/rpc",
+			bearerToken: first.sessionToken,
+			fetch: async (input, init) =>
+				fetch(input, {
+					...init,
+					headers: { ...Object.fromEntries(new Headers(init?.headers)), Origin: origin },
+				}),
+		});
+		await native.request({ op: "hello" });
+		assert.equal((await native.request({ op: "session.logout" })).kind, "updated");
+		assert.deepEqual(
+			await devices(),
+			beforeLogout.filter((id) => id !== current),
+		);
 		await assert.rejects(() => m.people.authenticate(first.sessionToken));
 		const replacement = await (await issue()).json();
-		const exchanged = await fetch(base + "/token-exchange", {method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},body:JSON.stringify({kind:"pair",token:replacement.pairToken})});
-		assert.equal(exchanged.status,200);
-		assert.equal((await devices()).length,beforeLogout.length);
+		const exchanged = await fetch(base + "/token-exchange", {
+			method: "POST",
+			headers: { Origin: origin, "Content-Type": "application/json" },
+			body: JSON.stringify({ kind: "pair", token: replacement.pairToken }),
+		});
+		assert.equal(exchanged.status, 200);
+		assert.equal((await devices()).length, beforeLogout.length);
 		const expiry = await (await issue(30)).json();
 		t.mock.method(Date, "now", () => expiry.expiresAt);
 		const expired = await fetch(base + "/token-exchange", {

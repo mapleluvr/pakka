@@ -12,6 +12,7 @@ import { createPocketHttp } from "../src/http.ts";
 import { startPocket } from "../src/bootstrap.ts";
 import { runtimeFixture } from "../../../packages/agent/test/runtime-fixture.ts";
 import { fixture } from "./fixture.ts";
+import { enrollHost } from "../src/host-enrollment.ts";
 
 const statusPath = "/pakka-webui/local-status";
 const stopPath = "/pakka-webui/local-stop";
@@ -178,6 +179,7 @@ test("HTTP local status uses live node, listener and Session identity; library s
 			dataDir: m.f.root,
 			ownerFile: join(m.f.root, "owner.txt"),
 			ready: () => ready,
+			runningRelease: { id: "a".repeat(64), version: "0.1.0", entrySha256: "b".repeat(64) },
 			redeem: async () => {
 				throw Error("unused");
 			},
@@ -199,6 +201,7 @@ test("HTTP local status uses live node, listener and Session identity; library s
 			origin: http.origin,
 			endpoints: [http.origin],
 			sessionId: m.runtime.view().sessionId,
+			runningRelease: { id: "a".repeat(64), version: "0.1.0", entrySha256: "b".repeat(64) },
 			phase: "ready",
 		});
 		assert.equal((await call(control, stopPath, "POST")).status, 404);
@@ -287,6 +290,12 @@ test(
 		let previous: any;
 		try {
 			for (let boot = 0; boot < 2; boot++) {
+				if (boot === 1) await enrollHost(home, {
+					cli: fileURLToPath(new URL("../../cli/dist/main.js", import.meta.url)),
+					endpoint: "https://localhost:9443/host-management", listenHost:"127.0.0.1",
+					cert:fileURLToPath(new URL("./tls/cert.pem",import.meta.url)),
+					key:fileURLToPath(new URL("./tls/key.pem",import.meta.url)),releases:[],
+				}, previous.sessionId);
 				const child = spawn(
 					process.execPath,
 					[fileURLToPath(new URL("../../cli/src/main.ts", import.meta.url)), "--no-open"],
@@ -351,7 +360,15 @@ test(
 						body: JSON.stringify({ kind: "pair", token: pair.body.pairToken }),
 					});
 					assert.equal(grant.status, 200);
-					assert.equal((await grant.json()).serverId, status.serverId);
+					const issued = await grant.json();
+					assert.equal(issued.serverId, status.serverId);
+					if (boot === 1) {
+						const native = await fetch(status.origin + "/pakka-webui/host-management/grant", {method:"POST",headers:{authorization:`Bearer ${issued.sessionToken}`,"content-type":"application/json","x-pakka-person":issued.person.id,"x-pakka-server":status.serverId},body:"{}"});
+						assert.equal(native.status,200);
+						const management = await native.json();
+						assert.equal(management.targetId,previous.sessionId);
+						assert.match(management.certificateSha256,/^[a-f0-9]{64}$/);
+					}
 					await delay(100);
 					assert.equal(done, false, "ignored stdin EOF must not stop daemon");
 					if (previous) {
