@@ -1,6 +1,13 @@
 import type { PocketPerson } from "./pocket.ts";
 import type { ExtensionMetadata, ExtensionInterface } from "./extensions.ts";
 
+/** Launcher observation of the entry matching a fixed release at boot; not package attestation. */
+export interface GuiRunningRelease {
+	readonly id: string;
+	readonly version: string;
+	readonly entrySha256: string;
+}
+
 export interface GuiLocalStatusResponse {
 	readonly kind: "pakka.local.status";
 	readonly schema: 1;
@@ -13,6 +20,8 @@ export interface GuiLocalStatusResponse {
 	readonly endpoints: readonly string[];
 	readonly sessionId: string;
 	readonly phase: "ready" | "stopping";
+	/** Omitted by older hosts; null when the running entry cannot be mapped to a fixed release. */
+	readonly runningRelease?: GuiRunningRelease | null;
 }
 
 export interface GuiLocalStoppingResponse {

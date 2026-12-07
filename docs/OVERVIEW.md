@@ -6,7 +6,7 @@ Pakka 提供基于 Pi Durable 的受控多 Conversation Runtime、MAS 核心、�
 
 当前工作按所属 [OpenSpec tasks](../openspec/changes/) 接续：
 
-- Runtime 与维护：[产品装配](../openspec/changes/enable-product-runtime-and-launcher/tasks.md)、[默认上下文](../openspec/changes/adopt-default-dynamite-context/tasks.md)、[容量治理](../openspec/changes/add-local-maintenance-and-delivery/tasks.md)、[Compresser](../openspec/changes/add-compressor-repair-session/tasks.md)、[辅助推理](../openspec/changes/add-auxiliary-tool-output/tasks.md)。
+- Runtime 与维护：[目标主机管理](../openspec/changes/add-target-host-management/tasks.md)、[产品装配](../openspec/changes/enable-product-runtime-and-launcher/tasks.md)、[默认上下文](../openspec/changes/adopt-default-dynamite-context/tasks.md)、[容量治理](../openspec/changes/add-local-maintenance-and-delivery/tasks.md)、[Compresser](../openspec/changes/add-compressor-repair-session/tasks.md)、[辅助推理](../openspec/changes/add-auxiliary-tool-output/tasks.md)。
 - WebUI：[独立前端](../openspec/changes/plan-independent-webui/tasks.md)、[插件](../openspec/changes/plan-independent-webui-plugins/tasks.md)、[模型参考](../openspec/changes/add-model-reference/tasks.md)、[导航与恢复](../openspec/changes/improve-webui-navigation-and-local-recovery/tasks.md)。历史候选的未通过项保留在各 tasks。
 - 文档维护：[入口与清理任务](../openspec/changes/streamline-verification-and-patch-state/tasks.md)。本机计划位于忽略的 `docs/.temp/active-plan.md`；缺失时使用上述 tracked 入口。
 

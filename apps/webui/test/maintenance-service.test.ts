@@ -1,7 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, readFile, rename, access } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { HostLoginAuthority } from "@pakka/server/pocket";
+import { enrollHost } from "../src/host-enrollment.ts";
+import { saveMaintenanceTarget } from "../src/maintenance.ts";
 import { fixture } from "../../../packages/agent/test/fixture.ts";
 import { openStorageMaintenance } from "@pakka/agent";
 import { startPocket } from "../src/bootstrap.ts";
@@ -71,6 +78,50 @@ test("backup includes schema-2 managed Sessions and still refuses a missing regi
 	} finally {
 		await m.close();
 	}
+});
+
+test("real CLI recovery and restore retire derived grants without replay or Session replacement", async () => {
+ const m = await maintenanceFixture();
+ let reopened: Awaited<ReturnType<typeof startPocket>> | undefined;
+ let ledger: HostLoginAuthority | undefined;
+ try {
+  const oldToken = m.app.initialOwner!.token;
+  await m.app.close();
+  await saveMaintenanceTarget(m.home,m.target);
+  await writeFile(join(m.target.dataDir,"launcher-state.json"),JSON.stringify(m.target));
+  await enrollHost(m.home,{cli:resolve("apps/cli/dist/main.js"),endpoint:"https://localhost:9443/host-management",listenHost:"127.0.0.1",cert:resolve("apps/webui/test/tls/cert.pem"),key:resolve("apps/webui/test/tls/key.pem"),releases:[]},m.target.sessionId);
+  ledger = new HostLoginAuthority(join(m.home,"host-management","authority.sqlite"),m.target.sessionId);
+  const reopen = () => startPocket({owner:"Owner",loginAuthority:ledger,runtime:{cwd:m.f.cwd,dataDir:m.f.dataDir,endpoint:m.f.endpoint,model:"local-model",apiKey:"local-only",limits:{maxConversations:4,maxPrimaryAttempts:8,maxAuxiliaryAttempts:4},reopenSessionFile:m.target.sessionFile}});
+  reopened = await reopen();
+  const owner = await reopened.people.authenticate(oldToken);
+  const lease = reopened.people.lease(owner,"invite");
+  const oldGrant = ledger.issue(lease.id,owner.person.id);
+  lease.close(); await reopened.close(); reopened=undefined;
+  const backup = join(m.f.root,"enrolled-backup");
+  await createProductBackup(m.target,backup);
+  const recoveryId=randomUUID();
+  const cli = async () => {
+   const {stdout} = await promisify(execFile)(process.execPath,[resolve("apps/cli/dist/main.js"),"recover","login","--confirm",m.target.sessionId,"--recovery-id",recoveryId],{env:{...process.env,PAKKA_HOME:m.home,PI_OFFLINE:"1"},timeout:30000});
+   return JSON.parse(stdout);
+  };
+  const result=await cli();
+  assert.throws(()=>ledger!.accept(oldGrant,randomUUID(),"start"),/denied/);
+  const delivery=JSON.parse(await readFile(result.file,"utf8"));
+  reopened=await reopen();
+  await assert.rejects(reopened.people.authenticate(oldToken));
+  const recovered=await reopened.people.authenticate(delivery.token);
+  const recoveryLease=reopened.people.lease(recovered,"invite");
+  const recoveryGrant=ledger.issue(recoveryLease.id,recovered.person.id);
+  recoveryLease.close(); await reopened.close(); reopened=undefined;
+  assert.deepEqual(await cli(),result);
+  const restored = await restoreProduct(m.home,backup,m.target,m.target.sessionId);
+  assert.equal(restored.status,"held");
+  // Issued after backup: retiring only the restored snapshot is insufficient.
+  assert.throws(()=>ledger!.accept(recoveryGrant,randomUUID(),"start"),/denied/);
+  assert.throws(()=>ledger!.accept(oldGrant,randomUUID(),"start"),/denied/);
+  assert.equal(restored.sessionId,m.target.sessionId);
+  assert.equal(m.f.requests.length,0);
+ } finally {await reopened?.close();ledger?.close();await m.close();}
 });
 
 // These conditions require real SQLite/files, but no new process per CLI flag.

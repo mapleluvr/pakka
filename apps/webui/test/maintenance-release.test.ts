@@ -1,10 +1,77 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { inspectProductRelease } from "../src/maintenance-release.ts";
+import { join, dirname } from "node:path";
+import * as activeRelease from "../src/active-release.ts";
+
+test("running release observation binds actual entry and digest, remains fixed after selection changes", async () => {
+	const root = await mkdtemp(join(tmpdir(), "pakka-running-release-"));
+	const id = "a".repeat(64);
+	const entry = join(root, "maintenance", "releases", id, "node_modules", "@pakka", "cli", "dist", "main.js");
+	const content = "export const fixture = true;";
+	const sha256 = createHash("sha256").update(content).digest("hex");
+	try {
+		await mkdir(dirname(entry), { recursive: true });
+		await writeFile(entry, content);
+		const selected = { schema: 1, id, version: "0.1.0", entry, sha256 };
+		await writeFile(join(root, "active-release.json"), JSON.stringify(selected));
+		assert.equal(typeof activeRelease.observeRunningRelease, "function");
+		const observed = await activeRelease.observeRunningRelease(root, entry);
+		assert.deepEqual(observed, { id, version: "0.1.0", entrySha256: sha256 });
+		assert.equal(Object.isFrozen(observed), true);
+		await writeFile(join(root, "active-release.json"), "{}");
+		assert.equal(observed?.id, id);
+		assert.equal(await activeRelease.observeRunningRelease(root, entry), null);
+		await writeFile(join(root, "active-release.json"), JSON.stringify(selected));
+		assert.equal(await activeRelease.observeRunningRelease(root, import.meta.filename), null);
+		await writeFile(entry, "tampered");
+		assert.equal(await activeRelease.observeRunningRelease(root, entry), null);
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
+import { inspectProductRelease, upgradeProduct } from "../src/maintenance-release.ts";
+import * as maintenanceRelease from "../src/maintenance-release.ts";
+import { privateDirectory, writePrivateJson } from "../src/private-files.ts";
+
+test("upgrade status reads the original receipt and never treats an absent journal as denial", async () => {
+	const root = await mkdtemp(join(tmpdir(), "pakka-upgrade-status-"));
+	const id = "c".repeat(64);
+	const target = {
+		version: 1 as const,
+		dataDir: join(root, "data"),
+		sessionId: "original-session",
+		sessionFile: join(root, "main.sqlite"),
+	};
+	try {
+		assert.equal(typeof maintenanceRelease.upgradeStatus, "function");
+		assert.deepEqual(await maintenanceRelease.upgradeStatus(root, target, id), {
+			operation: "upgrade",
+			releaseId: id,
+			sessionId: target.sessionId,
+			phase: "unknown",
+		});
+		const directory = join(root, "maintenance", `upgrade-${id}`);
+		await privateDirectory(join(root, "maintenance"));
+		await privateDirectory(directory);
+		await writePrivateJson(join(directory, "operation.json"), {
+			schema: 1,
+			id,
+			sessionId: target.sessionId,
+			dataDir: target.dataDir,
+			phase: "activated",
+		});
+		assert.equal((await maintenanceRelease.upgradeStatus(root, target, id)).phase, "activated");
+		await assert.rejects(
+			maintenanceRelease.upgradeStatus(root, { ...target, sessionId: "other" }, id),
+			/identity/,
+		);
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
+});
 
 test("fixed release accepts core-only and explicit optional packages while retaining archive integrity", async () => {
 	const root = await mkdtemp(join(tmpdir(), "pakka-release-cohort-"));
@@ -40,6 +107,21 @@ test("fixed release accepts core-only and explicit optional packages while retai
 		await assert.rejects(inspect([...core.slice(1), "example-extension"]), /cohort/);
 		await assert.rejects(inspect([...core, "agent"]), /cohort/);
 		await inspect(core);
+		await assert.rejects(
+			upgradeProduct(
+				root,
+				{
+					version: 1,
+					dataDir: join(root, "data"),
+					sessionId: "original-session",
+					sessionFile: join(root, "data", "main.sqlite"),
+				},
+				path,
+				undefined,
+				"a".repeat(64),
+			),
+			/release identity changed/,
+		);
 		await writeFile(join(root, "webui.tgz"), "tampered");
 		await assert.rejects(inspectProductRelease(path), /digest\/size mismatch/);
 	} finally {

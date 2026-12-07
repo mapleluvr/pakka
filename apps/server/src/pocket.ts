@@ -106,7 +106,10 @@ export {
 	recoverPocketOwner,
 	revokeRestoredPocketAccess,
 } from "./pocket-people.js";
-export type { PocketOwnerRecovery } from "./pocket-people.js";
+export { createHostManagementHandler } from "./host-management.js";
+export type { HostManagementOptions, HostManagementAction } from "./host-management.js";
+export { HostLoginAuthority } from "./host-login-authority.js";
+export type { PocketOwnerRecovery, PocketLoginAuthority, PocketLoginSnapshot } from "./pocket-people.js";
 export type {
 	PocketPeople,
 	PocketPeopleOptions,

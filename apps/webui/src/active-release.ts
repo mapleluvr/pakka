@@ -66,6 +66,29 @@ function samePath(a: string, b: string): boolean {
 	return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
 }
 
+/** Boot-time observation only; never infer the running release from a later selection read. */
+export async function observeRunningRelease(
+	home: string,
+	entry = process.argv[1],
+): Promise<Readonly<{
+	id: string;
+	version: string;
+	entrySha256: string;
+}> | null> {
+	try {
+		if (!entry) return null;
+		const selected = await readActiveRelease(home);
+		if (!selected) return null;
+		await assertPlainPath(selected.entry);
+		if (!samePath(await realpath(entry), await realpath(selected.entry))) return null;
+		if ((await fileSha256(entry)) !== selected.sha256) return null;
+		return Object.freeze({ id: selected.id, version: selected.version, entrySha256: selected.sha256 });
+	} catch {
+		// Unavailable/malformed selection is not evidence about this process's release.
+		return null;
+	}
+}
+
 /**
  * Lightweight active-release delegation without loading @pakka/agent or backup modules.
  * When the currently running CLI entry already resolves to the verified active release,

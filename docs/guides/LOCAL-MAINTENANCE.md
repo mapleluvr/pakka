@@ -4,6 +4,33 @@
 
 `PAKKA_HOME` 选择原产品定位，默认 `~/.pakka`。命令先预览；只有传入原 Session ID 的 `--confirm` 才执行变更。定位不完整时可以明确 `--data-dir <原目录>`，不能以猜测的新目录代替。可信宿主模块不会因维护命令被执行。
 
+## 目标主机管理接入
+
+由目标 OS 管理者在原 HOME 登记；先正常停止 Runtime，使用支持 host-management 的可信 CLI。准备私密 `host-enrollment.json`：
+
+```json
+{
+  "cli": "D:/trusted/pakka/node_modules/@pakka/cli/dist/main.js",
+  "endpoint": "https://host.example:9443/host-management",
+  "listenHost": "0.0.0.0",
+  "cert": "D:/private/host-leaf.pem",
+  "key": "D:/private/host-key.pem",
+  "releases": ["D:/approved/release.json"]
+}
+```
+
+证书须为有效叶证书，SAN 匹配管理地址，私钥由目标 OS 保护。发行清单与全部归档先经独立来源/哈希核对；管理客户端只选择这里批准的发行身份。登记采用原 HOME 的维护目标与原 Session：
+
+```powershell
+$env:PAKKA_HOME = 'D:/original/pakka-home'
+pakka host-management enroll D:/private/host-enrollment.json --confirm <原Session>
+pakka host-management serve
+```
+
+`serve` 是前台独立管理进程；由运维者安排其保活。随后正常启动原 Runtime 并在 GUI 登录/配对，从 Fleet「版本与运行」接入管理，核对 OS 确认中的地址、Session 与证书。业务 Runtime 停止后仍通过此通道核对原操作、启动与更新。登录撤销/过期后需重新取得有效登录；其他独立有效登录继续可用。
+
+网络响应中断时保留原 request ID 并查询。已接纳更新可在管理进程退出后继续；管理进程重开后据原维护 journal 收口。未知或检查失败时保持原门禁，勿删除 authority、journal 或换 ID 重做。`host-management/` 位于业务备份之外，恢复旧业务备份须保留其当前撤销记录。
+
 ## 恢复登录
 
 PowerShell 示例：
@@ -15,6 +42,8 @@ pakka --login-file $issued.file
 ```
 
 启动器为实际监听地址生成私密浏览器链接并打开浏览器；加 `--no-open` 可只交付文件。令牌不通过终端、shell 参数或通用日志交付。文件与备份需要按凭据资料保护。
+
+已接入主机管理时，离线恢复同时撤销旧 owner 登录的派生维护权；新登录只在业务提交成功后发布。restore/rollback 同时撤销独立 authority 中当前登录（含备份之后签发者），保留原 Session 与当前撤销记录。中断后核对原 recovery ID；若业务回执存在但 authority 发布未完成，凭据保持拒绝，由 OS 操作者明确核对后另行发行，不能通过重建 authority 修复。
 
 凭据 10 分钟有效、只能兑换一次。发行撤销原 owner 的旧登录，但不变更其余人员角色或业务历史。过期后明确新发行；同 recovery ID 只核对原结果，不续期。
 

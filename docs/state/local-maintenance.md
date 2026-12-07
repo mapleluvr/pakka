@@ -6,6 +6,26 @@
 
 维护使用 Pi 的公开 Session 内核，不创建 Harness，不装配模型、工具、Job 定义或扩展。只向受信任调用者暴露冻结的身份、已批准命名空间的快照/CAS、未完成工作摘要和一致 SQLite 快照。身份或提交结果未知时保留占用与门禁。
 
+## 目标主机管理的授权边界
+
+目标主机须先由 OS 管理者显式接入维护宿主。个人模式下同一本人的所有有效授权客户端具有同等启停/更新权限；首次 OS 接入不引入逐端附加权限等级。一份登录不是硬件设备身份。
+
+维护凭据从具体登录派生，采用统一撤销：该登录退出、撤销或过期时，其派生维护权限同时失效；同设备或其他设备的独立有效登录保留。Person 撤销影响其全部相关通道。Runtime 停止时授权判断和撤销仍须可用；旧备份不得复活撤销，不能缓存 bearer 或复制 Session DB 作为当前授权。
+
+撤销阻止新操作接纳，已接纳操作依据原操作协议安全收尾。传输失败保留未知，按原操作身份查询结果，不重复发送。
+
+显式接入的宿主使用独立于业务备份的共同登录 authority。PocketPeople 和跨停机管理监听器共同核验该 authority；首次登记绑定原 Session，后续启动不能从旧业务快照覆盖撤销记录。撤销先封闭授权，新授权在业务提交成功后发布；任一步结果不明时拒绝继续授权。authority 丢失或不可读时保持拒绝，由 OS 接入流程处理。接口与事务验证见 `PocketLoginAuthority`、`HostLoginAuthority` 及 `apps/server/test/host-login-authority.test.ts`。
+
+管理网络监听器由可信宿主显式装配并提供 TLS；只接受 OS 批准的发行身份与限定启停操作，执行器遵循原维护协议。本机私密控制接口保持回环边界。`host-management enroll` 绑定原 HOME、Session、CLI 入口摘要、批准发行及有效 TLS 叶证书；`host-management serve` 在业务 Runtime 外独立运行。运维者负责管理进程的启动与保活。
+
+已接纳的执行子进程具有独立生命周期。管理监听器退出后，原更新可以继续冷备份、离线检查和入口切换。重新启动管理监听器后，查询依据原 request ID、intent、Session 及维护 journal 收口 `completed` 或 `failed-held`；证据不足继续保留 `unknown` 与接纳门禁。查询只读原效果，不重新执行启停更新。判据见 `HostExecutor.reconcile`、`HostLoginAuthority.reconcile` 与真实隔离 `host-service.test.ts`。
+
+原生客户端通过业务登录取得专用派生凭据，由 OS 确认绑定管理地址及证书摘要。TLS 核验同时检查叶证书信任绑定与正常有效期/主机名；管理通道拒绝浏览器 Origin/Cookie，凭据仅经原生私密存储持有。业务备份包含的旧登录不能覆盖独立 authority 的撤销记录。
+
+离线 `recover login` 通过原 HOME 的 enrollment 读取同一 authority，先撤销旧 owner 登录，再原子提交业务凭据与原 recovery 回执，最后发布新登录。提交前或提交结果未知时不发布新授权；重入原 recovery ID 只读取原回执，不续期、不重新激活。业务回执已存在但 authority 发布中断时保持拒绝，OS 操作者核对后才能明确发行新的 recovery ID。离线接入不依赖可损坏的业务快照或已变化的 CLI 字节，但仍核验 enrollment 的 HOME、Session 与存储路径；已有登记损坏或 authority 缺失时拒绝。
+
+restore 与 upgrade rollback 使用原 restore ID 在业务数据发布前撤销 authority 中全部现存登录，包括备份之后签发的登录。该撤销单调且持久；重入原 restore 不撤销随后明确恢复的登录，不从业务备份重建 authority。网络管理仍只提供启停、更新和原请求查询，不新增恢复登录或回退权限。
+
 ## 登录与异常占用
 
 登录恢复需要预览并确认原 Session。原 owner 仍须 active/global admin；不创建替代管理员，不恢复已撤销角色。一次发行拥有固定 recovery ID、私密预备文件及原子认证回执，令牌只保存哈希到认证域，10 分钟有效且只能兑换一次。原 owner 的旧登录撤销，其他人的正常授权保留；重复核对不续期、不重新激活已使用的凭据。

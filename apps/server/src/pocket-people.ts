@@ -113,7 +113,35 @@ export interface PocketPeople {
 	logout(actor: PocketAuthority): Promise<void>;
 	rotate(actor: PocketAuthority): Promise<PocketSession>;
 }
+export interface PocketLoginSnapshot {
+	readonly sessionId: string;
+	readonly people: readonly { readonly id: string; readonly active: boolean; readonly canManage: boolean }[];
+	readonly logins: readonly {
+		readonly id: string;
+		readonly personId: string;
+		readonly expiresAt: number;
+		readonly active: boolean;
+	}[];
+}
+/** Trusted host-owned authority. Never receives browser secrets or business Session storage.
+ * All calls are synchronous: authority failure refuses publication. Retirements are monotonic,
+ * including when the subsequent People CAS fails. initialize must never resurrect known identities.
+ */
+export interface PocketLoginAuthority {
+	initialize(snapshot: PocketLoginSnapshot): void;
+	check(id: string, personId: string): void;
+	prepare(
+		before: PocketLoginSnapshot,
+		after: PocketLoginSnapshot,
+	): {
+		/** Permit only retirements owned by this change during its synchronous CAS authorization. */
+		checkRetired(id: string, personId: string): void;
+		/** Publish newly issued identities only after the People CAS committed. */
+		commit(): void;
+	};
+}
 export interface PocketPeopleOptions {
+	readonly loginAuthority?: PocketLoginAuthority;
 	readonly runtime: Runtime;
 	readonly namespace: string;
 	readonly sessionTtlMs?: number;
@@ -251,7 +279,16 @@ function inviteView(i: Invite): PocketInvite {
 }
 function decode(data: JsonObject, version: number, sessionId: string): State {
 	if (version === 0 && Object.keys(data).length === 0)
-		return { schema: 3, personalOwnerId: null, modeGeneration: 0, sessionId, people: [], sessions: [], invites: [], changes: [] };
+		return {
+			schema: 3,
+			personalOwnerId: null,
+			modeGeneration: 0,
+			sessionId,
+			people: [],
+			sessions: [],
+			invites: [],
+			changes: [],
+		};
 	const bad = () => {
 		throw new Error("Invalid persisted WebUI people state");
 	};
@@ -263,7 +300,16 @@ function decode(data: JsonObject, version: number, sessionId: string): State {
 				? ["schema", "sessionId", "people", "sessions", "invites"]
 				: data.schema === 2
 					? ["schema", "sessionId", "people", "sessions", "invites", "changes"]
-					: ["schema", "sessionId", "people", "sessions", "invites", "changes", "personalOwnerId", "modeGeneration"],
+					: [
+							"schema",
+							"sessionId",
+							"people",
+							"sessions",
+							"invites",
+							"changes",
+							"personalOwnerId",
+							"modeGeneration",
+						],
 		) ||
 		(data.schema !== 1 && data.schema !== 2 && data.schema !== 3) ||
 		data.sessionId !== sessionId ||
@@ -399,12 +445,36 @@ function decode(data: JsonObject, version: number, sessionId: string): State {
 	}
 	const personalOwnerId = data.schema === 3 ? data.personalOwnerId : null;
 	const modeGeneration = data.schema === 3 ? data.modeGeneration : 0;
-	if ((personalOwnerId !== null && (!isId(personalOwnerId) ||
-		people.filter(p => p.active).length !== 1 ||
-		!people.some(p => p.id === personalOwnerId && p.active && p.role === "admin" && p.resources === "*"))) ||
-		typeof modeGeneration !== "number" || !Number.isSafeInteger(modeGeneration) || modeGeneration < 0)
+	if (
+		(personalOwnerId !== null &&
+			(!isId(personalOwnerId) ||
+				people.filter((p) => p.active).length !== 1 ||
+				!people.some(
+					(p) => p.id === personalOwnerId && p.active && p.role === "admin" && p.resources === "*",
+				))) ||
+		typeof modeGeneration !== "number" ||
+		!Number.isSafeInteger(modeGeneration) ||
+		modeGeneration < 0
+	)
 		return bad();
 	return { schema: 3, personalOwnerId, modeGeneration, sessionId, people, sessions, invites, changes };
+}
+
+function loginSnapshot(data: State): PocketLoginSnapshot {
+	return freeze({
+		sessionId: data.sessionId,
+		people: data.people.map(({ id, active, role, resources }) => ({
+			id,
+			active,
+			canManage: role === "admin" && resources === "*",
+		})),
+		logins: data.sessions.map(({ id, personId, expiresAt, active }) => ({
+			id,
+			personId,
+			expiresAt,
+			active,
+		})),
+	});
 }
 
 /** Trusted local maintenance; never exposed through an unauthenticated HTTP route. */
@@ -440,7 +510,7 @@ export async function inspectPocketOwner(maintenance: StorageMaintenance) {
 }
 export async function recoverPocketOwner(
 	maintenance: StorageMaintenance,
-	input: { readonly recoveryId: string; readonly token: string; readonly now?: number },
+	input: { readonly recoveryId: string; readonly token: string; readonly now?: number; readonly loginAuthority?: PocketLoginAuthority },
 ): Promise<PocketOwnerRecovery> {
 	const now = input.now ?? Date.now();
 	if (!/^[0-9a-f-]{36}$/.test(input.recoveryId) || !/^[A-Za-z0-9_-]{43}$/.test(input.token) || !isTime(now))
@@ -473,6 +543,7 @@ export async function recoverPocketOwner(
 	}
 	const snapshot = await maintenance.snapshot("pocket.people");
 	const state = decode(snapshot.data, snapshot.version, owner.sessionId);
+	const before = loginSnapshot(state);
 	for (const session of state.sessions) if (session.personId === owner.ownerId) session.active = false;
 	// Removed inactive credentials remain denied; execution receipts are in independent stores.
 	if (state.sessions.length >= MAX_SESSIONS)
@@ -496,10 +567,13 @@ export async function recoverPocketOwner(
 		active: true,
 	});
 	decode(state, snapshot.version + 1, owner.sessionId);
+	input.loginAuthority?.initialize(before);
+	const change = input.loginAuthority?.prepare(before, loginSnapshot(state));
 	await maintenance.commit([
 		{ namespace: "pocket.people", expectedVersion: snapshot.version, data: state },
 		{ namespace, expectedVersion: 0, data: { ...receipt } },
 	]);
+	change?.commit();
 	return freeze(receipt);
 }
 /** Trusted restore invalidates browser logins and outstanding invitations, preserving people and grants. */
@@ -552,8 +626,8 @@ async function openPeople(
 	const runtime = options.runtime,
 		store = runtime.store({ namespace: options.namespace, maxBytes: MAX_BYTES }),
 		sessionId = runtime.view().sessionId;
-	let state: State,
-		version = -1,
+	let state!: State;
+	let version = -1,
 		available = true,
 		tail: Promise<unknown> = Promise.resolve();
 	const availableResources = () => options.resources?.() ?? runtime.view().conversations;
@@ -568,6 +642,7 @@ async function openPeople(
 		blockedSessions = new Set<string>(),
 		blockedInvites = new Set<string>();
 	const authorityWatchers = new Set<() => void>();
+	let committingAuthority: ReturnType<PocketLoginAuthority["prepare"]> | undefined;
 	function notifyAuthority() {
 		for (const recheck of [...authorityWatchers]) recheck();
 	}
@@ -608,6 +683,8 @@ async function openPeople(
 			blockedSessions.has(s.id)
 		)
 			return deny();
+		if (committingAuthority) committingAuthority.checkRetired(s.id, p.id);
+		else options.loginAuthority?.check(s.id, p.id);
 		return { s, p };
 	}
 	function personGranted(p: Person, permission: PocketPermission, resource?: string) {
@@ -696,7 +773,23 @@ async function openPeople(
 			if (JSON.stringify(draft) !== before) {
 				decode(draft, version + 1, sessionId);
 				try {
-					const next = await store.compareAndSet(version, draft, check);
+					const change = options.loginAuthority?.prepare(loginSnapshot(state), loginSnapshot(draft));
+					const next = await store.compareAndSet(version, draft, () => {
+						// This override exists only on the synchronous commit-check stack, never across await.
+						committingAuthority = change;
+						try {
+							check();
+						} finally {
+							committingAuthority = undefined;
+						}
+					});
+					committingAuthority = change;
+					try {
+						check();
+						change?.commit();
+					} finally {
+						committingAuthority = undefined;
+					}
 					state = decode(next.data, next.version, sessionId);
 					version = next.version;
 					notifyAuthority();
@@ -721,7 +814,7 @@ async function openPeople(
 		};
 		if (action.op === "mode.set") {
 			if (action.expectedVersion !== version) throw new PocketPeopleChangeRefused("CONFLICT");
-			if (action.mode === "personal" && data.people.some(p => p.active && p.id !== issuer.p.id))
+			if (action.mode === "personal" && data.people.some((p) => p.active && p.id !== issuer.p.id))
 				throw new PocketPeopleChangeRefused("CONFLICT");
 			data.personalOwnerId = action.mode === "personal" ? issuer.p.id : null;
 			data.modeGeneration++;
@@ -736,10 +829,13 @@ async function openPeople(
 			return;
 		}
 		if (action.op === "device.revoke") {
-			const device = data.sessions.find(row => row.id === action.id && row.personId === issuer.p.id);
+			const device = data.sessions.find((row) => row.id === action.id && row.personId === issuer.p.id);
 			if (!device || device.id === issuer.s.id) return refused();
 			device.active = false;
-			if (block) { blockedSessions.add(device.id); notifyAuthority(); }
+			if (block) {
+				blockedSessions.add(device.id);
+				notifyAuthority();
+			}
 			return;
 		}
 		if (data.personalOwnerId && action.op === "person.set") return refused();
@@ -803,6 +899,7 @@ async function openPeople(
 		);
 	}
 	await refresh();
+	options.loginAuthority?.initialize(loginSnapshot(state));
 	options.bindLocalDeviceIssuer?.((ownerId) => {
 		const owner = () => {
 			ready();
@@ -865,16 +962,28 @@ async function openPeople(
 			timer.unref();
 			return Object.freeze({ id: s.id, signal: controller.signal, check, close });
 		},
-		mode: () => { ready(); return Object.freeze({ personal: state.personalOwnerId !== null, generation: state.modeGeneration }); },
+		mode: () => {
+			ready();
+			return Object.freeze({ personal: state.personalOwnerId !== null, generation: state.modeGeneration });
+		},
 		settings: async (actor: PocketAuthority): Promise<PeopleSettings> => {
 			await refresh();
 			const id = bindings.get(actor);
 			if (!id) return deny();
 			const { p } = sessionFor(id);
 			const canManage = p.role === "admin" && p.resources === "*";
-			return freeze({ version, mode: state.personalOwnerId ? "personal" : "collaboration", canManage,
-				devices: canManage ? state.sessions.filter(s => s.personId === p.id && s.active && s.expiresAt > time() && !blockedSessions.has(s.id))
-					.map(s => ({ id: s.id, current: s.id === id, expiresAt: s.expiresAt })) : [] });
+			return freeze({
+				version,
+				mode: state.personalOwnerId ? "personal" : "collaboration",
+				canManage,
+				devices: canManage
+					? state.sessions
+							.filter(
+								(s) => s.personId === p.id && s.active && s.expiresAt > time() && !blockedSessions.has(s.id),
+							)
+							.map((s) => ({ id: s.id, current: s.id === id, expiresAt: s.expiresAt }))
+					: [],
+			});
 		},
 		current: (actor: PocketAuthority) => {
 			const id = bindings.get(actor);
@@ -954,7 +1063,11 @@ async function openPeople(
 			return mutate(
 				(draft) => {
 					const { p } = bound(actor, "invite");
-					if (draft.personalOwnerId && (targetPersonId !== draft.personalOwnerId || role !== "admin" || resources !== "*")) return deny();
+					if (
+						draft.personalOwnerId &&
+						(targetPersonId !== draft.personalOwnerId || role !== "admin" || resources !== "*")
+					)
+						return deny();
 					const prior = draft.invites.find((row) => row.issuerId === p.id && row.requestId === requestId);
 					if (prior) {
 						if (prior.fingerprint !== fingerprint) throw new Error("WebUI invitation request conflict");
@@ -995,7 +1108,12 @@ async function openPeople(
 			);
 		},
 		redeem: async (token: string, name?: string) => {
-			if (typeof token !== "string" || !/^[a-zA-Z0-9_-]{43}$/.test(token) || (name !== undefined && name !== "" && !isName(name))) return deny();
+			if (
+				typeof token !== "string" ||
+				!/^[a-zA-Z0-9_-]{43}$/.test(token) ||
+				(name !== undefined && name !== "" && !isName(name))
+			)
+				return deny();
 			const hash = digest(token),
 				personName = name?.trim() || "我";
 			return mutate(
