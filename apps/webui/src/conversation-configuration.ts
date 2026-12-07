@@ -1,3 +1,4 @@
+import { ModelCatalogUnavailableError } from "@pakka/agent";
 import {
 	PocketConfigurationRefused,
 	type PocketAuthority,
@@ -47,6 +48,7 @@ export async function executeConversationConfiguration(
 		return result;
 	} catch (error) {
 		if (error instanceof PocketConfigurationRefused) throw new WebUiServiceRefusal(error.code);
+		if (error instanceof ModelCatalogUnavailableError) throw new WebUiServiceRefusal("UNKNOWN", true);
 		if (command.op === "conversation-configuration.write") throw new WebUiServiceRefusal("UNKNOWN");
 		check();
 		throw error;

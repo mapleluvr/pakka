@@ -9,6 +9,7 @@ export { createAgentFacet } from "./agent-facet.ts";
 export type { AgentFacet, AgentFacetDefinition, AgentFacetStatus } from "./agent-facet.ts";
 export {
 	ConfigurationChangeRefusedError,
+	ModelCatalogUnavailableError,
 	BudgetChangeRefusedError,
 	RecordsRequestRefusedError,
 	RecordsPublicationError,

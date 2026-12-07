@@ -196,7 +196,22 @@ test("owner-issued pair PNG decodes to exact URI and concurrent redemption issue
 			});
 		const both = await Promise.all([redeem(), redeem()]);
 		assert.deepEqual(both.map((x) => x.status).sort(), [200, 401]);
-		assert.equal((await both.find((x) => x.status === 200)!.json()).person.id, m.actor.person.id);
+		const first = await both.find((x) => x.status === 200)!.json();
+		assert.equal(first.person.id, m.actor.person.id);
+		const devices = async () => (await m.people.settings(m.actor)).devices.map(device => device.id).sort();
+		const beforeLogout = await devices();
+		const actor = await m.people.authenticate(first.sessionToken);
+		const current = (await m.people.settings(actor)).devices.find(device => device.current)!.id;
+		const native = createPocketClient({endpoint:base + "/rpc", bearerToken:first.sessionToken,
+			fetch: async (input, init) => fetch(input, {...init, headers:{...Object.fromEntries(new Headers(init?.headers)), Origin:origin}})});
+		await native.request({op:"hello"});
+		assert.equal((await native.request({op:"session.logout"})).kind,"updated");
+		assert.deepEqual(await devices(),beforeLogout.filter(id => id !== current));
+		await assert.rejects(() => m.people.authenticate(first.sessionToken));
+		const replacement = await (await issue()).json();
+		const exchanged = await fetch(base + "/token-exchange", {method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},body:JSON.stringify({kind:"pair",token:replacement.pairToken})});
+		assert.equal(exchanged.status,200);
+		assert.equal((await devices()).length,beforeLogout.length);
 		const expiry = await (await issue(30)).json();
 		t.mock.method(Date, "now", () => expiry.expiresAt);
 		const expired = await fetch(base + "/token-exchange", {

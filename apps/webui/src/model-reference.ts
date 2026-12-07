@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { VERSION } from "@earendil-works/pi-coding-agent";
 import {
 	MODEL_REFERENCE_FIELDS,
 	checkModelReferenceItem,
@@ -25,9 +24,16 @@ function compatible(minimum: string | null, current: string) {
 	return true;
 }
 export function createModelReference({
-	piVersion = VERSION,
+	piVersion,
 	fetcher = fetch,
 }: { piVersion?: string; fetcher?: typeof fetch } = {}) {
+	let resolvedVersion = piVersion;
+	async function currentPiVersion() {
+		if (resolvedVersion !== undefined) return resolvedVersion;
+		const { VERSION } = await import("@earendil-works/pi-coding-agent");
+		resolvedVersion = VERSION;
+		return resolvedVersion;
+	}
 	const lifetime = new AbortController();
 	let rows: ModelReferenceItem[] = [],
 		revision = "empty",
@@ -36,8 +42,9 @@ export function createModelReference({
 		stale = false;
 	let pending: Promise<void> | null = null;
 	async function refresh() {
+		const version = await currentPiVersion();
 		lastAttempt = Date.now();
-		const response = await fetcher("https://pi.dev/api/models?pi-version=" + encodeURIComponent(piVersion), {
+		const response = await fetcher("https://pi.dev/api/models?pi-version=" + encodeURIComponent(version), {
 			headers: { Accept: "application/json" },
 			credentials: "omit",
 			redirect: "error",
@@ -45,7 +52,7 @@ export function createModelReference({
 		});
 		if (
 			!response.ok ||
-			!compatible(response.headers.get("x-pi-model-catalog-minimum-version"), piVersion) ||
+			!compatible(response.headers.get("x-pi-model-catalog-minimum-version"), version) ||
 			Number(response.headers.get("content-length")) > MAX_BYTES
 		) {
 			await response.body?.cancel();
@@ -132,6 +139,7 @@ export function createModelReference({
 					});
 				await pending;
 			}
+			const version = await currentPiVersion();
 			check();
 			signal?.throwIfAborted();
 			lifetime.signal.throwIfAborted();
@@ -148,7 +156,7 @@ export function createModelReference({
 				status: !fetchedAt ? "unavailable" : stale ? "stale" : "ready",
 				revision,
 				fetchedAt,
-				piVersion,
+				piVersion: version,
 				query: query.query ?? "",
 				provider: query.provider ?? "",
 				offset,

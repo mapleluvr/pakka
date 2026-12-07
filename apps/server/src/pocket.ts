@@ -139,6 +139,7 @@ export {
 	PocketMetadataConflict,
 	PocketInputLookupUnsupported,
 	PocketConfigurationRefused,
+	PocketModelNotAllowedError,
 } from "./pocket-workspace.js";
 export { scopeContentReference, scopeConversationEntries } from "./pocket-history.js";
 export type {

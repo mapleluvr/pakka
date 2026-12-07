@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { ConfigurationChangeRefusedError } from "@pakka/agent";
+import { ConfigurationChangeRefusedError, ModelCatalogUnavailableError } from "@pakka/agent";
 import {
 	decodeConversationConfigurationRequest,
 	decodeConversationConfigurationReceipt,
@@ -7,14 +7,22 @@ import {
 	type ConversationConfigurationRequest,
 	type ConversationConfigurationReceipt,
 	type ConversationConfigurationView,
+	type ProfileChange,
+	type ProfileReceipt,
 } from "@pakka/protocol/webui";
 
 export class PocketConfigurationRefused extends Error {
-	readonly code: "FORBIDDEN" | "UNSUPPORTED" | "CONFLICT";
-	constructor(code: "FORBIDDEN" | "UNSUPPORTED" | "CONFLICT") {
+	readonly code: "FORBIDDEN" | "UNSUPPORTED" | "CONFLICT" | "INVALID_REQUEST";
+	constructor(code: "FORBIDDEN" | "UNSUPPORTED" | "CONFLICT" | "INVALID_REQUEST") {
 		super(`Conversation configuration ${code}`);
 		this.code = code;
 		this.name = "PocketConfigurationRefused";
+	}
+}
+export class PocketModelNotAllowedError extends Error {
+	constructor() {
+		super("Requested model is not in the current catalog");
+		this.name = "PocketModelNotAllowedError";
 	}
 }
 import { scopeContentReference, scopeConversationEntries } from "./pocket-history.ts";
@@ -36,6 +44,7 @@ import type {
 	JsonObject,
 	ConversationConfigurationChange,
 	ConversationConfiguration,
+	ConversationProfileSnapshot,
 } from "@pakka/agent";
 import type { PocketAuthority, PocketPeople, PocketPermission, PocketPerson } from "./pocket-people.ts";
 import {
@@ -119,6 +128,13 @@ export interface PocketConfiguration {
 export interface PocketWorkspaceClient {
 	configuration(ref: ConversationRef): Promise<PocketConfiguration>;
 	configurationOptions(ref: ConversationRef): Promise<ConversationConfigurationView>;
+	composedProfile?(ref: ConversationRef, check: () => void): Promise<ConversationProfileSnapshot>;
+	profileDirectoryAllowed?(ref: ConversationRef, desired: string | null, check: () => void): Promise<boolean>;
+	composedProfileOperation?(
+		change: ProfileChange,
+		check: () => void,
+		lookupOnly: boolean,
+	): Promise<ProfileReceipt | null>;
 	changeConfiguration(
 		original: ConversationConfigurationRequest,
 		check?: () => void,
@@ -414,6 +430,16 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 			};
 			const check = (permission: PocketPermission, ref?: ConversationRef) =>
 				people.check(actor, permission, ref && people.resourceId(ref));
+			const prepareModelCatalog = async (authorizeAuthority: () => void) => {
+				authorizeAuthority();
+				const readiness = await runtime.prepareModels();
+				authorizeAuthority();
+				if (readiness !== "ready") throw new ModelCatalogUnavailableError();
+			};
+			const checkModelAllowed = (model: string) => {
+				if (runtime.modelCatalogReadiness() !== "ready") throw new ModelCatalogUnavailableError();
+				if (!runtime.modelAllowed(model)) throw new PocketModelNotAllowedError();
+			};
 			const profileCheck = (profile: string) => {
 				const person = current();
 				const allowed = options.profileCeiling(person);
@@ -511,32 +537,27 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 				let effectiveConfiguration = saved.configuration;
 				let inheritedConfiguration: { model: string; cwd: string } | undefined;
 				let initialDirectory: string | undefined;
-				const authorize = () => {
+				const authorizeAuthority = () => {
 					check("create");
 					profileCheck(saved.profile);
 					if (initialDirectory !== undefined && !directoryWithin(initialDirectory, roots())) denied();
-					if (
-						effectiveConfiguration?.model !== undefined &&
-						!runtime.modelAllowed(effectiveConfiguration.model)
-					)
-						denied();
 					if (from) check("manage", from);
 					if (saved.inherit) check("manage", saved.inherit);
-					if (
-						inheritedConfiguration &&
-						inheritedConfiguration.model !== "" &&
-						!runtime.modelAllowed(inheritedConfiguration.model)
-					)
-						denied();
+				};
+				const authorize = () => {
+					authorizeAuthority();
+					if (effectiveConfiguration?.model !== undefined) checkModelAllowed(effectiveConfiguration.model);
+					if (inheritedConfiguration && inheritedConfiguration.model !== "")
+						checkModelAllowed(inheritedConfiguration.model);
 				};
 				return serial(async () => {
-					authorize();
+					authorizeAuthority();
 					if (from) {
-						const provider = await resource(from, authorize);
+						const provider = await resource(from, authorizeAuthority);
 						if (provider && !provider.canManage(from)) denied();
 					}
 					const before = await catalog.snapshot();
-					authorize();
+					authorizeAuthority();
 					const prior = before.members.find((m) => m.key === id);
 					if (prior) {
 						if (
@@ -546,23 +567,37 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 						)
 							throw new Error("WebUI creation request conflict");
 						await runtime.conversation(prior.ref);
-						authorize();
+						authorizeAuthority();
 						return prior.ref;
 					}
 					if (lookupOnly) return null;
+					if (effectiveConfiguration?.model !== undefined) {
+						await prepareModelCatalog(authorizeAuthority);
+						checkModelAllowed(effectiveConfiguration.model);
+					}
 					if (!from && !saved.inherit && options.creationDefaults) {
 						const defaults = await options.creationDefaults(actor, saved);
+						authorizeAuthority();
 						if (defaults) effectiveConfiguration = Object.freeze({ ...defaults, ...saved.configuration });
-						authorize();
+						if (effectiveConfiguration?.model !== undefined) {
+							await prepareModelCatalog(authorizeAuthority);
+							checkModelAllowed(effectiveConfiguration.model);
+						}
 					}
 					const inheritedRef = saved.inherit ?? (from?.profile === saved.profile ? from : undefined);
 					if (inheritedRef) {
-						const provider = await resource(inheritedRef, authorize);
+						const provider = await resource(inheritedRef, authorizeAuthority);
 						if (provider && !provider.canManage(inheritedRef)) denied();
 						const inherited = await runtime.configuration(inheritedRef);
+						authorizeAuthority();
 						inheritedConfiguration = inherited;
-						if (inherited.model !== "" && !runtime.modelAllowed(inherited.model)) denied();
-						authorize();
+						if (inherited.model !== "") {
+							await prepareModelCatalog(authorizeAuthority);
+							checkModelAllowed(inherited.model);
+						}
+					}
+					if (effectiveConfiguration?.thinkingLevel !== undefined) {
+						await prepareModelCatalog(authorizeAuthority);
 					}
 					const selectedCwd = effectiveConfiguration?.cwd ?? inheritedConfiguration?.cwd;
 					initialDirectory =
@@ -789,16 +824,25 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 					if (!lookupOnly) {
 						const selection = original.selection;
 						let cwd: string | undefined;
-						const admissionCheck = () => {
+						const authorityCheck = () => {
 							authorize();
 							if (selection.kind === "profile") profileCheck(selection.profile);
-							else {
-								if (selection.change.model !== undefined && !runtime.modelAllowed(selection.change.model))
-									denied();
-							}
 							if (cwd !== undefined && !directoryWithin(cwd, roots())) denied();
 						};
-						admissionCheck();
+						const admissionCheck = () => {
+							authorityCheck();
+							if (selection.kind === "agent" && selection.change.model !== undefined) {
+								checkModelAllowed(selection.change.model);
+							}
+						};
+						authorityCheck();
+						if (
+							selection.kind === "agent" &&
+							(selection.change.model !== undefined || selection.change.thinkingLevel !== undefined)
+						) {
+							await prepareModelCatalog(authorityCheck);
+							if (selection.change.model !== undefined) checkModelAllowed(selection.change.model);
+						}
 						if (selection.kind === "profile") cwd = await profileDirectory(selection.profile);
 						else if (selection.change.cwd !== undefined)
 							cwd = await resolveDirectory(selection.change.cwd, roots());
@@ -837,17 +881,115 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 				} catch (error) {
 					if (!lookupOnly && error instanceof ConfigurationChangeRefusedError)
 						throw new PocketConfigurationRefused("CONFLICT");
-					if (!lookupOnly && !entered)
+					if (!lookupOnly && error instanceof ModelCatalogUnavailableError) throw error;
+					if (!lookupOnly && !entered) {
+						if (error instanceof PocketModelNotAllowedError)
+							throw new PocketConfigurationRefused("INVALID_REQUEST");
 						throw error instanceof PocketConfigurationRefused
 							? error
 							: new PocketConfigurationRefused("FORBIDDEN");
+					}
 					if (!lookupOnly)
 						throw new Error("Configuration effect unknown; query the original request", { cause: error });
 					throw error;
 				}
 			};
+			const profileAuthority = (ref: ConversationRef, extra: () => void) => () => {
+				extra();
+				try {
+					check("manage", ref);
+					profileCheck(ref.profile);
+				} catch {
+					throw new PocketConfigurationRefused("FORBIDDEN");
+				}
+			};
+			const ownProfile = async (ref: ConversationRef, authorize: () => void, historical: boolean) => {
+				authorize();
+				const snapshot = await catalog.snapshot();
+				authorize();
+				const row = snapshot.members.find(
+					(row) => row.data.kind === "pocket-workspace" && sameResource(row.ref, ref),
+				);
+				if (!row) throw new PocketConfigurationRefused("UNSUPPORTED");
+				if (!historical && !sameRef(row.ref, ref)) throw new PocketConfigurationRefused("CONFLICT");
+			};
+			const resolveProfileDirectory = async (ref: ConversationRef, desired: string | null) => {
+				const cwd =
+					desired === null ? await profileDirectory(ref.profile) : await resolveDirectory(desired, roots());
+				if (!directoryWithin(cwd, runtime.directorySelectionRoots()))
+					throw new Error("Directory is outside the Runtime roots");
+				return cwd;
+			};
 			return Object.freeze({
 				configuration,
+				composedProfile: async (ref: ConversationRef, extra: () => void) => {
+					const authorize = profileAuthority(ref, extra);
+					await ownProfile(ref, authorize, false);
+					const result = await runtime.composedProfile(ref, authorize);
+					authorize();
+					return result;
+				},
+				profileDirectoryAllowed: async (ref: ConversationRef, desired: string | null, extra: () => void) => {
+					const authorize = profileAuthority(ref, extra);
+					authorize();
+					const allowed = await resolveProfileDirectory(ref, desired).then(
+						() => true,
+						() => false,
+					);
+					authorize();
+					return allowed;
+				},
+				composedProfileOperation: (original: ProfileChange, extra: () => void, lookupOnly: boolean) =>
+					serial(async () => {
+						const { target, requestId, profile } = original;
+						const authorize = profileAuthority(target, extra);
+						await ownProfile(target, authorize, lookupOnly);
+						const actorId = current().id;
+						const change = {
+							values: profile.desired,
+							metadata: {
+								mode: profile.mode,
+								source: {
+									id: profile.source.id,
+									revision: profile.source.revision,
+									values: { ...profile.source.values },
+								},
+								conflicts: profile.conflicts.map(({ field, fromRevision }) => ({ field, fromRevision })),
+							},
+						};
+						const selection = { kind: "composed-profile" as const, change };
+						const identity = { requestId, principal: actorId };
+						if (!lookupOnly) {
+							let cwd: string;
+							try {
+								cwd = await resolveProfileDirectory(target, profile.desired.cwd);
+							} catch {
+								authorize();
+								throw new PocketConfigurationRefused("FORBIDDEN");
+							}
+							try {
+								await catalog.configureProfile(
+									target,
+									change,
+									() => {
+										authorize();
+										if (!directoryWithin(cwd, roots())) denied();
+									},
+									identity,
+									cwd,
+								);
+							} catch (error) {
+								if (error instanceof ConfigurationChangeRefusedError)
+									throw new PocketConfigurationRefused("CONFLICT");
+								throw error;
+							}
+						}
+						const receipt = await catalog.configurationReceipt({ ...identity, target, selection }, authorize);
+						authorize();
+						if (receipt) return { actorId, original, ref: receipt.ref, at: receipt.at };
+						if (lookupOnly) return null;
+						throw new Error("Profile write unconfirmed");
+					}),
 				configurationOptions: async (ref: ConversationRef) => {
 					const selected = await configuration(ref),
 						authorize = () => check("read", ref);
@@ -931,13 +1073,19 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 						let validatedCwd: string | undefined;
 						const ref = structuredClone(raw),
 							change = structuredClone(rawChange),
-							authorize = () => {
+							authorizeAuthority = () => {
 								check("manage", ref);
 								if (validatedCwd !== undefined && !directoryWithin(validatedCwd, roots())) denied();
-								if (change?.model !== undefined && !runtime.modelAllowed(change.model)) denied();
+							},
+							authorize = () => {
+								authorizeAuthority();
+								if (change?.model !== undefined) checkModelAllowed(change.model);
 							};
-						authorize();
-						const provider = await resource(ref, authorize);
+						authorizeAuthority();
+						const provider = await resource(ref, authorizeAuthority);
+						if (change?.model !== undefined || change?.thinkingLevel !== undefined) {
+							await prepareModelCatalog(authorizeAuthority);
+						}
 						if (change?.cwd !== undefined) validatedCwd = await resolveDirectory(change.cwd, roots());
 						authorize();
 						if (provider && validatedCwd !== undefined && !provider.checksExpectedCwd) denied();

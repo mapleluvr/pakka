@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { randomUUID, createHash } from "node:crypto";
 import { isIP } from "node:net";
-import { ConversationUnavailableError, type Runtime } from "@pakka/agent";
+import { ConversationUnavailableError, ModelCatalogUnavailableError, type Runtime } from "@pakka/agent";
 import type {
 	PocketAuthority,
 	PocketPeople,
@@ -19,12 +19,12 @@ import { identity } from "@pakka/protocol";
 import { WEBUI_NOTIFICATION_EVENT_PATH, decodeNotificationEvent } from "@pakka/protocol/webui";
 import { decodeWebUiInlineStyleHashes } from "@pakka/protocol/webui-assets";
 import { listenHttp } from "@pakka/server/http-listener";
-import QRCode from "qrcode";
 import {
 	DirectoryCreationRefused,
 	PocketCollaborationConflict,
 	PocketCredentialConflict,
 	PocketMetadataConflict,
+	PocketModelNotAllowedError,
 	type PocketCollaboration,
 	type PocketCredentials,
 	type PocketNotifications,
@@ -715,17 +715,23 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 				}
 			}
 			case "create":
-				return {
-					kind: "reference",
-					ref: await client.create({
-						requestId: command.requestId,
-						name: command.name,
-						profile: command.profile,
-						...(command.sessionId === undefined ? {} : { sessionId: command.sessionId }),
-						...(command.configuration === undefined ? {} : { configuration: command.configuration }),
-						...(command.inherit ? { inherit: command.inherit } : {}),
-					}),
-				};
+				try {
+					return {
+						kind: "reference",
+						ref: await client.create({
+							requestId: command.requestId,
+							name: command.name,
+							profile: command.profile,
+							...(command.sessionId === undefined ? {} : { sessionId: command.sessionId }),
+							...(command.configuration === undefined ? {} : { configuration: command.configuration }),
+							...(command.inherit ? { inherit: command.inherit } : {}),
+						}),
+					};
+				} catch (failure) {
+					if (failure instanceof ModelCatalogUnavailableError) throw new Refusal(503, "UNKNOWN", true);
+					if (failure instanceof PocketModelNotAllowedError) throw new Refusal(400, "INVALID_REQUEST", true);
+					throw failure;
+				}
 			case "creation.directory.create":
 			case "directory.create": {
 				try {
@@ -769,19 +775,31 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 					}),
 				};
 			case "configure.agent":
-				return { kind: "reference", ref: await client.configureAgent(command.target, command.change) };
+				try {
+					return { kind: "reference", ref: await client.configureAgent(command.target, command.change) };
+				} catch (failure) {
+					if (failure instanceof ModelCatalogUnavailableError) throw new Refusal(503, "UNKNOWN", true);
+					if (failure instanceof PocketModelNotAllowedError) throw new Refusal(400, "INVALID_REQUEST", true);
+					throw failure;
+				}
 			case "configure":
 				return { kind: "reference", ref: await client.configure(command.target, command.profile) };
 			case "fork":
-				return {
-					kind: "reference",
-					ref: await client.fork(command.target, {
-						requestId: command.requestId,
-						name: command.name,
-						profile: command.profile,
-						entryId: command.entryId,
-					}),
-				};
+				try {
+					return {
+						kind: "reference",
+						ref: await client.fork(command.target, {
+							requestId: command.requestId,
+							name: command.name,
+							profile: command.profile,
+							entryId: command.entryId,
+						}),
+					};
+				} catch (failure) {
+					if (failure instanceof ModelCatalogUnavailableError) throw new Refusal(503, "UNKNOWN", true);
+					if (failure instanceof PocketModelNotAllowedError) throw new Refusal(400, "INVALID_REQUEST", true);
+					throw failure;
+				}
 			case "read":
 				return { kind: "conversation", snapshot: await client.read(command.target, command.page) };
 			case "preview":
@@ -838,7 +856,7 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 					...(command.personId ? { personId: command.personId } : {}),
 				});
 				const qr = value.token
-					? await QRCode.toDataURL(origin + "/#invite=" + value.token, {
+					? await (await import("qrcode")).default.toDataURL(origin + "/#invite=" + value.token, {
 							width: 256,
 							margin: 2,
 							errorCorrectionLevel: "M",
@@ -1174,7 +1192,7 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 								CONFLICT: 409,
 								CAPACITY: 413,
 								UNSUPPORTED: 404,
-								UNKNOWN: 500,
+								UNKNOWN: error.confirmedNoEffect ? 503 : 500,
 							};
 							throw new Refusal(statuses[error.code] ?? 500, error.code, error.confirmedNoEffect);
 						}

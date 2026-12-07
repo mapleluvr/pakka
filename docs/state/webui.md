@@ -36,6 +36,8 @@ pakka-webui 的人类身份与权限由服务端绑定，浏览器请求按该�
 
 模型契约由 pi-ai 提供；产品通过公开 pi-coding-agent ModelRuntime 接入原生配置、目录和认证状态。pi-coding-agent 的模型/Thinking 选择器提供交互参考，pi-tui 提供界面基础设施；Conversation 配置经 Pakka 提交到 pi-durable。没有选定模型或配置暂不可用时，工作台仍可打开；目录采用有限查询与后台更新，完整可选范围可访问。
 
+模型设置可按 `provider-models.list` 能力向节点请求指定提供商的在线模型 ID。节点核对配置管理权限和已加载的连接配置，使用主机凭据读取模型列表并处理分页。读取列表与保存模型定义是两个独立操作。
+
 当前模型/Thinking 归当前 Conversation，沿用其配置权限。人类显式保存的默认归 Person，在后端持久化以便跨设备，用于其新建 Conversation 的缺省选择；已有 Conversation 和 MAS/工作流显式选择保持自身配置。提供商、端点和模型定义归 Pakka 实例，由有配置权限者管理；模型使用与连接配置分别授权。
 
 输入框 `/model` 打开悬浮搜索选择器，完整 provider/model 命令准确直接选择；`/thinking` 与点击/触控共用紧贴入口的级别菜单，只展示当前模型支持的级别并标记当前配置。保存与未知结果继续沿用原配置请求及核对路径。命令属于人类界面操作，普通选择只改变当前 Conversation。设置提供提供商/模型参数可视化编辑及经校验的高级编辑，保留适用的原生继承与覆盖语义；秘密和可执行配置来源由可信后端管理。
@@ -98,6 +100,14 @@ Agent 贡献由可信启动明确批准 profiles，以 pi-durable 的公开 Regi
 默认前端的搜索与输入记录采用独立浮窗；拖动、手机单窗切换和预览分层由独立 WebUI 管理，继续消费既有读取、停止、撤回与原请求核对服务。交付形成见[搜索与输入浮窗](../changes/conversation-panels.md)。
 
 页面结构、菜单位置和视觉交互见[前端声明](frontend.md)。服务 schema、请求身份、期限与权限由[WebUI 开发契约](../development/WEBUI-DEVELOPMENT.md)及公开 exports 维护；独立前端/插件契约见[独立 WebUI 场景](../../openspec/changes/plan-independent-webui/specs/independent-webui/spec.md)，采用来路与实施安排见[分仓规划](../changes/independent-webui.md)。
+
+## Agent Presets 与 Conversation Profile
+
+`agent-presets` 管理节点级版本化模板。全局目录写入要求节点管理权限，从 Fork 提升还要求管理源 Conversation。单次批量变更使用预期版本并原子发布，原请求可查询提交结果。Portable JSON schema 为 `pakka.agent-preset.v1`，可省略 cwd。
+
+`conversation-profile` 在 Workspace 身份和当前管理权限下保存模型、Thinking、目录、指令、Agent facets 与 Skills。Runtime 校验模型、目录和能力，通过同一事务保存期望配置、修改当前 Conversation 并记录回执。配置生成新的 Conversation incarnation，原 Session 与 Conversation ID 继续使用。可选插件或 Skill 不可用时保留期望选择，执行使用可用部分。模型、Thinking 或目录不兼容时保留原执行配置。
+
+追加模式具有来源版本和本地覆盖。节点保存新版本后尝试同步已加载的空闲对话，尚未同步的对话在获准读取 Profile 时再尝试。无重叠字段继承新值，重叠字段保留对话值并等待审阅。删除模板时保留对话快照并转为 Fork。Fork 冻结来源版本，切回追加时保留当前期望值并以来源最新版本计算覆盖。旧节点继续公布既有对话配置能力。
 
 ## 领域场景
 

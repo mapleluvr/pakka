@@ -2,13 +2,19 @@ import {
 	createModels,
 	createProvider,
 	getSupportedThinkingLevels,
+	lazyApi,
 	type Api,
 	type Model,
 	type Models,
 } from "@earendil-works/pi-ai";
-import * as completions from "@earendil-works/pi-ai/api/openai-completions";
 import { copy, hash } from "./artifact-journal.ts";
 import type { HostOptions, ModelDTO } from "./types.ts";
+
+let openAiCompletionsApi: ReturnType<typeof lazyApi> | undefined;
+function legacyOpenAiCompletions() {
+	openAiCompletionsApi ??= lazyApi(() => import("@earendil-works/pi-ai/api/openai-completions"));
+	return openAiCompletionsApi;
+}
 
 /** Native provider identity, not an alias bound to an Agent profile. */
 export function modelKey(model: { provider: string; id: string }): string {
@@ -82,7 +88,7 @@ export function legacyModels(options: HostOptions, profiles: ReadonlyMap<string,
 					},
 				},
 			},
-			api: { "openai-completions": completions },
+			api: { "openai-completions": legacyOpenAiCompletions() },
 			models: [...new Set([...profiles.values()].map((profile) => profile.model))].map((id) => ({
 				id,
 				name: id,

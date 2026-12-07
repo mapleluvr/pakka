@@ -4,8 +4,9 @@ import { lstat, mkdir, readFile, readdir, rename, writeFile } from "node:fs/prom
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { startPocket, PocketProductOptions } from "./bootstrap.ts";
-import { writeNewPrivateText } from "./private-files.ts";
+import { warmPrivateFiles, writeNewPrivateText } from "./private-files.ts";
 import { readRecoveryCredential, prepareRecoveryLink } from "./recovery-link.ts";
+import { maintenanceGateFile, saveMaintenanceTarget } from "./maintenance-gate.ts";
 
 type Configuration = { kind: "json" | "module"; path: string } | { kind: "local"; cwd: string };
 type StartupState = {
@@ -159,7 +160,7 @@ async function load(config: Configuration, home: string): Promise<PocketProductO
 	try {
 		if (config.kind === "local") {
 			const { createLocalProduct } = await import("./product-runtime.ts");
-			return await createLocalProduct({ cwd: config.cwd, dataDir: join(home, "data") });
+			return await createLocalProduct({ cwd: config.cwd, dataDir: join(home, "data"), deferModels: true });
 		}
 		const { decodePocketProduct, loadPocketModule } = await import("./main.ts");
 		const options =
@@ -285,7 +286,6 @@ async function openBrowser(url: string): Promise<boolean> {
 }
 
 async function assertProductMayOpen(home: string) {
-	const { maintenanceGateFile } = await import("./maintenance.ts");
 	const roots = new Set([join(home, "data")]),
 		pointer = join(home, "maintenance-target.json");
 	if (await exists(pointer)) {
@@ -303,16 +303,16 @@ async function assertProductMayOpen(home: string) {
 			);
 		roots.add(target.dataDir);
 	}
-	for (const root of roots)
-		if (
-			(await exists(maintenanceGateFile(root))) ||
-			(await exists(join(root, "pakka-product-maintenance.json"))) ||
-			(await exists(join(root, "pakka-restored-hold.json")))
-		)
-			throw new LaunchError(
-				"PAKKA_MAINTENANCE_REQUIRED",
-				"工作区处于维护或恢复待核对状态；不会载入宿主配置代码或启动任务。",
-			);
+	const gates = [...roots].flatMap((root) => [
+		maintenanceGateFile(root),
+		join(root, "pakka-product-maintenance.json"),
+		join(root, "pakka-restored-hold.json"),
+	]);
+	if ((await Promise.all(gates.map(exists))).some(Boolean))
+		throw new LaunchError(
+			"PAKKA_MAINTENANCE_REQUIRED",
+			"工作区处于维护或恢复待核对状态；不会载入宿主配置代码或启动任务。",
+		);
 }
 /** Foreground product entry. Model/provider configuration stays with the host, not an onboarding wizard. */
 export async function runLauncher(args: readonly string[]): Promise<number> {
@@ -323,7 +323,7 @@ export async function runLauncher(args: readonly string[]): Promise<number> {
 		(await exists(join(selectionHome, "active-release.json")))
 	) {
 		try {
-			const { delegateActiveRelease } = await import("./maintenance-release.ts");
+			const { delegateActiveRelease } = await import("./active-release.ts");
 			const code = await delegateActiveRelease(selectionHome, args);
 			if (code !== undefined) return code;
 		} catch {
@@ -351,18 +351,22 @@ export async function runLauncher(args: readonly string[]): Promise<number> {
 	let ownedModels: PocketProductOptions["modelConfiguration"];
 	try {
 		const flags = parse(args);
-		const { startPocket } = await import("./bootstrap.ts");
-		const { maintenanceGateFile, saveMaintenanceTarget } = await import("./maintenance.ts");
+		// Pre-warm the Windows ACL helper concurrently while bootstrap imports and storage load.
+		warmPrivateFiles();
 		const home = resolve(process.env.PAKKA_HOME || join(homedir(), ".pakka"));
-		await assertProductMayOpen(home);
+		const [{ startPocket }] = await Promise.all([import("./bootstrap.ts"), assertProductMayOpen(home)]);
 		const config = await configuration(flags.config, home);
 		const options = await load(config, home);
 		if (config.kind === "local") ownedModels = options.modelConfiguration;
 		const dataDir = options.runtime.dataDir;
 		if (
-			(await exists(maintenanceGateFile(dataDir))) ||
-			(await exists(join(dataDir, "pakka-product-maintenance.json"))) ||
-			(await exists(join(dataDir, "pakka-restored-hold.json")))
+			(
+				await Promise.all([
+					exists(maintenanceGateFile(dataDir)),
+					exists(join(dataDir, "pakka-product-maintenance.json")),
+					exists(join(dataDir, "pakka-restored-hold.json")),
+				])
+			).some(Boolean)
 		)
 			throw new LaunchError(
 				"PAKKA_MAINTENANCE_REQUIRED",
@@ -470,28 +474,44 @@ export async function runLauncher(args: readonly string[]): Promise<number> {
 			...(process.env.PAKKA_RELEASE_ID ? { releaseId: process.env.PAKKA_RELEASE_ID } : {}),
 		};
 		const origin = new URL(app.http.origin);
-		await replaceJson(stateFile, {
-			...state,
-			phase: "ready",
-			sessionFile: ready.sessionFile,
-			...(!options.transport?.publicOrigin
-				? { port: Number(origin.port || (origin.protocol === "https:" ? 443 : 80)) }
-				: {}),
-		});
-		await mkdir(home, { recursive: true, mode: 0o700 });
-		await replaceJson(join(home, "launch.json"), { version: 1, config });
-		await saveMaintenanceTarget(home, {
-			version: 1,
-			dataDir,
-			sessionId: state.sessionId,
-			sessionFile: ready.sessionFile,
-		});
+		await Promise.all([
+			replaceJson(stateFile, {
+				...state,
+				phase: "ready",
+				sessionFile: ready.sessionFile,
+				...(!options.transport?.publicOrigin
+					? { port: Number(origin.port || (origin.protocol === "https:" ? 443 : 80)) }
+					: {}),
+			}),
+			mkdir(home, { recursive: true, mode: 0o700 }).then(() =>
+				Promise.all([
+					replaceJson(join(home, "launch.json"), { version: 1, config }),
+					saveMaintenanceTarget(home, {
+						version: 1,
+						dataDir,
+						sessionId: state.sessionId,
+						sessionFile: ready.sessionFile,
+					}),
+				]),
+			),
+		]);
 		launchReady = true;
 		if (flags.controlStdin) process.stdout.write(JSON.stringify(ready) + "\n");
 		else process.stdout.write(`Pakka WebUI\n  ${ready.origin}\n  Session: ${ready.sessionFile}\n`);
 		process.stderr.write(
 			`WebUI 已启动。关闭网页不会停止任务；Ctrl+C 正常停止宿主。${loginLink ? `\n恢复登录链接已写入私密文件：${loginLink.file}` : app.initialOwner ? `\n首次 owner 登录链接已写入私密文件：${ownerFile}` : "\n使用已登录的浏览器；本次不会重新签发 owner 凭据。"}\n`,
 		);
+		let warmupTimer: ReturnType<typeof setTimeout> | undefined;
+		if (ownedModels?.startWarmup && !stop.requested) {
+			const models = ownedModels;
+			// Delay background Pi model catalog warmup past the initial GUI handshake window
+			// so parsing @earendil-works/pi-coding-agent does not contend with first-paint RPCs.
+			warmupTimer = setTimeout(() => {
+				warmupTimer = undefined;
+				if (!stop?.requested) models.startWarmup?.();
+			}, 1500);
+			warmupTimer.unref();
+		}
 		if (!flags.noOpen && !stop.requested) {
 			const url =
 				loginLink?.url ??
@@ -502,6 +522,10 @@ export async function runLauncher(args: readonly string[]): Promise<number> {
 				);
 		}
 		await stop.wait;
+		if (warmupTimer) {
+			clearTimeout(warmupTimer);
+			warmupTimer = undefined;
+		}
 		await app.close();
 		app = undefined;
 		await ownedModels?.close();

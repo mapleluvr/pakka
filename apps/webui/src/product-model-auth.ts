@@ -1,4 +1,4 @@
-import { nativeProvider } from './provider-routes.ts';
+import { ensureBuiltinProviders, nativeProvider } from "./provider-routes.ts";
 import type { ProviderAccount } from '@pakka/protocol/webui';
 import { randomUUID } from "node:crypto";
 import type { AuthEvent, AuthPrompt, AuthType } from "@earendil-works/pi-ai";
@@ -212,6 +212,8 @@ export function createProductAuth(options: {
 					);
 				},
 				accounts: async () => {
+					check(authority);
+					await ensureBuiltinProviders();
 					check(authority);
 					const rt=native(), credentials=new Map((await rt.listCredentials({signal:authority.signal})).map(c=>[c.providerId,c.type]));
 					check(authority);

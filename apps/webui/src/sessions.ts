@@ -267,9 +267,31 @@ export async function createManagedSessions(options: {
 			check();
 		}
 	};
-	for (const row of (await currentRows()).rows) {
-		// Unconfirmed initialization never re-enters native creation or clears a writer lock.
-		if (row.status === "ready") await openConfirmed(row, () => {});
+	const readyRows = (await currentRows()).rows.filter((row) => row.status === "ready");
+	if (readyRows.length > 1 && readyRows.every((row) => row.bootstrap)) {
+		const openedRows = await Promise.all(
+			readyRows.map(async (row) => {
+				try {
+					return await options.open({ id: row.id, cwd: row.cwd, ...row.bootstrap, reopen: true });
+				} catch {
+					return undefined;
+				}
+			}),
+		);
+		for (let i = 0; i < readyRows.length; i++) {
+			const opened = openedRows[i];
+			if (!opened) continue;
+			try {
+				remember(readyRows[i]!, opened);
+			} catch {
+				await closeUnpublished(readyRows[i]!.id, opened);
+			}
+		}
+	} else {
+		for (const row of readyRows) {
+			// Unconfirmed initialization never re-enters native creation or clears a writer lock.
+			await openConfirmed(row, () => {});
+		}
 	}
 	const entry = (ref: Pick<ConversationRef, "sessionId">) => {
 		const found = entries.get(ref.sessionId);
@@ -362,6 +384,18 @@ export async function createManagedSessions(options: {
 				navigation,
 				configuration: (ref) => clientFor(actor, ref).configuration(ref),
 				configurationOptions: (ref) => clientFor(actor, ref).configurationOptions(ref),
+				composedProfile: (ref, check) => {
+					const client = clientFor(actor, ref);
+					if (!client.composedProfile) throw new Error("Profile unsupported");
+					return client.composedProfile(ref, check);
+				},
+				profileDirectoryAllowed: (ref, desired, check) =>
+					clientFor(actor, ref).profileDirectoryAllowed!(ref, desired, check),
+				composedProfileOperation: (change, check, lookupOnly) => {
+					const client = clientFor(actor, change.target);
+					if (!client.composedProfileOperation) throw new Error("Profile unsupported");
+					return client.composedProfileOperation(change, check, lookupOnly);
+				},
 				changeConfiguration: (original, check) =>
 					clientFor(actor, original.target).changeConfiguration(original, check),
 				configurationReceipt: (original, check) =>

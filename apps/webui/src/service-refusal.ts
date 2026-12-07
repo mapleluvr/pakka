@@ -4,10 +4,13 @@ import type { PocketErrorCode } from "@pakka/protocol/pocket";
 export class WebUiServiceRefusal extends Error {
 	readonly code: PocketErrorCode;
 	readonly confirmedNoEffect: boolean;
-	constructor(code: "FORBIDDEN" | "INVALID_REQUEST" | "CONFLICT" | "CAPACITY" | "UNSUPPORTED" | "UNKNOWN") {
+	constructor(
+		code: "FORBIDDEN" | "INVALID_REQUEST" | "CONFLICT" | "CAPACITY" | "UNSUPPORTED" | "UNKNOWN",
+		confirmedNoEffect = code !== "UNKNOWN",
+	) {
 		super("WebUI service request refused");
 		this.name = "WebUiServiceRefusal";
 		this.code = code;
-		this.confirmedNoEffect = code !== "UNKNOWN";
+		this.confirmedNoEffect = confirmedNoEffect;
 	}
 }
