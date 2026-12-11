@@ -71,9 +71,11 @@ pakka-webui 保留宿主已有 resolver 作为初始来源，仅全局管理员�
 
 `RuntimeOptions.contextSources` 接受宿主明确选择的 `RuntimeContextSource[]`。每个来源声明稳定的 `id`、正整数 `version` 和获准的 `profiles`；只有所选 profile 的主请求调用它。注册表在打开 storage 前复制并验证，来源身份参与这些 profile 的持久身份，正常重开拒绝未确认的定义替换。更改 renderer 实现时，宿主应显式更改定义版本。
 
-`render({ target, cwd, signal })` 接收冻结的精确 `ConversationRef`、当前原生 Conversation 的批准工作目录与取消信号，可以异步读取宿主服务，返回 `{ text, check }`。`text: null` 明确省略本次贡献；单个来源没有独立字符上限，所有来源的非空 `text` 合计最多 65536 个 UTF-16 code units，整个 Runtime 共享这一总预算。超出总量会阻止实际 provider dispatch。`check()` 必须同步完成并返回 `undefined`，重新校验读取时捕获的状态；异步/thenable 返回、额外结果字段、非法文本或私密来源错误都阻止实际 provider dispatch。检查覆盖异步凭据解析之后的效果边界；已准备的 attempt 不因迟到失效退还。
+`render({ target, cwd, signal })` 接收冻结的精确 `ConversationRef`、当前原生 Conversation 的批准工作目录与取消信号，可以异步读取宿主服务，返回 `{ text, check }`。`text: null` 明确省略本次贡献；单次主请求内单个来源可使用全部共享额度，所有来源的非空 `text` 合计最多 65536 个 UTF-16 code units。超出总量会阻止实际 provider dispatch。`check()` 必须同步完成并返回 `undefined`，重新校验读取时捕获的状态；异步/thenable 返回、额外结果字段、非法文本或私密来源错误都阻止实际 provider dispatch。检查覆盖异步凭据解析之后的效果边界；已准备的 attempt 不因迟到失效退还。
 
 这些文本只装入当前主请求的临时 system sections，不改写 raw Conversation history，也不成为永久重放的 instructions。历史中的用户内容或真实工具结果仍保留原始含义。调用方不会取得 Pi Harness、Conversation、Tx、provider 凭据或可伪造的原生 scope。通过原有公开准备 callback 保留既有的权限、projection、receipt 与配额检查。
+
+> 已采用演进目标（尚未合入 `@pakka/agent@0.7.0`）：后续批次将为 `RuntimeContextSource` 新增可选 `placement?: "durable-prefix" | "ephemeral-tail"` 与 `refresh?: "per-request" | "explicit"`、受控 `refreshContextSources` 刷新端口、`ContextFrame.contextSlots` 只读 UTF-16 长度与摘要，并将预留前异常/超限/前置 `check()` 拒绝收敛为无熔断的 `blocked`（预留后及 `onPayload` 边界仍保留已提交 1 次预留）；在目标版本发布前，现行 `0.7.0` 仍拒绝传入未知的 `placement` 或 `refresh` 字段，详见 [Runtime 与 authority](../state/runtime.md) 与 `openspec/changes/evolve-agent-runtime-contracts/`。
 
 可选 memory 的真实消费见 [`consumer-pocket-memory.mjs`](../../consumer/pocket-memory.mjs)：`createPocketMemory()` 分别提供 `.tools`、`.source` 和 `.attach()`；宿主在 Runtime 里显式选择前两者，并在首次工作前绑定受控服务。只安装 Backend/Client/WebUI 不会自动安装工具或来源。项目范围、人类审批与恢复语义见 [WebUI 开发契约](../development/WEBUI-DEVELOPMENT.md)。
 
