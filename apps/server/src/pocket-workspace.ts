@@ -1207,7 +1207,6 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 						!key(data.requestId) ||
 						typeof data.text !== "string" ||
 						!data.text.trim() ||
-						data.text.length > 65536 ||
 						!["prompt", "steer", "followUp"].includes(data.mode)
 					)
 						throw new Error("Invalid original WebUI input");

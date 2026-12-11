@@ -155,7 +155,6 @@ export function envelope(value: unknown): asserts value is RelayEnvelope {
 		!identity(value.input.requestId) ||
 		typeof value.input.text !== "string" ||
 		!value.input.text.trim() ||
-		value.input.text.length > 65536 ||
 		!["prompt", "steer", "followUp"].includes(String(value.input.mode ?? "prompt"))
 	)
 		throw new Error("Invalid worker delivery envelope");

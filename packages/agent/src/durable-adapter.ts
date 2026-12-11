@@ -98,6 +98,27 @@ import {
 } from "./conversation-preview.ts";
 import { legacyModels, primaryModels, modelReference, modelKey, modelDTO } from "./model-access.ts";
 import { LifecycleTransitionRevoked } from "./strategy-control.ts";
+import {
+	checkedExecutionResult,
+	classifyLocalExecutionEffectState,
+	executionFailureDTO,
+	isPureReadOnlyExecutionMethod,
+	isRecoverableExecutionFailure,
+	missingExecutionFailure,
+} from "./internal/execution-fault.ts";
+import { classifyDurableReport } from "./internal/report-routing.ts";
+import { JournalIntegrityError, isClassifiedTransientReadError } from "./internal/refresh-fault.ts";
+import {
+	RequestPreparationBlockedError,
+	runSyncContextCheck,
+	validateContextSourceResult,
+} from "./internal/context-source.ts";
+import {
+	DEFAULT_TRANSIENT_RETRY_BASE_DELAY_MS,
+	DEFAULT_TRANSIENT_STREAM_MAX_RETRIES,
+	isTransientStreamErrorMessage,
+	waitWithSignal,
+} from "./internal/stream-retry.ts";
 import type {
 	HostOptions,
 	WriterRecoveryOptions,
@@ -254,50 +275,6 @@ export async function executionFor(scope: ToolInvocationScope): Promise<Executio
 function executionContext(signal?: AbortSignal) {
 	return signal ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT;
 }
-function missingExecution(method: string): ExecutionResult<never> {
-	return copy({
-		ok: false,
-		error: {
-			code: method === "exec" ? "shell_unavailable" : "not_supported",
-			message: `Execution method unavailable: ${method}`,
-		},
-	});
-}
-function checkedExecutionResult(result: any): asserts result is { ok: boolean; value?: any; error?: any } {
-	if (
-		!result ||
-		typeof result !== "object" ||
-		typeof result.ok !== "boolean" ||
-		(!result.ok &&
-			(!result.error ||
-				!(
-					[
-						"aborted",
-						"not_found",
-						"permission_denied",
-						"not_directory",
-						"is_directory",
-						"invalid",
-						"not_supported",
-						"unknown",
-						"timeout",
-						"shell_unavailable",
-						"spawn_error",
-						"callback_error",
-					] satisfies (FileErrorCode | ExecutionErrorCode)[]
-				).includes(result.error.code) ||
-				typeof result.error.message !== "string"))
-	)
-		throw new Error("Invalid execution result; effects are unconfirmed");
-}
-function executionFailure(error: any) {
-	return copy({
-		code: error.code,
-		message: error.message,
-		...(typeof error.path === "string" ? { path: error.path } : {}),
-		...(typeof error.spillPath === "string" ? { spillPath: error.spillPath } : {}),
-	});
-}
 function nativeExecutionFailure(error: any, command = false) {
 	if (command) {
 		const codes = ["aborted", "timeout", "shell_unavailable", "spawn_error", "callback_error", "unknown"];
@@ -338,9 +315,12 @@ export function createLocalExecutionEnvironment(options: LocalExecutionOptions):
 	const check = () => {
 		if (closing) throw new Error("Execution environment is closed");
 	};
-	const convert = (result: any, method: string): any => {
+	const convert = (result: any, method: string, args: readonly unknown[] = [], abortedBeforeStart = false): any => {
 		checkedExecutionResult(result);
-		if (!result.ok) return copy({ ok: false, error: executionFailure(result.error) });
+		if (!result.ok) {
+			const effectState = classifyLocalExecutionEffectState(method, args, result.error.code, abortedBeforeStart);
+			return copy({ ok: false, error: executionFailureDTO(result.error, effectState) });
+		}
 		if (readerMethods[method]) {
 			const reader = result.value as ExecutionCalls;
 			let closed: Promise<void> | undefined;
@@ -356,8 +336,9 @@ export function createLocalExecutionEnvironment(options: LocalExecutionOptions):
 				facade[name] = async (...args: any[]) => {
 					check();
 					if (closed) throw new Error("Execution reader is closed");
+					const aborted = Boolean(args[count]?.aborted);
 					const value = await reader[name]!(...args.slice(0, count), executionContext(args[count]));
-					return convert(value, name === "read" ? "readBinaryFile" : name);
+					return convert(value, name === "read" ? "readBinaryFile" : name, args, aborted);
 				};
 			}
 			return Object.freeze({ ok: true, value: Object.freeze(facade) });
@@ -374,8 +355,9 @@ export function createLocalExecutionEnvironment(options: LocalExecutionOptions):
 			check();
 			// SAFETY: method is from the fixed public operation table; the callable is checked and retains its native receiver.
 			const fn = (native as unknown as ExecutionCalls)[method];
-			if (typeof fn !== "function") return missingExecution(method);
+			if (typeof fn !== "function") return missingExecutionFailure(method);
 			const args = Array.from({ length: count }, (_, i) => raw[i]);
+			const abortedBeforeStart = Boolean(raw[count]?.aborted);
 			const context = executionContext(raw[count]);
 			if ((method === "writeFile" || method === "appendFile") && typeof args[1] !== "string")
 				args[1] = Buffer.from(args[1].base64, "base64");
@@ -391,12 +373,12 @@ export function createLocalExecutionEnvironment(options: LocalExecutionOptions):
 			if (method === "watch") {
 				const onChange = args[1];
 				args[1] = (change: any) =>
-					onChange(copy(change.error ? { error: executionFailure(change.error) } : change));
+					onChange(copy(change.error ? { error: executionFailureDTO(change.error) } : change));
 			}
 			const pending = Promise.resolve(fn.apply(native, [...args, context]));
 			if (method === "exec") commands.add(pending);
 			try {
-				return convert(await pending, method);
+				return convert(await pending, method, args, abortedBeforeStart);
 			} finally {
 				commands.delete(pending);
 			}
@@ -444,7 +426,7 @@ function nativeExecutionEnvironment(driver: ExecutionDriver): ExecutionEnv {
 		result[method] = async (...raw: any[]) => {
 			// SAFETY: only fixed public operation names are selected; absent optional driver methods fail explicitly below.
 			const fn = (driver as unknown as ExecutionCalls)[method];
-			if (typeof fn !== "function") return convert(missingExecution(method), method);
+			if (typeof fn !== "function") return convert(missingExecutionFailure(method), method);
 			const args = Array.from({ length: count }, (_, i) => raw[i]);
 			const context = raw[count];
 			if ((method === "writeFile" || method === "appendFile") && typeof args[1] !== "string")
@@ -475,6 +457,7 @@ function boundExecutionAccess(
 	track: <T>(work: () => Promise<T>) => Promise<T>,
 	signal: AbortSignal | undefined,
 	resources: Set<() => Promise<void>>,
+	onMutationAttempt?: () => void,
 ): ExecutionAccess {
 	const invoke = <T>(work: () => Promise<T>): Promise<T> => {
 		try {
@@ -487,8 +470,8 @@ function boundExecutionAccess(
 	const result: Record<string, unknown> = { id: driver.id, cwd: driver.cwd };
 	const convert = async (value: any, method: string): Promise<any> => {
 		checkedExecutionResult(value);
-		if (!value.ok && ["unknown", "callback_error"].includes(value.error.code))
-			throw new Error(`Execution effects are unconfirmed: ${value.error.message}`);
+		if (!value.ok && !isRecoverableExecutionFailure(method, value.error!))
+			throw new Error(`Execution effects are unconfirmed: ${value.error!.message}`);
 		if (!value.ok || !readerMethods[method]) {
 			check();
 			return copy(value);
@@ -527,8 +510,10 @@ function boundExecutionAccess(
 				check();
 				// SAFETY: method belongs to the fixed public table; optional driver methods are tested before calling.
 				const fn = (driver as unknown as ExecutionCalls)[method];
-				if (typeof fn !== "function") return missingExecution(method);
+				if (typeof fn !== "function") return missingExecutionFailure(method);
+				if (!isPureReadOnlyExecutionMethod(method)) onMutationAttempt?.();
 				const args = Array.from({ length: count }, (_, i) => raw[i]);
+				let capturedOutputCallbackError: Error | undefined;
 				if (method === "exec" && args[1]) {
 					const { onOutput, ...options } = args[1];
 					args[1] = {
@@ -536,13 +521,21 @@ function boundExecutionAccess(
 						...(onOutput
 							? {
 									onOutput: (text: string, info: unknown) => {
+										if (capturedOutputCallbackError !== undefined) return;
 										try {
 											check();
 										} catch (error) {
 											if (error instanceof ExecutionAccessRevoked) return;
 											throw error;
 										}
-										onOutput(text, copy(info));
+										try {
+											onOutput(text, copy(info));
+										} catch (error) {
+											// Capture observer callback failures without aborting child/spill settlement.
+											// Once child exit & spill settle cleanly, return a structured callback_error without sealing Host.
+											capturedOutputCallbackError =
+												error instanceof Error ? error : new Error(String(error));
+										}
 									},
 								}
 							: {}),
@@ -562,7 +555,26 @@ function boundExecutionAccess(
 				} else for (let i = 0; i < count; i++) args[i] = copy(args[i]);
 				const callSignal =
 					signal && raw[count] ? AbortSignal.any([signal, raw[count]]) : (signal ?? raw[count]);
-				return convert(await fn.apply(driver, [...args, callSignal]), method);
+				const rawResult = await fn.apply(driver, [...args, callSignal]);
+				if (method === "exec" && capturedOutputCallbackError !== undefined) {
+					checkedExecutionResult(rawResult);
+					if (rawResult.ok) {
+						check();
+						const spillPath =
+							rawResult.value && typeof (rawResult.value as { spillPath?: unknown }).spillPath === "string"
+								? (rawResult.value as { spillPath: string }).spillPath
+								: undefined;
+						return copy({
+							ok: false,
+							error: {
+								code: "callback_error" as const,
+								message: capturedOutputCallbackError.message,
+								...(spillPath ? { spillPath } : {}),
+							},
+						});
+					}
+				}
+				return convert(rawResult, method);
 			});
 	// SAFETY: all access methods are installed with invocation checks; cleanup is deliberately absent from this facade.
 	return Object.freeze(result) as unknown as ExecutionAccess;
@@ -3478,6 +3490,9 @@ export class DurableAdapter {
 	#allEntries: EntryRecord[] = [];
 	#historyConversationId: string | undefined;
 	#cacheRefresh: Promise<void> = Promise.resolve();
+	#cacheStale = false;
+	#unconfirmedExecutionEffects = false;
+	#taskExecutionEffects = new Map<string, { mutated: boolean; unconfirmed: boolean }>();
 	#contributions: (readonly Message[])[] = [];
 	#contextMessages: readonly Message[] = [];
 	#forkPromise: Promise<void> | undefined;
@@ -3787,10 +3802,151 @@ export class DurableAdapter {
 				}
 			}
 
+			const streamGates = new WeakMap<
+				AbortSignal,
+				{
+					readonly check: () => void;
+					readonly reserveRetryAttempt: () => Promise<boolean>;
+					readonly maxTransientRetries: number;
+				}
+			>();
+			const wrapModels = (base: Models): Models =>
+				new Proxy(base, {
+					get(target, prop) {
+						if (prop === "streamSimple") {
+							return (
+								model: Parameters<Models["streamSimple"]>[0],
+								context: Parameters<Models["streamSimple"]>[1],
+								streamOptions?: Parameters<Models["streamSimple"]>[2],
+							) => {
+								const gate = streamOptions?.signal ? streamGates.get(streamOptions.signal) : undefined;
+								const maxRetries = gate ? gate.maxTransientRetries : 0;
+								// P0 invariant: fixed pi-ai@1.7.0 runs transport retries outside onPayload authority/budget checks.
+								// Always pin underlying pi-ai maxRetries to 0; any bounded transient retry MUST pass per-retry gating here.
+								const singleAttemptOptions = { ...streamOptions, maxRetries: 0 };
+								if (maxRetries <= 0 || !gate) {
+									return target.streamSimple(model, context, singleAttemptOptions);
+								}
+								const out = createAssistantMessageEventStream();
+								void (async () => {
+									for (let attempt = 0; attempt <= maxRetries; attempt++) {
+										const inner = target.streamSimple(model, context, singleAttemptOptions);
+										let irreversible = false;
+										for await (const event of inner) {
+											if (event.type === "done") {
+												out.push(event);
+												out.end(event.message);
+												return;
+											}
+											if (event.type === "error") {
+												continue;
+											}
+											if (event.type !== "start" && event.partial.content.length > 0) {
+												irreversible = true;
+											}
+											out.push(event);
+										}
+										const finalMessage = await inner.result();
+										const canRetry =
+											attempt < maxRetries &&
+											!irreversible &&
+											finalMessage.stopReason === "error" &&
+											!streamOptions?.signal?.aborted &&
+											isTransientStreamErrorMessage(finalMessage.errorMessage);
+										if (!canRetry) {
+											if (finalMessage.stopReason === "error") {
+												out.push({ type: "error", reason: "error", error: finalMessage });
+											} else {
+												out.push({
+													type: "done",
+													reason: finalMessage.stopReason as "stop" | "length" | "toolUse",
+													message: finalMessage,
+												});
+											}
+											out.end(finalMessage);
+											return;
+										}
+										try {
+											gate.check();
+										} catch {
+											out.push({ type: "error", reason: "error", error: finalMessage });
+											out.end(finalMessage);
+											return;
+										}
+										const waited = await waitWithSignal(
+											DEFAULT_TRANSIENT_RETRY_BASE_DELAY_MS * (attempt + 1),
+											streamOptions?.signal,
+										);
+										if (!waited || streamOptions?.signal?.aborted) {
+											out.push({ type: "error", reason: "error", error: finalMessage });
+											out.end(finalMessage);
+											return;
+										}
+										try {
+											gate.check();
+										} catch {
+											out.push({ type: "error", reason: "error", error: finalMessage });
+											out.end(finalMessage);
+											return;
+										}
+										let reserved = false;
+										try {
+											reserved = await gate.reserveRetryAttempt();
+										} catch {
+											out.push({ type: "error", reason: "error", error: finalMessage });
+											out.end(finalMessage);
+											return;
+										}
+										if (!reserved) {
+											out.push({ type: "error", reason: "error", error: finalMessage });
+											out.end(finalMessage);
+											return;
+										}
+										try {
+											gate.check();
+										} catch {
+											out.push({ type: "error", reason: "error", error: finalMessage });
+											out.end(finalMessage);
+											return;
+										}
+									}
+								})().catch((error) => {
+									out.end({
+										role: "assistant",
+										content: [],
+										api: model.api,
+										provider: model.provider,
+										model: model.id,
+										usage: {
+											input: 0,
+											output: 0,
+											cacheRead: 0,
+											cacheWrite: 0,
+											totalTokens: 0,
+											cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+										},
+										stopReason: "error",
+										errorMessage: error instanceof Error ? error.message : String(error),
+										timestamp: Date.now(),
+									});
+								});
+								return out;
+							};
+						}
+						const value = Reflect.get(target, prop, target);
+						return typeof value === "function" ? value.bind(target) : value;
+					},
+				});
+			const guardedModels: Models | (() => Models) =
+				typeof options.models === "function"
+					? () => wrapModels((options.models as () => Models)())
+					: wrapModels(options.models ?? rawModels);
+			void DEFAULT_TRANSIENT_STREAM_MAX_RETRIES;
+
 			const harness = await Harness.open(
 				storage,
 				{
-					models: options.models ?? rawModels,
+					models: guardedModels,
 					registry,
 					// Preparation may report-and-continue an env error. The generation gate below explicitly blocks it.
 					env: async ({ conversationId }) => {
@@ -3810,9 +3966,23 @@ export class DurableAdapter {
 						compaction: { enabled: false },
 						retry: { enabled: false },
 					},
-					onReport: (err) => {
-						const errorObj = err instanceof Error ? err : new Error(String(err));
-						if (adapterRef) adapterRef.#failSession(errorObj);
+					onReport: (report) => {
+						if (!adapterRef) return;
+						const decision = classifyDurableReport(report);
+						if (decision.scope === "session") {
+							adapterRef.#failSession(decision.error);
+							return;
+						}
+						const targetRoute = [...routes.values()].find(
+							(route) => String(route.#conversation.id) === decision.conversationId,
+						);
+						if (!targetRoute) {
+							adapterRef.#failSession(decision.error);
+							return;
+						}
+						if (decision.scope === "conversation") {
+							targetRoute.markFailed(decision.error);
+						}
 					},
 				},
 				BACKGROUND_CONTEXT,
@@ -4094,6 +4264,9 @@ export class DurableAdapter {
 		const run = this.activeRunScope ?? this.#control.runScope();
 		return this.#control.invoke(run, async (invocation) => {
 			const current = { api, active: true, signal: context.abortSignal };
+			const taskKey = String(api.taskId);
+			const taskEffect = { mutated: false, unconfirmed: false };
+			this.#taskExecutionEffects.set(taskKey, taskEffect);
 			const resources = new Set<() => Promise<void>>();
 			const pending = new Set<Promise<unknown>>();
 			let accepting = true;
@@ -4104,7 +4277,11 @@ export class DurableAdapter {
 				void operation.then(
 					() => pending.delete(operation),
 					(error) => {
-						if (!(error instanceof ExecutionAccessRevoked)) operationFailed = true;
+						if (!(error instanceof ExecutionAccessRevoked)) {
+							operationFailed = true;
+							taskEffect.unconfirmed = true;
+							this.#unconfirmedExecutionEffects = true;
+						}
 						pending.delete(operation);
 					},
 				);
@@ -4129,7 +4306,9 @@ export class DurableAdapter {
 				const env = await this.#execution();
 				admit();
 				if (!env) throw new Error("Execution environment is not configured");
-				return boundExecutionAccess(env.driver, check, admit, track, context.abortSignal, resources);
+				return boundExecutionAccess(env.driver, check, admit, track, context.abortSignal, resources, () => {
+					taskEffect.mutated = true;
+				});
 			});
 			try {
 				return await work(invocation);
@@ -4141,10 +4320,16 @@ export class DurableAdapter {
 				const closed = await Promise.allSettled([...resources].map((close) => Promise.resolve().then(close)));
 				const failure = closed.find((result) => result.status === "rejected");
 				if (failure?.status === "rejected") {
+					taskEffect.unconfirmed = true;
+					this.#unconfirmedExecutionEffects = true;
 					this.markFailed(new Error("Execution resource closure is unconfirmed"));
 					throw failure.reason;
 				}
-				if (operationFailed) this.markFailed(new Error("Execution effects are unconfirmed"));
+				if (operationFailed) {
+					taskEffect.unconfirmed = true;
+					this.#unconfirmedExecutionEffects = true;
+					this.markFailed(new Error("Execution effects are unconfirmed"));
+				}
 			}
 		});
 	}
@@ -4284,25 +4469,42 @@ export class DurableAdapter {
 								return { block: "Execution environment unavailable" };
 							}
 							await adapter.refreshCache(true);
+							if (adapter.#cacheStale || adapter.#failedReason) {
+								return { block: adapter.#failedReason ?? "Conversation state cache unavailable" };
+							}
 							const permitted = await adapter.#control.project(context.abortSignal);
-							permitted.check();
+							try {
+								permitted.check();
+							} catch (error) {
+								throw new RequestPreparationBlockedError(
+									error instanceof Error ? error.message : String(error),
+								);
+							}
 							if ("block" in permitted) return { block: permitted.block };
 							const checks: (() => void)[] = [permitted.check, ...active.map((source) => source.check)];
 							const sections: Record<string, string> = {};
-							let chars = 0;
 							for (const source of adapter.#managed?.contextSources ?? []) {
 								if (!source.profiles.includes(profile)) continue;
 								const target = Object.values(adapter.#managedReady().state.resources).find(
 									(ref) => ref.conversationId === String(api.conversationId),
 								);
-								if (!target) throw new Error("Context Conversation is unavailable");
+								if (!target) throw new RequestPreparationBlockedError("Context Conversation is unavailable");
 								const ref = copy(target),
 									cwd = adapter.#options.cwd,
 									currentAdapter = adapter;
 								const check = () => {
-									currentAdapter.#validateReference(ref);
-									if (currentAdapter.#options.cwd !== cwd) throw new Error("Context directory changed");
-									if (context.abortSignal?.aborted) throw new Error("Context preparation aborted");
+									try {
+										currentAdapter.#validateReference(ref);
+										if (currentAdapter.#options.cwd !== cwd)
+											throw new RequestPreparationBlockedError("Context directory changed");
+										if (context.abortSignal?.aborted)
+											throw new RequestPreparationBlockedError("Context preparation aborted");
+									} catch (error) {
+										if (error instanceof RequestPreparationBlockedError) throw error;
+										throw new RequestPreparationBlockedError(
+											error instanceof Error ? error.message : String(error),
+										);
+									}
 								};
 								check();
 								let result: unknown;
@@ -4325,56 +4527,54 @@ export class DurableAdapter {
 											...(skillSelection !== undefined ? { skills: skillSelection } : {}),
 										}),
 									);
-								} catch {
-									throw new Error("Context source unavailable");
+								} catch (error) {
+									if (error instanceof RequestPreparationBlockedError) throw error;
+									throw new RequestPreparationBlockedError("Context source unavailable");
 								}
-								if (!result || typeof result !== "object" || Array.isArray(result))
-									throw new Error("Invalid context source result");
-								const value = result as Record<string, unknown>;
-								if (
-									Object.keys(value).some((key) => !["text", "check"].includes(key)) ||
-									typeof value.check !== "function" ||
-									(value.text !== null &&
-										(typeof value.text !== "string" || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value.text)))
-								)
-									throw new Error("Invalid bounded context source result");
-								const sourceCheck = value.check;
-								const live = () => {
-									check();
-									let checked: unknown;
-									try {
-										checked = sourceCheck();
-									} catch {
-										throw new Error("Context validity unavailable");
-									}
-									if (checked !== undefined) {
-										// Consume a rejected async guard while refusing dispatch; a void callback is not an awaitable permission.
-										void Promise.resolve(checked).catch(() => {});
-										throw new Error("Context validity check must finish synchronously");
-									}
-								};
+								const value = validateContextSourceResult(result);
+								const live = () => runSyncContextCheck(check, value.check);
 								live();
 								checks.push(live);
 								if (typeof value.text === "string") {
-									chars += value.text.length;
-									if (chars > 65536) throw new Error("Context contribution capacity exhausted");
 									sections["pakka.context." + source.id] = value.text;
 								}
 							}
 							const check = () => {
 								for (const current of checks) current();
 							};
-							check();
+							try {
+								check();
+							} catch (error) {
+								if (
+									error instanceof LifecycleTransitionRevoked ||
+									error instanceof AgentFacetRevoked ||
+									error instanceof RequestPreparationBlockedError
+								)
+									throw error;
+								throw new RequestPreparationBlockedError(
+									error instanceof Error ? error.message : "Context validity unavailable",
+								);
+							}
 							if (!(await adapter.#reserveAttempt("primary")))
 								return { block: "Session primary attempt budget exhausted" };
-							check();
+							try {
+								check();
+							} catch (error) {
+								return {
+									block: error instanceof Error ? error.message : "Context validity unavailable",
+								};
+							}
 							const messages = clean<Message[]>(permitted.messages);
 							if (Object.keys(sections).length)
 								messages.push({ role: "system", content: "", sections, timestamp: Date.now() });
 							return { messages, check };
 						} catch (error) {
 							const failure = error instanceof Error ? error : new Error(String(error));
-							if (!(failure instanceof LifecycleTransitionRevoked) && !(failure instanceof AgentFacetRevoked))
+							if (
+								!(failure instanceof LifecycleTransitionRevoked) &&
+								!(failure instanceof AgentFacetRevoked) &&
+								!(failure instanceof RequestPreparationBlockedError)
+							)
 								adapter?.markFailed(failure);
 							return { block: failure.message };
 						}
@@ -6203,7 +6403,6 @@ export class DurableAdapter {
 					!validKey(original.principal) ||
 					typeof original.text !== "string" ||
 					!original.text.trim() ||
-					original.text.length > 65536 ||
 					!["prompt", "steer", "followUp"].includes(original.mode)
 				)
 					throw new MutationDenied("Invalid original request");
@@ -6914,7 +7113,6 @@ export class DurableAdapter {
 							!validKey(original.initiator.id))) ||
 					typeof original.text !== "string" ||
 					!original.text.trim() ||
-					original.text.length > 65536 ||
 					!["prompt", "steer", "followUp"].includes(original.mode)
 				)
 					throw new Error("Invalid delivery input");
@@ -7218,8 +7416,23 @@ export class DurableAdapter {
 						change.value.state.status === "terminal"
 					) {
 						const outcome = change.value.state.outcome;
-						if (outcome.status === "faulted") this.markFailed(new Error(outcome.error.message));
-						else if (outcome.status === "orphaned") this.markFailed(new Error(outcome.reason));
+						if (outcome.status === "faulted" || outcome.status === "orphaned") {
+							const reason = outcome.status === "faulted" ? outcome.error.message : outcome.reason;
+							const taskKey = String(change.value.id);
+							const taskEffect = this.#taskExecutionEffects.get(taskKey);
+							this.#taskExecutionEffects.delete(taskKey);
+							const isKnownTaskKind =
+								change.value.kind === ToolTask.definition.name ||
+								change.value.kind === GenerationTask.definition.name;
+							const hasUnconfirmedOrMutatingSideEffect =
+								this.#unconfirmedExecutionEffects ||
+								Boolean(taskEffect?.unconfirmed) ||
+								(change.value.kind === ToolTask.definition.name && Boolean(taskEffect?.mutated)) ||
+								!isKnownTaskKind;
+							if (hasUnconfirmedOrMutatingSideEffect) {
+								this.markFailed(new Error(reason));
+							}
+						}
 					}
 				}
 				if (changed) this.#notify({ type: "changed" });
@@ -7359,9 +7572,10 @@ export class DurableAdapter {
 		for (const [key, head] of Object.entries(index?.heads ?? {})) {
 			const known = this.#journalCache.get(key);
 			if (!Number.isSafeInteger(head.version) || head.version < (known?.snapshot.version ?? 0))
-				throw new Error("Invalid/regressed native journal head");
+				throw new JournalIntegrityError("Invalid/regressed native journal head");
 			if (!force && known && head.version === known.snapshot.version) {
-				if (head.checksum !== known.checksum) throw new Error("Native journal head integrity failure");
+				if (head.checksum !== known.checksum)
+					throw new JournalIntegrityError("Native journal head integrity failure");
 				continue;
 			}
 			const records = force ? [] : [...(known?.snapshot.records ?? [])],
@@ -7383,14 +7597,16 @@ export class DurableAdapter {
 					!batch.transactionId ||
 					!batch.records.length
 				)
-					throw new Error("Missing/invalid native journal batch");
+					throw new JournalIntegrityError("Missing/invalid native journal batch");
 				const { checksum: digest, ...payload } = batch;
-				if (hash(payload) !== digest) throw new Error("Native journal batch integrity failure");
+				if (hash(payload) !== digest)
+					throw new JournalIntegrityError("Native journal batch integrity failure");
 				records.push(...storedJson<JsonValue[]>(batch.records));
 				transactions.set(version, batch.transactionId);
 				checksum = digest;
 			}
-			if (checksum !== head.checksum) throw new Error("Native journal head integrity failure");
+			if (checksum !== head.checksum)
+				throw new JournalIntegrityError("Native journal head integrity failure");
 			this.#journalCache.set(key, {
 				checksum,
 				transactions,
@@ -7398,7 +7614,7 @@ export class DurableAdapter {
 			});
 		}
 		for (const key of this.#journalCache.keys())
-			if (!index?.heads[key]) throw new Error("Native journal head disappeared");
+			if (!index?.heads[key]) throw new JournalIntegrityError("Native journal head disappeared");
 		await this.#loadSourceWork(storage);
 	}
 	async #loadSourceWork(storage?: Storage): Promise<void> {
@@ -7408,7 +7624,7 @@ export class DurableAdapter {
 		const works = new Map<string, StoredSourceWork>();
 		for (const [namespace, ids] of Object.entries(index?.active ?? {})) {
 			if (!/^[0-9a-f]{64}$/.test(namespace) || !Array.isArray(ids) || new Set(ids).size !== ids.length)
-				throw new Error("Invalid source-work index");
+				throw new JournalIntegrityError("Invalid source-work index");
 			for (const id of ids) {
 				const address = namespace + "." + id;
 				const document = storage
@@ -7430,7 +7646,7 @@ export class DurableAdapter {
 					work.attemptIds.length > work.maxCalls ||
 					(work.result && hash(work.result) !== work.resultDigest)
 				)
-					throw new Error("Missing/invalid source work");
+					throw new JournalIntegrityError("Missing/invalid source work");
 				const proof = this.#journalCache
 					.get(namespace)
 					?.snapshot.records.find(
@@ -7679,7 +7895,10 @@ export class DurableAdapter {
 			else this.#allEntries.push(...additions);
 			this.#historyConversationId = conversationId;
 			this.#executionCacheLoaded = true;
+			this.#cacheStale = false;
 		} catch (e) {
+			this.#cacheStale = true;
+			if (isClassifiedTransientReadError(e)) return;
 			const reason = e instanceof Error ? e.message : String(e);
 			this.markFailed(new Error(reason));
 		}
@@ -8040,10 +8259,19 @@ export class DurableAdapter {
 		this.#primary = id;
 		this.#runScope = this.#control.runScope();
 
+		let submitted = false;
 		const runPromise = (async () => {
 			if (this.#forkPromise) await this.#forkPromise;
-			await this.#prepareModels();
-			if (!canStart()) throw new Error("Start invalidated by lifecycle transition");
+			const readiness = await this.#prepareModels();
+			if (readiness !== "ready") {
+				this.#notify({ type: "released", id, reason: "Model catalog is unavailable" });
+				return;
+			}
+			if (!canStart()) {
+				this.#notify({ type: "released", id, reason: "Start invalidated by lifecycle transition" });
+				return;
+			}
+			submitted = true;
 			const sub = await this.#conversation.submit(
 				{
 					type: "input",
@@ -8082,13 +8310,20 @@ export class DurableAdapter {
 
 			if (settled.status === "unanswered") {
 				if (settled.reason === "blocked") return;
-				if (settled.reason === "model_error" || settled.reason === "no_model") {
+				if (
+					settled.reason === "model_error" ||
+					settled.reason === "no_model" ||
+					((settled.reason === "faulted" || settled.reason === "orphaned") &&
+						!this.#unconfirmedExecutionEffects)
+				) {
 					const reasonStr =
 						typeof settled.detail === "string"
 							? settled.detail
 							: settled.detail
 								? JSON.stringify(settled.detail)
-								: "Provider failed";
+								: settled.reason === "faulted" || settled.reason === "orphaned"
+									? `Run ended ${settled.reason}`
+									: "Provider failed";
 					this.#notify({ type: "generation_error", id, reason: reasonStr });
 				} else {
 					this.#notify({
@@ -8107,7 +8342,12 @@ export class DurableAdapter {
 				},
 				async (error) => {
 					await this.refreshCache();
-					this.markFailed(error instanceof Error ? error : new Error(String(error)));
+					const reason = error instanceof Error ? error.message : String(error);
+					if (!submitted) {
+						this.#notify({ type: "released", id, reason });
+						return;
+					}
+					this.markFailed(error instanceof Error ? error : new Error(reason));
 				},
 			)
 			.finally(() => {
@@ -8123,9 +8363,26 @@ export class DurableAdapter {
 		const entry = { text, kind, sub: undefined as Submission | undefined, cancelled: false };
 		this.#queued.set(id, entry);
 		const operation = (async () => {
+			let submitted = false;
 			try {
 				if (this.#forkPromise) await this.#forkPromise;
-				await this.#prepareModels();
+				if (entry.cancelled) {
+					this.#queued.delete(id);
+					this.#notify({ type: "released", id, reason: "Cancelled before persistence" });
+					return;
+				}
+				const readiness = await this.#prepareModels();
+				if (readiness !== "ready") {
+					this.#queued.delete(id);
+					this.#notify({ type: "released", id, reason: "Model catalog is unavailable" });
+					return;
+				}
+				if (entry.cancelled) {
+					this.#queued.delete(id);
+					this.#notify({ type: "released", id, reason: "Cancelled before persistence" });
+					return;
+				}
+				submitted = true;
 				const sub = await this.#conversation.submit(
 					{
 						type: "input",
@@ -8140,7 +8397,14 @@ export class DurableAdapter {
 				if (entry.cancelled) await this.#withdraw(id, sub);
 				else this.#observeSubmission(await sub.status(BACKGROUND_CONTEXT));
 			} catch (e) {
-				this.#failSession(e instanceof Error ? e : new Error(String(e)));
+				const err = e instanceof Error ? e : new Error(String(e));
+				if (!submitted) {
+					this.#queued.delete(id);
+					this.#notify({ type: "released", id, reason: err.message });
+					return;
+				}
+				this.#notify({ type: "unknown", id, reason: "Queued input persistence could not be confirmed" });
+				this.#failSession(err);
 			}
 		})();
 		this.#trackQueue(operation);
@@ -8276,10 +8540,14 @@ export class DurableAdapter {
 	branch(id: string): void {
 		const targetEntry = this.#allEntries.find((e) => String(e.id) === id);
 		if (!targetEntry) throw new Error("Unknown branch target");
+		const branchSource = this.#conversation;
+		const source = String(branchSource.id);
 		if (this.#managed) {
 			const managed = this.#managedReady();
 			if (exceedsSessionLimit(managed.state.conversationCount, managed.state.limits.maxConversations))
 				throw new Error("Session Conversation limit exhausted");
+			const registered = Object.values(managed.state.resources).find((ref) => ref.conversationId === source);
+			if (!registered) throw new Error("Managed fork source is unregistered");
 		}
 		const cutoffIndex = this.#allEntries.findIndex((e) => String(e.id) === id);
 		if (cutoffIndex >= 0) {
@@ -8287,11 +8555,9 @@ export class DurableAdapter {
 		}
 		// SAFETY: Branded EntryId is assigned by numeric cast
 		const branchTargetId = Number(id) as unknown as EntryId;
-		const branchSource = this.#conversation,
-			prevFork = this.#forkPromise ?? Promise.resolve();
+		const prevFork = this.#forkPromise ?? Promise.resolve();
 		const forkOp = prevFork
 			.then(() => {
-				const source = String(branchSource.id);
 				const resource = this.#managed
 					? Object.values(this.#managedReady().state.resources).find((ref) => ref.conversationId === source)
 					: undefined;
