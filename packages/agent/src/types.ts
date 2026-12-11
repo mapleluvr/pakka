@@ -51,6 +51,79 @@ export interface WriterRecoveryReceipt {
 	readonly pid: number;
 	readonly nonce: string;
 }
+export type ToolReplayMode = "safe" | "unsafe";
+export type ToolCaller = "model" | "tools";
+export interface ToolOutputLimits {
+	readonly textMaxUtf16: number;
+	readonly textMaxUtf8Bytes: number;
+	readonly mediaBlockMaxBytes: number;
+	readonly mediaTotalMaxBytes: number;
+	readonly structuredOutputMaxUtf8Bytes: number;
+	readonly structuredOutputMaxDepth: number;
+	readonly detailsMaxUtf8Bytes: number;
+	readonly detailsMaxDepth: number;
+}
+export interface ToolTextBlock {
+	readonly type: "text";
+	readonly text: string;
+}
+export interface ToolMediaBlock {
+	readonly type: "image";
+	readonly mimeType: string;
+	readonly data: string;
+}
+export type ToolContentBlock = ToolTextBlock | ToolMediaBlock;
+export interface ToolResultEnvelope {
+	readonly content?: string | readonly ToolContentBlock[];
+	readonly structuredOutput?: JsonValue;
+	readonly details?: JsonValue;
+	readonly isError?: boolean;
+}
+export type ToolReturnValue = string | ToolResultEnvelope;
+export interface FrozenToolInvocation {
+	readonly target: ConversationRef;
+	readonly sessionId: string;
+	readonly conversationId: string;
+	readonly callId: string;
+}
+export interface RuntimeProfileChange {
+	readonly profile: string;
+	readonly kind: "added" | "changed" | "removed";
+	readonly previous: string | null;
+	readonly next: string | null;
+	readonly inUse: boolean;
+	/** True when upgrading a legacy single-hash managed database whose prior structured fields are unprovable. */
+	readonly legacyUnprovable?: boolean;
+}
+export interface BlockedConversationModelRebind {
+	readonly key: string;
+	readonly conversationId: string;
+	readonly profile: string;
+	readonly currentModel: string;
+}
+export interface RuntimeProfileMigrationOptions {
+	readonly storageDir: string;
+	readonly expectedSessionId: string;
+	readonly runtime: RuntimeOptions;
+	/** Omit for read-only zero-write preview. When set, must match the computed plan digest. */
+	readonly confirmDigest?: string;
+	/** Permit migration while pending tasks, queued inputs, or record work remain (default false). */
+	readonly allowPendingWork?: boolean;
+}
+export interface RuntimeProfileMigrationResult {
+	readonly status: "unchanged" | "preview" | "migrated";
+	readonly sessionId: string;
+	readonly storageDir: string;
+	readonly digest: string;
+	readonly current: Readonly<Record<string, string>>;
+	readonly target: Readonly<Record<string, string>>;
+	readonly changes: readonly RuntimeProfileChange[];
+	readonly legacyUnprovable: boolean;
+	readonly blockedConversations: readonly BlockedConversationModelRebind[];
+	readonly pendingTasks: number;
+	readonly queuedInputs: number;
+	readonly pendingRecords: number;
+}
 export type InputMode = "prompt" | "steer" | "followUp";
 export type ReceiptState =
 	| "reserved"
@@ -506,6 +579,8 @@ export interface RuntimeContextSource {
 	readonly version: number;
 	/** Explicit approved profile selection; no implicit activation by a WebUI facet. */
 	readonly profiles: readonly string[];
+	readonly placement?: "durable-prefix" | "ephemeral-tail";
+	readonly refresh?: "per-request" | "explicit";
 	render(
 		/** Current approved native Conversation cwd, including later directory changes. */
 		input: Readonly<{
@@ -1159,10 +1234,15 @@ export interface HostOptions {
 		name: string;
 		description: string;
 		parameters: Record<string, unknown>;
+		replay?: ToolReplayMode;
+		callers?: readonly ToolCaller[];
+		deferred?: boolean;
+		structuredOutputSchema?: Record<string, unknown>;
+		outputLimits?: Partial<ToolOutputLimits>;
 		execute(
 			args: Record<string, unknown>,
 			signal: AbortSignal | undefined,
 			scope: ToolInvocationScope,
-		): Promise<string>;
+		): Promise<ToolReturnValue>;
 	}[];
 }

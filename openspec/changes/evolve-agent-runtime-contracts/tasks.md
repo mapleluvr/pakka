@@ -9,7 +9,7 @@
 - [x] 完成 `AgentRouter/gpt-6.2-astra:xhigh` `reviewer` subagent 基线规范签核与显式刷新原语签核（Pass，基线签核 Run `217a831d-5952-497b-ad9f-ca55c5b0a00b`；显式刷新与单槽单飞签核 Run `e63ba155-e1e6-46cf-b849-232e86cebb7b`）。
 - [x] 完成 `AgentRouter/gpt-6.2-astra:xhigh` `reviewer` subagent 对移除 65536 硬上限与清理过度 `fail-closed` 增量的最终签核（Pass，项 2–7 签核 Run `8123ff1d-4112-4107-92e3-c5ea74f12908`，项 1 补全 `pocket-workspace.ts:1210` 后最终签核 Run `28eb5805-411a-4101-b245-ee5beb16bc6b`）。
 
-## 分批实施与门禁计划（Batch 1 已完成，Batch 2–4 待推进，独立工作分支 → `dev` PR）
+## 分批实施与门禁计划（Batch 1–2 已完成，Batch 3–4 待推进，独立工作分支 → `dev` PR）
 
 ### Batch 1 — 包内无句柄模块拆解、新增导入门禁与故障域止血（#39.4a + #38.1 + #38.2）
 
@@ -21,10 +21,10 @@
 
 ### Batch 2 — 按 Profile 归属的结构化批准重开演进、富工具契约与调用归因（#38.3 + #39.1 + #39.2）
 
-- [ ] **重构**并合流 `pakka-profile-migration` 的 `migrateRuntimeProfiles`（预览阶段改为真正零写入只读打开核对，对旧单哈希库显式呈现 `旧哈希已知 / 旧结构化值不可证明 -> 拟批准值` 差异绑定 `confirmDigest`，并按迁移后的批准模型集合核对全部已存 Conversation 的实际模型选择——若删除未引用 profile 会移除任一已存 Conversation 当前所选模型的最后一个批准来源，预览须列出须先重选模型的受影响成员并阻止确认；确认阶段在独占权下复验快照、模型可重绑性与未完成工作门禁后原子提交）；将 `RuntimeDoc` 演进为先于 `pi-durable` 恢复写入执行只读核验、覆盖**全部继续保留的已登记 profile** 的 `ProfileApprovalDescriptor` 与 `declarationDigest`；落地逐项可证明的旧 managed 库升级判据（须具显式 `@cwdRoots`、无非空 `inference.configured.policies`、旧哈希匹配且新权限取旧默认值）、旧单 Host 独立判据（`provenance.json` 匹配时允许旧版既有字段（含当次 bootstrap 传入的 `inference.configured.policies`）按当次 bootstrap 新授权重开且绝不写入历史批准，`provenance.json` 不匹配或启用新版扩展权限时拒绝）与禁止迁移边界（`provenance.json`、单 Host、删除 `default`/在用 profile）。
-- [ ] 一次性升级 `HostOptions["tools"]`、`AgentFacetDefinition["tools"]` 与包内 `#registeredTool`：支持 `replay?: "safe" | "unsafe"`（默认 `"unsafe"`）、发布并执行版本化四维默认限额表 `tool-output-limits-v1`（含独立可触发的正文 65536 UTF-16 与 131072 UTF-8 字节上限，精确验收各维度恰好上限通过与超 1 单位拒绝）、多模态内容块、`structuredOutputSchema` / `structuredOutput`、`details`、`isError`、`deferred`、`callers`，保持 `Promise<string>` 向后兼容。
-- [ ] 实现基于调用期 `WeakMap<ToolInvocationScope, FrozenToolInvocation>` 的 `invocationFor(scope)`，校验多会话并发调用同一 `AgentFacet` 的精确 `ConversationRef` / `callId` 归因与返回后立即失效。
-- [ ] 接入 **Schema Evolution Reopen Probe**（含零恢复写入前拒绝、未引用保留 profile 的 `powershellPrograms` 变更拒绝、旧 managed 不可证明项拒绝、旧单 Host 当次 bootstrap 传入 `inference.configured.policies` 的正例与越权新版能力负例对照、以及重构后只读预览列出受影响成员并阻止破坏模型可重绑性的删除检查）与工具重放/归因回归，更新 `scripts/test-selection.mjs`，通过 `npm run check`、核心/重开回归与 `npm run smoke:package`。
+- [x] **重构**并合流 `pakka-profile-migration` 的 `migrateRuntimeProfiles`（预览阶段改为真正零写入只读打开核对，对旧单哈希库显式呈现 `旧哈希已知 / 旧结构化值不可证明 -> 拟批准值` 差异绑定 `confirmDigest`，并按迁移后的批准模型集合核对全部已存 Conversation 的实际模型选择——若删除未引用 profile 会移除任一已存 Conversation 当前所选模型的最后一个批准来源，预览须列出须先重选模型的受影响成员并阻止确认；确认阶段在独占权下复验快照、模型可重绑性与未完成工作门禁后原子提交）；将 `RuntimeDoc` 演进为先于 `pi-durable` 恢复写入执行只读核验、覆盖**全部继续保留的已登记 profile** 的 `ProfileApprovalDescriptor` 与 `declarationDigest`；落地逐项可证明的旧 managed 库升级判据（须具显式 `@cwdRoots`、无非空 `inference.configured.policies`、旧哈希匹配且新权限取旧默认值）、旧单 Host 独立判据（`provenance.json` 匹配时允许旧版既有字段（含当次 bootstrap 传入的 `inference.configured.policies`）按当次 bootstrap 新授权重开且绝不写入历史批准，`provenance.json` 不匹配或启用新版扩展权限时拒绝）与禁止迁移边界（`provenance.json`、单 Host、删除 `default`/在用 profile）。
+- [x] 一次性升级 `HostOptions["tools"]`、`AgentFacetDefinition["tools"]` 与包内 `#registeredTool`：支持 `replay?: "safe" | "unsafe"`（默认 `"unsafe"`）、发布并执行版本化四维默认限额表 `tool-output-limits-v1`（含独立可触发的正文 65536 UTF-16 与 131072 UTF-8 字节上限，精确验收各维度恰好上限通过与超 1 单位拒绝）、多模态内容块、`structuredOutputSchema` / `structuredOutput`、`details`、`isError`、`deferred`、`callers`，保持 `Promise<string>` 向后兼容。
+- [x] 实现基于调用期 `WeakMap<ToolInvocationScope, FrozenToolInvocation>` 的 `invocationFor(scope)`，校验多会话并发调用同一 `AgentFacet` 的精确 `ConversationRef` / `callId` 归因与返回后立即失效。
+- [x] 接入 **Schema Evolution Reopen Probe**（含零恢复写入前拒绝、未引用保留 profile 的 `powershellPrograms` 变更拒绝、旧 managed 不可证明项拒绝、旧单 Host 当次 bootstrap 传入 `inference.configured.policies` 的正例与越权新版能力负例对照、以及重构后只读预览列出受影响成员并阻止破坏模型可重绑性的删除检查）与工具重放/归因回归，更新 `scripts/test-selection.mjs`，通过 `npm run check`、核心/重开回归与 `npm run smoke:package`。
 
 ### Batch 3 — 宿主发布权下的会话级 `opt-in` `AgentFacet`、轮末事务防 ABA 与扩展层封闭 `codemode`（#37）
 
@@ -40,4 +40,4 @@
 - [ ] 配合 #16 共享宿主真实消费路径，落地绑定精确 `ConversationRef`、每次投递同步 read 权限核验与主动撤权/取消信号的有界缓冲隔离只读增量观察流（慢消费者不阻塞执行，空闲态撤权即时清缓冲注销，溢流发送携带进程内 `observationRevision` 的 `resyncRequired` 重同步通知），并修复观察快照与历史预览分页（`durable-adapter.ts:4964, 5098, 5113` 及 `entry-preview.ts:136` 节点预算）在遇到单条超大记录或大参数工具卡时降级为可放进整页预算并可向前翻页的显式截断最小有界预览（仅已发布持久字段附固定原文引用、live/源端丢弃字段标为仅预览且不伪造引用），不再抛出 `MutationDenied` 或节点预算错误阻断界面。
 - [ ] 接入 **Prefix Stability Probe** 与 **Projection × System-Delta & Leading-Baseline Probe**，完成跨仓 `@pakka/dynamite` 投影联调与全套发布门禁。
 
-交付状态区分：Batch 1 已在独立工作分支完成实施与门禁验证，Batch 2–4 尚未开始；每批在独立工作分支完成后向 `dev` 提 PR（附 Intent / Mechanism / Verification），未经明确授权不直接向 `dev` 批量集成或向 `main` 发起发布 PR，亦不在产品验收完成前归档本 OpenSpec change。
+交付状态区分：Batch 1–2 已在独立工作分支完成实施与门禁验证，Batch 3–4 尚未开始；每批在独立工作分支完成后向 `dev` 提 PR（附 Intent / Mechanism / Verification），未经明确授权不直接向 `dev` 批量集成或向 `main` 发起发布 PR，亦不在产品验收完成前归档本 OpenSpec change。

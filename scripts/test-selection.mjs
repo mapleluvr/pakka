@@ -23,6 +23,7 @@ const core = new Set([
 	"apps/webui/test/extension-host.test.ts",
 	"packages/agent/test/record-work.test.ts",
 	"packages/agent/test/fault-domain-confinement.test.ts",
+	"packages/agent/test/schema-evolution-reopen.test.ts",
 ]);
 export function inventory(root) {
 	const scan = (directory) => {
