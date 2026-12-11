@@ -51,6 +51,14 @@ export interface WriterRecoveryReceipt {
 	readonly pid: number;
 	readonly nonce: string;
 }
+export interface CodemodeOptions {
+	readonly enabled: boolean;
+	readonly inlineBudget?: number;
+}
+export interface FacetAdmissionOptions {
+	readonly facetId: string;
+	readonly admitted: boolean;
+}
 export type ToolReplayMode = "safe" | "unsafe";
 export type ToolCaller = "model" | "tools";
 export interface ToolOutputLimits {
@@ -566,6 +574,7 @@ export interface ConversationProfile {
 	readonly model?: string;
 	readonly thinkingLevel?: ModelThinkingLevel;
 	readonly systemPrompt?: string;
+	readonly codemode?: CodemodeOptions;
 	readonly tools?: HostOptions["tools"];
 }
 export interface RuntimeContextValue {
@@ -1187,6 +1196,11 @@ export interface Runtime {
 	/** Durable display-only record, never a model input; retries require an identical actor/request/payload. */
 	writeDisplay(ref: ConversationRef, input: DisplayWrite, check: () => void): Promise<DisplayReceipt>;
 	conversation(ref: ConversationRef): Promise<Host>;
+	admitFacet(
+		ref: ConversationRef,
+		options: FacetAdmissionOptions,
+		check: () => void,
+	): Promise<ConversationRef>;
 	waitForIdle(): Promise<void>;
 	close(): Promise<void>;
 }
@@ -1230,6 +1244,7 @@ export interface HostOptions {
 	prepareInput?: (
 		input: Readonly<{ principal: string; text: string; mode: InputMode }>,
 	) => Promise<{ action: "handled" } | { action: "text"; text: string }>;
+	codemode?: CodemodeOptions;
 	tools?: readonly {
 		name: string;
 		description: string;

@@ -186,6 +186,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 				},
 			});
 		},
+		admitFacet: (ref: ConversationRef, opts: Parameters<Runtime["admitFacet"]>[1], check: () => void) =>
+			port.admitFacet(ref, opts, check),
 		waitForIdle: () => port.waitForIdle(),
 		close: () =>
 			(closing ??= (async () => {

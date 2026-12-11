@@ -49,6 +49,8 @@ import {
 	type LiveState,
 	type UsageState,
 } from "@earendil-works/pi-durable";
+import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
+import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { SqliteStorage, SqliteReaderVersionError } from "@earendil-works/pi-durable/storage/sqlite";
 import {
 	NodeSqliteDatabase,
@@ -230,6 +232,13 @@ import {
 	type ProfileApprovalDescriptor,
 	type RuntimeEvolutionAuditEntry,
 } from "./internal/approval-descriptor.ts";
+import {
+	mergeModelToolsAdd,
+	searchDeferredToolCandidates,
+	updateAdmittedFacets,
+	validateDeferredToolAdmissionCas,
+	type DeferredToolCandidate,
+} from "./internal/facet-admission.ts";
 import {
 	bindToolInvocation,
 	invocationFor,
@@ -2257,6 +2266,15 @@ const ComposedProfileDoc = defineDoc<{ saved: JsonRepresentation<ConversationPro
 	checkpointWhen: () => true,
 	initial: () => ({ saved: null }),
 });
+const ConversationAdmissionDoc = defineDoc<{ epoch: number; admittedFacets: string[] }>({
+	kind: "pakka.conversation-admission",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	checkpointWhen: () => true,
+	initial: () => ({ epoch: 0, admittedFacets: [] }),
+});
 const RuntimeDoc = defineDoc<RuntimeRecord>({
 	kind: "pakka.runtime",
 	version: 3,
@@ -2650,6 +2668,7 @@ export interface ManagedAdapterPort {
 	modelAllowed(selection: string): boolean;
 	profileOptions(id: string): HostOptions;
 	optionsFor(ref: ConversationRef): Promise<HostOptions>;
+	admitFacet(ref: ConversationRef, opts: { readonly facetId: string; readonly admitted: boolean }, check: () => void): Promise<ConversationRef>;
 	configuration(ref: ConversationRef): Promise<ConversationConfiguration>;
 	composedProfile(ref: ConversationRef, check: () => void): Promise<ConversationProfileSnapshot>;
 	directoryRoots(profiles?: readonly string[]): readonly string[];
@@ -2901,6 +2920,26 @@ function profileOptions(options: HostOptions, profile?: ConversationProfile): Ho
 			/[\x00-\x1f\x7f]/.test(model))
 	)
 		throw new Error("Invalid bootstrap profile model identifier");
+	const rawCodemode = profile?.codemode ?? options.codemode;
+	let codemode: HostOptions["codemode"];
+	if (rawCodemode !== undefined) {
+		if (
+			!rawCodemode ||
+			typeof rawCodemode !== "object" ||
+			Array.isArray(rawCodemode) ||
+			Object.keys(rawCodemode).some((k) => k !== "enabled" && k !== "inlineBudget") ||
+			typeof rawCodemode.enabled !== "boolean" ||
+			(rawCodemode.inlineBudget !== undefined &&
+				(!Number.isSafeInteger(rawCodemode.inlineBudget) ||
+					rawCodemode.inlineBudget < 100 ||
+					rawCodemode.inlineBudget > 65536))
+		)
+			throw new Error("Invalid codemode configuration");
+		codemode = Object.freeze({
+			enabled: rawCodemode.enabled,
+			...(rawCodemode.inlineBudget !== undefined ? { inlineBudget: rawCodemode.inlineBudget } : {}),
+		});
+	}
 	return Object.freeze({
 		...options,
 		cwd,
@@ -2908,6 +2947,7 @@ function profileOptions(options: HostOptions, profile?: ConversationProfile): Ho
 		thinkingLevel: profile?.thinkingLevel ?? options.thinkingLevel,
 		execution: prepareExecution(profile?.execution ?? options.execution, profile?.tools ?? options.tools),
 		systemPrompt: profile?.systemPrompt ?? options.systemPrompt,
+		...(codemode ? { codemode } : {}),
 		tools: (profile?.tools ?? options.tools)?.map((tool) => {
 			validateToolDeclarationFields(tool);
 			return Object.freeze({
@@ -2991,8 +3031,14 @@ function buildApprovalInput(
 			})),
 			agentFacets: selectedFacets,
 			contextSources: selectedSources,
-			codemodeEnabled: false,
-			codemodeTempDiskWrite: false,
+			codemodeEnabled: profile.codemode?.enabled === true,
+			codemodeTempDiskWrite:
+				profile.codemode?.enabled === true &&
+				Boolean(
+					profile.execution?.tools?.some((t) =>
+						["write", "edit", "bash", "powershell"].includes(t),
+					),
+				),
 		});
 	}
 	return { explicitCwdRoots, effectiveCwdRoots, profiles: map };
@@ -3999,6 +4045,7 @@ export class DurableAdapter {
 	#providerSessionId: string | undefined;
 	#registry: Registry | undefined;
 	#facetSubscriptions: (() => void)[] = [];
+	#codemodeSandbox: CodemodeSandbox | undefined;
 	#nativeInvocations = new WeakMap<
 		object,
 		{ api: ToolExecutionApi; active: boolean; signal?: AbortSignal }
@@ -4232,6 +4279,7 @@ export class DurableAdapter {
 		let openedStorage: SqliteStorage | undefined;
 		let openedDatabase: OwnedSqlite | undefined;
 		const facetSubscriptions: (() => void)[] = [];
+		let codemodeSandbox: CodemodeSandbox | undefined;
 		try {
 			const storage = await openPersistentStorage(
 				storageDir,
@@ -4282,6 +4330,25 @@ export class DurableAdapter {
 
 			const routes = new Map<ConversationId, DurableAdapter>();
 			const extensions = new Map<string, ReturnType<typeof defineExtension>>();
+			const codemodeProfiles = [...profiles.entries()].filter(([, p]) => p.codemode?.enabled === true);
+			if (codemodeProfiles.length > 0) {
+				codemodeSandbox = new CodemodeSandbox();
+				const inlineBudget = codemodeProfiles[0]?.[1].codemode?.inlineBudget;
+				const cmExt = createCodemodeExtension({
+					sandbox: codemodeSandbox,
+					models: false,
+					...(inlineBudget !== undefined ? { inlineBudget } : {}),
+				});
+				// Closed-inference invariant: zero pi.codemode.models.* tools may be registered.
+				const leakedModelTools = (cmExt.tools ?? []).filter((t) =>
+					t.name.startsWith("pi.codemode.models."),
+				);
+				if (leakedModelTools.length > 0) {
+					await codemodeSandbox.close();
+					throw new Error("Codemode closed-inference violation: model tools registered");
+				}
+				registry.install(cmExt);
+			}
 			for (const [id, profile] of profiles) {
 				const extension = DurableAdapter.#extension(profile, routes, id, agentFacets);
 				registry.install(extension);
@@ -4525,7 +4592,7 @@ export class DurableAdapter {
 				agent: {
 					model: modelReference(options),
 					thinkingLevel: options.thinkingLevel,
-					extensions: [ext],
+					extensions: options.codemode?.enabled === true ? [ext, registry.snapshot().extension("codemode")!] : [ext],
 					instructions: options.systemPrompt ?? undefined,
 					cwd: options.cwd,
 				},
@@ -4664,6 +4731,7 @@ export class DurableAdapter {
 			adapter.#routes = routes;
 			adapter.#registry = registry;
 			adapter.#facetSubscriptions = facetSubscriptions;
+			adapter.#codemodeSandbox = codemodeSandbox;
 			routes.set(conversation.id, adapter);
 			if (managedOptions) {
 				const hashes = { ...approvedHashes };
@@ -4748,6 +4816,7 @@ export class DurableAdapter {
 			return adapter;
 		} catch (error) {
 			for (const unsubscribe of facetSubscriptions) unsubscribe();
+			if (codemodeSandbox) await codemodeSandbox.close().catch(() => {});
 			// A claim is released only after the known writer is closed; cleanup failure retains it.
 			if (openedHarness) await openedHarness.close(BACKGROUND_CONTEXT);
 			else if (openedStorage) await openedStorage.close(BACKGROUND_CONTEXT);
@@ -4954,6 +5023,14 @@ export class DurableAdapter {
 		const { definition } = source;
 		return defineExtension({
 			name,
+			...(definition.namespace
+				? {
+						namespace: {
+							name: definition.namespace,
+							description: definition.instructions || definition.id,
+						},
+					}
+				: {}),
 			tools: definition.tools.map((tool) =>
 				DurableAdapter.#registeredTool(
 					{
@@ -4979,12 +5056,51 @@ export class DurableAdapter {
 		name = profileExtensionName(profile),
 	) {
 		const active = facets
-			.filter((facet) => facet.profiles.includes(profile) && facet.status().phase === "ready")
+			.filter(
+				(facet) =>
+					facet.profiles.includes(profile) &&
+					facet.status().phase === "ready" &&
+					(agentFacetSource(facet).definition.defaultAdmission ?? "enabled") === "enabled",
+			)
 			.map((facet) => {
 				const source = agentFacetSource(facet),
 					generation = facet.status().generation;
 				return { definition: source.definition, check: () => source.check(generation) };
 			});
+		const hasDeferredTools =
+			(options.tools ?? []).some((t) => t.deferred === true) ||
+			facets.some(
+				(f) =>
+					f.profiles.includes(profile) &&
+					agentFacetSource(f).definition.tools.some((t) => t.deferred === true),
+			);
+		const toolSearchRegistration = hasDeferredTools
+			? [
+					defineTool({
+						name: "tool_search",
+						description: "Search and load deferred tools admitted for this conversation.",
+						parameters: {
+							type: "object",
+							properties: {
+								query: { type: "string", description: "Keywords matching deferred tool names or descriptions" },
+								limit: { type: "integer", minimum: 1, maximum: 16 },
+							},
+							required: ["query"],
+							additionalProperties: false,
+						} as Schema,
+						replay: "safe",
+						callers: ["model"],
+						execute: async (rawArgs, api) => {
+							const adapter = routes.get(api.conversationId);
+							if (!adapter || adapter.#disposed) throw new Error("Conversation authority is not bound");
+							const args = rawArgs as { query?: unknown; limit?: unknown };
+							const query = typeof args.query === "string" ? args.query : "";
+							const limit = typeof args.limit === "number" ? args.limit : 16;
+							return adapter.#executeToolSearch(api.conversationId, query, limit);
+						},
+					}),
+				]
+			: [];
 		const contributedTools = active.flatMap(({ definition, check }) =>
 			definition.tools.map((tool): NonNullable<HostOptions["tools"]>[number] => ({
 				...tool,
@@ -5034,6 +5150,7 @@ export class DurableAdapter {
 		return defineExtension({
 			name,
 			tools: [
+				...toolSearchRegistration,
 				...nativeTools,
 				...[...(options.tools ?? []), ...contributedTools].map((tool) =>
 					DurableAdapter.#registeredTool(tool, routes),
@@ -5644,6 +5761,46 @@ export class DurableAdapter {
 				await adapter.refreshCache();
 				return adapter;
 			},
+			admitFacet: async (
+				ref: ConversationRef,
+				opts: { readonly facetId: string; readonly admitted: boolean },
+				check: () => void,
+			): Promise<ConversationRef> => {
+				checkAuthority(check);
+				this.#managedReady();
+				this.#validateReference(ref);
+				const managed = this.#managed!;
+				const facet = managed.agentFacets.find(
+					(f) => f.id === opts.facetId && f.profiles.includes(ref.profile),
+				);
+				if (!facet) throw new ConfigurationChangeRefusedError("Unapproved AgentFacet for profile");
+				if (opts.admitted && facet.status().phase !== "ready")
+					throw new ConfigurationChangeRefusedError("AgentFacet is not published by host");
+				const to = conversationId(ref.conversationId);
+				const registry = this.#registry!.snapshot();
+				const profile = managed.profiles.get(ref.profile)!;
+				await this.#persist(async (tx) => {
+					checkAuthority(check);
+					const admission = await tx.doc(ConversationAdmissionDoc, to);
+					admission.epoch += 1;
+					admission.admittedFacets = [
+						...updateAdmittedFacets(admission.admittedFacets, opts.facetId, opts.admitted),
+					];
+					const agent = await tx.doc(AgentDoc, to);
+					const extensionNames = new Set<string>([profileExtensionName(ref.profile)]);
+					if (profile.codemode?.enabled === true) extensionNames.add("codemode");
+					for (const admittedId of admission.admittedFacets) {
+						extensionNames.add(profileFacetName(admittedId));
+					}
+					agent.extensions = [...extensionNames].filter((n) => Boolean(registry.extension(n)));
+					if (!opts.admitted) {
+						const removedTools = agentFacetSource(facet).definition.tools.map((t) => t.name);
+						agent.modelTools = mergeModelToolsAdd(agent.modelTools, [], removedTools);
+					}
+				});
+				// Incarnation remains stable across session-level opt-in facet admission!
+				return Object.freeze({ ...ref });
+			},
 			waitForIdle: async () => {
 				this.#managedReady();
 				// This is an explicit progress-enabling command, unlike cold metadata/history reads.
@@ -5656,6 +5813,10 @@ export class DurableAdapter {
 				this.#managed!.closed = true;
 				for (const unsubscribe of this.#facetSubscriptions.splice(0)) unsubscribe();
 				await this.#harness.close(BACKGROUND_CONTEXT);
+				if (this.#codemodeSandbox) {
+					await this.#codemodeSandbox.close();
+					this.#codemodeSandbox = undefined;
+				}
 				await Promise.all([...this.#routes.values()].map((route) => route.#closeExecution()));
 				await this.#database?.close();
 				this.#managed!.unsubscribe?.();
@@ -5663,6 +5824,92 @@ export class DurableAdapter {
 			},
 		});
 	}
+	async #executeToolSearch(
+		convId: ConversationId,
+		query: string,
+		limit: number,
+	): Promise<{ output: { type: "text"; text: string }[]; isError?: boolean }> {
+		const managed = this.#managed;
+		const profileId =
+			(managed &&
+				Object.values(managed.state.resources).find((r) => r.conversationId === String(convId))
+					?.profile) ??
+			"default";
+		const profileOpts = managed?.profiles.get(profileId) ?? this.#options;
+		const snapshotAdmission = await this.#harness.snapshot(
+			ConversationAdmissionDoc,
+			convId,
+			BACKGROUND_CONTEXT,
+		);
+		const capturedEpoch = snapshotAdmission?.epoch ?? 0;
+		const admittedSet = new Set(snapshotAdmission?.admittedFacets ?? []);
+		const candidates: DeferredToolCandidate[] = [];
+		for (const tool of profileOpts.tools ?? []) {
+			if (tool.deferred === true) {
+				candidates.push({
+					name: tool.name,
+					description: tool.description,
+					facetId: null,
+					isOptInFacet: false,
+					capturedHostGeneration: null,
+				});
+			}
+		}
+		for (const facet of managed?.agentFacets ?? []) {
+			if (!facet.profiles.includes(profileId)) continue;
+			const status = facet.status();
+			if (status.phase !== "ready") continue;
+			const def = agentFacetSource(facet).definition;
+			const isOptIn = (def.defaultAdmission ?? "enabled") === "opt-in";
+			if (isOptIn && !admittedSet.has(def.id)) continue;
+			for (const tool of def.tools) {
+				if (tool.deferred === true) {
+					candidates.push({
+						name: tool.name,
+						description: tool.description,
+						facetId: def.id,
+						isOptInFacet: isOptIn,
+						capturedHostGeneration: status.generation,
+					});
+				}
+			}
+		}
+		const matched = searchDeferredToolCandidates(candidates, query, limit);
+		if (!matched.length) {
+			return { output: [{ type: "text", text: "No matching deferred tools found." }] };
+		}
+		// Atomic end-of-search commit with dual-layer CAS (session epoch + host facet generation).
+		const casResult = await this.#persist(async (tx) => {
+			const liveAdmission = await tx.doc(ConversationAdmissionDoc, convId);
+			const checked = validateDeferredToolAdmissionCas({
+				capturedEpoch,
+				currentEpoch: liveAdmission.epoch,
+				currentAdmittedFacets: new Set(liveAdmission.admittedFacets),
+				candidates: matched,
+				liveHostFacetStatus: (facetId) =>
+					managed?.agentFacets.find((f) => f.id === facetId)?.status(),
+			});
+			if (!checked.ok) return checked;
+			const agent = await tx.doc(AgentDoc, convId);
+			agent.modelTools = mergeModelToolsAdd(agent.modelTools, checked.verifiedNames);
+			return checked;
+		});
+		if (!casResult.ok) {
+			return {
+				isError: true,
+				output: [{ type: "text", text: casResult.reason }],
+			};
+		}
+		return {
+			output: [
+				{
+					type: "text",
+					text: `Loaded deferred tools: ${casResult.verifiedNames.join(", ")}`,
+				},
+			],
+		};
+	}
+
 	async #readConversation(
 		rawRef: ConversationRef,
 		check: () => void,

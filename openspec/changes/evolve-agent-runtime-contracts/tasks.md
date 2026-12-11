@@ -9,7 +9,7 @@
 - [x] 完成 `AgentRouter/gpt-6.2-astra:xhigh` `reviewer` subagent 基线规范签核与显式刷新原语签核（Pass，基线签核 Run `217a831d-5952-497b-ad9f-ca55c5b0a00b`；显式刷新与单槽单飞签核 Run `e63ba155-e1e6-46cf-b849-232e86cebb7b`）。
 - [x] 完成 `AgentRouter/gpt-6.2-astra:xhigh` `reviewer` subagent 对移除 65536 硬上限与清理过度 `fail-closed` 增量的最终签核（Pass，项 2–7 签核 Run `8123ff1d-4112-4107-92e3-c5ea74f12908`，项 1 补全 `pocket-workspace.ts:1210` 后最终签核 Run `28eb5805-411a-4101-b245-ee5beb16bc6b`）。
 
-## 分批实施与门禁计划（Batch 1–2 已完成，Batch 3–4 待推进，独立工作分支 → `dev` PR）
+## 分批实施与门禁计划（Batch 1–3 已完成，Batch 4 待推进，独立工作分支 → `dev` PR）
 
 ### Batch 1 — 包内无句柄模块拆解、新增导入门禁与故障域止血（#39.4a + #38.1 + #38.2）
 
@@ -28,10 +28,10 @@
 
 ### Batch 3 — 宿主发布权下的会话级 `opt-in` `AgentFacet`、轮末事务防 ABA 与扩展层封闭 `codemode`（#37）
 
-- [ ] 扩展 `AgentFacetDefinition` 支持 `defaultAdmission?: "enabled" | "opt-in"`（默认 `"enabled"`）、`namespace` 及有界延迟工具容量，并保持宿主全局 `setEnabled` 发布权为前置条件；默认产品组合仅将宿主已发布且 `"enabled"` 的 facet 纳入初始激活集。
-- [ ] 新增经当前授权与原请求身份受控、保持 `ConversationRef.incarnation` 稳定且推进 `facetAdmissionEpoch` 的会话级 `opt-in` facet 增量准入操作：单事务更新 `ComposedProfileDoc` 与 `AgentDoc`，保留其他活跃扩展的 `AgentDoc.modelTools.add`，剔除停用 facet 的已检索工具，并在**实际写入 `addTools` 的同一原子事务**中联合执行会话级 `facetAdmissionEpoch`、会话准入状态与搜索捕获的宿主 `AgentFacet` 发布代次（`generation`）双层 CAS（不透传无条件原生 `control: { addTools }`），拦截“搜索已返回、轮末尚未提交”窗口内的会话级停用再启用与宿主全局 `setEnabled(false) -> setEnabled(true)` 双层 ABA 迟到装配；忙碌态准入合并至下一轮 generation `prepare` 同步为最终有效声明集合。
-- [ ] 在 `packages/agent/package.json` 声明 `@earendil-works/pi-codemode@1.7.0` 生产依赖，通过 `createCodemodeExtension({ sandbox, models: false })` 装配封闭模型工具面的 `codemode`（实际注册表零 `pi.codemode.models.*` 工具），绑定当前批准执行环境的临时写权限控制长输出/图像落盘（只读 profile 禁止落盘），保证内嵌工具调用经父 invocation 与 `"tools"` caller 双重实时重验，在 `Runtime.close()` 确定性等待 Worker 退出回收，并验证 `CodemodeJournalDoc` 崩溃恢复。
-- [ ] 接入 **Codemode Closed-Inference & Smoke Probe**（含注册表零模型工具断言、只读 profile 零落盘，以及搜索返回后/轮末提交前会话级与宿主全局双层 ABA 回归），通过 `npm run check`、`scripts/check-boundaries.mjs --require-dist` 与仓库外 `npm run smoke:package`。
+- [x] 扩展 `AgentFacetDefinition` 支持 `defaultAdmission?: "enabled" | "opt-in"`（默认 `"enabled"`）、`namespace` 及有界延迟工具容量，并保持宿主全局 `setEnabled` 发布权为前置条件；默认产品组合仅将宿主已发布且 `"enabled"` 的 facet 纳入初始激活集。
+- [x] 新增经当前授权与原请求身份受控、保持 `ConversationRef.incarnation` 稳定且推进 `facetAdmissionEpoch` 的会话级 `opt-in` facet 增量准入操作：单事务更新 `ComposedProfileDoc` 与 `AgentDoc`，保留其他活跃扩展的 `AgentDoc.modelTools.add`，剔除停用 facet 的已检索工具，并在**实际写入 `addTools` 的同一原子事务**中联合执行会话级 `facetAdmissionEpoch`、会话准入状态与搜索捕获的宿主 `AgentFacet` 发布代次（`generation`）双层 CAS（不透传无条件原生 `control: { addTools }`），拦截“搜索已返回、轮末尚未提交”窗口内的会话级停用再启用与宿主全局 `setEnabled(false) -> setEnabled(true)` 双层 ABA 迟到装配；忙碌态准入合并至下一轮 generation `prepare` 同步为最终有效声明集合。
+- [x] 在 `packages/agent/package.json` 声明 `@earendil-works/pi-codemode@1.7.0` 生产依赖，通过 `createCodemodeExtension({ sandbox, models: false })` 装配封闭模型工具面的 `codemode`（实际注册表零 `pi.codemode.models.*` 工具），绑定当前批准执行环境的临时写权限控制长输出/图像落盘（只读 profile 禁止落盘），保证内嵌工具调用经父 invocation 与 `"tools"` caller 双重实时重验，在 `Runtime.close()` 确定性等待 Worker 退出回收，并验证 `CodemodeJournalDoc` 崩溃恢复。
+- [x] 接入 **Codemode Closed-Inference & Smoke Probe**（含注册表零模型工具断言、只读 profile 零落盘，以及搜索返回后/轮末提交前会话级与宿主全局双层 ABA 回归），通过 `npm run check`、`scripts/check-boundaries.mjs --require-dist` 与仓库外 `npm run smoke:package`。
 
 ### Batch 4 — 请求级前缀上下文槽、公共区间投影对齐与只读增量观察流（#39.3 + #39.4b）
 
@@ -40,4 +40,4 @@
 - [ ] 配合 #16 共享宿主真实消费路径，落地绑定精确 `ConversationRef`、每次投递同步 read 权限核验与主动撤权/取消信号的有界缓冲隔离只读增量观察流（慢消费者不阻塞执行，空闲态撤权即时清缓冲注销，溢流发送携带进程内 `observationRevision` 的 `resyncRequired` 重同步通知），并修复观察快照与历史预览分页（`durable-adapter.ts:4964, 5098, 5113` 及 `entry-preview.ts:136` 节点预算）在遇到单条超大记录或大参数工具卡时降级为可放进整页预算并可向前翻页的显式截断最小有界预览（仅已发布持久字段附固定原文引用、live/源端丢弃字段标为仅预览且不伪造引用），不再抛出 `MutationDenied` 或节点预算错误阻断界面。
 - [ ] 接入 **Prefix Stability Probe** 与 **Projection × System-Delta & Leading-Baseline Probe**，完成跨仓 `@pakka/dynamite` 投影联调与全套发布门禁。
 
-交付状态区分：Batch 1–2 已在独立工作分支完成实施与门禁验证，Batch 3–4 尚未开始；每批在独立工作分支完成后向 `dev` 提 PR（附 Intent / Mechanism / Verification），未经明确授权不直接向 `dev` 批量集成或向 `main` 发起发布 PR，亦不在产品验收完成前归档本 OpenSpec change。
+交付状态区分：Batch 1–3 已在独立工作分支完成实施与门禁验证，Batch 4 尚未开始；每批在独立工作分支完成后向 `dev` 提 PR（附 Intent / Mechanism / Verification），未经明确授权不直接向 `dev` 批量集成或向 `main` 发起发布 PR，亦不在产品验收完成前归档本 OpenSpec change。
