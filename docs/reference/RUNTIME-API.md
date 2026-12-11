@@ -75,7 +75,7 @@ pakka-webui 保留宿主已有 resolver 作为初始来源，仅全局管理员�
 
 这些文本只装入当前主请求的临时 system sections，不改写 raw Conversation history，也不成为永久重放的 instructions。历史中的用户内容或真实工具结果仍保留原始含义。调用方不会取得 Pi Harness、Conversation、Tx、provider 凭据或可伪造的原生 scope。通过原有公开准备 callback 保留既有的权限、projection、receipt 与配额检查。
 
-> 已采用演进目标（尚未合入 `@pakka/agent@0.7.0`）：后续批次将为 `RuntimeContextSource` 新增可选 `placement?: "durable-prefix" | "ephemeral-tail"` 与 `refresh?: "per-request" | "explicit"`、受控 `refreshContextSources` 刷新端口、`ContextFrame.contextSlots` 只读 UTF-16 长度与摘要，并将预留前异常/超限/前置 `check()` 拒绝收敛为无熔断的 `blocked`（预留后及 `onPayload` 边界仍保留已提交 1 次预留）；在目标版本发布前，现行 `0.7.0` 仍拒绝传入未知的 `placement` 或 `refresh` 字段，详见 [Runtime 与 authority](../state/runtime.md) 与 `openspec/changes/evolve-agent-runtime-contracts/`。
+> 已采用演进目标（尚未合入 `@pakka/agent@0.7.0`）：后续批次将移除 `RuntimeContextSource` 的 65536 字符共享硬上限以及协议层 `submit`、WebUI `input.lookup`（`pocket-workspace.ts` `inputReceipt`）、Catalog 投递与原请求查询的单条 65536 字符硬上限，新增可选 `placement?: "durable-prefix" | "ephemeral-tail"` 与 `refresh?: "per-request" | "explicit"`、受控 `refreshContextSources` 刷新端口、`ContextFrame.contextSlots` 只读 UTF-16 长度与摘要，并将预留前异常/非法返回/前置 `check()` 拒绝收敛为无熔断的 `blocked`（预留后及 `onPayload` 边界仍保留已提交 1 次预留）；在目标版本发布前，现行 `0.7.0` 仍保留 65536 校验并拒绝传入未知的 `placement` 或 `refresh` 字段，详见 [Runtime 与 authority](../state/runtime.md) 与 `openspec/changes/evolve-agent-runtime-contracts/`。
 
 可选 memory 的真实消费见 [`consumer-pocket-memory.mjs`](../../consumer/pocket-memory.mjs)：`createPocketMemory()` 分别提供 `.tools`、`.source` 和 `.attach()`；宿主在 Runtime 里显式选择前两者，并在首次工作前绑定受控服务。只安装 Backend/Client/WebUI 不会自动安装工具或来源。项目范围、人类审批与恢复语义见 [WebUI 开发契约](../development/WEBUI-DEVELOPMENT.md)。
 

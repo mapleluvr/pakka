@@ -6,12 +6,13 @@
 
 `@pakka/agent` SHALL 将经证明零未确认副作用的请求准备拒绝、纯只读执行操作失败、由驱动显式证明尚未产生变更的前置拒绝以及子进程与输出 spill 完整结算后的观察回调异常，与未知持久化提交或未知变更性外部副作用隔离在不同的故障域中。
 
-#### Scenario: 预留前上下文源异常、超限或前置拒绝保持 Host 可用且零预留
+#### Scenario: 预留前上下文源异常或前置拒绝保持 Host 可用且零预留，移除 65536 文本硬上限
 
-- **WHEN** 主请求在提交 `#reserveAttempt("primary")` 之前调用 `RuntimeContextSource.render()` 抛出异常、返回非法结构、单次主请求内累计非空文本超过 65536 个 UTF-16 code units，或前置同步 `check()` 拒绝
+- **WHEN** 主请求在提交 `#reserveAttempt("primary")` 之前调用 `RuntimeContextSource.render()` 抛出异常、返回非法结构或异步 `check`，或前置同步 `check()` 拒绝
 - **THEN** 本次 generation MUST 以被拦截（`blocked`）结算且不发起 provider HTTP 请求
 - **AND** 本次请求 MUST 不提交主要推理 attempt 预留
 - **AND** 所属 `Host` 与 Session MUST 保持 `ready`，idle 后可接受新的有效输入或配置修正
+- **AND** `RuntimeContextSource` 累计文本以及协议层 `submit`、WebUI `input.lookup`（`pocket-workspace.ts:1210` `inputReceipt`）、Catalog 投递与原请求查询的单条文本 MUST 不受写死的 65536 字符硬上限拒绝（超 65536 字符的合法上下文贡献与长文本投递 MUST 正常受理，并经产品 `submit → input.lookup` 与 Catalog 原身份查回一致，MAS `inform` 自身预算与富工具 `tool-output-limits-v1` 默认表维持不变）
 
 #### Scenario: 预留后 onPayload 边界 check 拒绝阻止派发并保留已提交预留
 
@@ -25,6 +26,14 @@
 - **WHEN** 合作工具经 `executionFor(scope)` 调用纯只读方法失败，或调用单步变更方法返回携带 `effectState: "none"` 证明的前置确定性拒绝，或在子进程已退出且输出 spill 完整结算后调用方输出观察回调抛出异常
 - **THEN** 运行时 MUST 向调用工具返回 `ok: false` 结构化错误封套并保持 `Host` `ready`
 - **AND** 多步建父目录后写文件失败、已打开写入中途失败、未附带 `effectState: "none"` 证明的变更错误、未结算 `callback_error`、`cleanup()` 失联、策略投影协议损坏与未确认 Durable 存储提交 MUST 继续触发 `Host.markFailed` 或整条 Session 关闭
+
+#### Scenario: 未转交前置失败、白名单结构化 onReport、无副作用任务终止与逐次门禁流式重试
+
+- **WHEN** `prompt`/`steer`/`followUp`/`branch` 在尚未转交持久化前发生模型不可用或前置校验失败、只读缓存刷新遇到已分类瞬态读错、`onReport` 收到结构化 `Report`、原生任务以 `faulted`/`orphaned` 终态结束，或流式传输在产生不可逆输出前遇到瞬态网络/429/5xx 抖动
+- **THEN** 未转交持久化的提交/排队/分支前置失败 MUST 按原请求身份结算为明确拒绝且 MUST NOT 触发 `#failSession`（生命周期切换不强置 `ready`）；已分类瞬态只读缓存错误 MUST 不直接熔断（日志完整性校验失败仍按失败域关闭，且未刷新成功前 MUST NOT 使用过期缓存继续派发）；已进入持久提交或 `sub.wait()` 后结果无法确认时 MUST 仍保持 `unknown` 并按所属失败域关闭
+- **AND** 全局 `onReport` MUST 按结构化 `Report.kind` 与可验证单会话归属白名单隔离：仅明确携带有效 `conversationId` 且已证不涉共享状态的局部故障可隔离于该条 Conversation，`storage_failed`、缺省归属字段的 `extension_error`、`listener_error` 以及任何无法排除共享影响的未分类扩展故障 MUST 继续调用 `#failSession` 关闭所属 Session
+- **AND** `faulted`/`orphaned` 任务终态 MUST 按任务、调用与持久回执核对：仅在已证无未决变更性副作用且无未确认持久化时结算对应任务/工具槽的明确失败记录，MUST NOT 覆盖已确认的输入提交或答案（`busy`/`ready` 由实际活跃 run 决定）；存在未确认写入、工具效果、清理所有权或 `unknown` 结算分支时 MUST 仍关闭所属失败域
+- **AND** 底层流式瞬态重试 MUST 仅在每次实际 HTTP 重发前均重验当前授权、`AbortSignal`、尚未产生不可逆输出并取得独立 `RuntimeLimits` 预算预留的传输组合中启用（429 后撤权或预算耗尽时 MUST 零第 2 次 HTTP）；无法逐次重发门禁的 provider MUST 保持 `maxRetries: 0`，且原生 generation retry、`compaction.enabled: false` 与禁止自动重放 `"unsafe"` 工具均 MUST 保持
 
 ### Requirement: 先于恢复写入、按 Profile 归属的结构化安全批准边界与兼容声明重开
 
@@ -109,3 +118,4 @@
 - **THEN** 每次推送不可变冻结增量事件（文本/思考 delta、工具调用与 `codemode` 嵌套进度）前均 MUST 同步复查当前 `read` 权限
 - **AND** 即使会话处于空闲状态，收到撤权、取消信号、`incarnation` 轮换、会话停止或 `Runtime.close()` 时，运行时 MUST 立即清空缓冲队列并同步注销订阅
 - **AND** 当慢消费者导致有界缓冲溢出时，运行时 MUST 保持有界缓冲隔离使慢消费者不阻塞模型执行路径，并向消费者发送携带当前进程内 `observationRevision` 的 `resyncRequired` 事件以触发权威快照重同步
+- **AND** 当观察快照或历史预览分页遇到超出单页/快照字节或访问节点预算的单条记录或大参数工具卡时，运行时 MUST 降级为连同游标可落入整页 `maxBytes` 预算并可向前翻页的显式截断最小有界预览摘要，MUST NOT 整体拒绝观察或阻断翻页；仅已发布且版本匹配的持久字段附带固定原文按需读取引用（不放松原文读取授权），未发布 live 参数或源端已丢弃输出 MUST 标为仅预览/源端已截断且 MUST NOT 伪造原文引用

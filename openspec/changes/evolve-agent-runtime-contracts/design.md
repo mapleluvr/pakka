@@ -40,19 +40,30 @@
 - 将 `packages/agent/src/durable-adapter.ts` 维持为 `@pakka/agent` 内唯一持有 `@earendil-works/pi-durable` **运行时值导入与可变句柄**的适配壳，将不接触任何原生可变句柄的纯计算、冻结 DTO 校验与状态机决策抽入 `packages/agent/src/internal/`：
   1. `internal/approval-descriptor.ts`：按 profile 归属的 `ProfileApprovalDescriptor` 规范化、安全边界比对、`declarationDigest` 计算与逐项可证明的旧库升级判定；
   2. `internal/execution-errors.ts`：执行环境错误分级（只读 / 显式 `effectState: "none"` 前置拒绝 / 结算后回调异常 / 未知副作用）；
-  3. `internal/context-envelope.ts`：`durable-prefix` / `ephemeral-tail` 请求级前导合并算法、单次主请求 65536 code-unit 预算计量与 `ContextFrame.contextSlots` 摘要生成；
+  3. `internal/context-envelope.ts`：`durable-prefix` / `ephemeral-tail` 请求级前导合并算法、单槽单飞刷新状态机与 `ContextFrame.contextSlots` 摘要生成；
   4. `internal/tool-contract.ts`：工具声明校验、四维上限检查、`structuredOutputSchema` 校验与 `WeakMap<ToolInvocationScope, FrozenToolInvocation>` 归因辅助；
   5. `internal/observation-buffer.ts`：有界观察队列、慢消费者 `resyncRequired` 状态机与事件冻结拷贝。
 - **Batch 1 新增静态边界门禁**：现有 `scripts/check-boundaries.mjs` 尚未按文件限制 `@earendil-works/pi-durable` 导入（基线 `conversation-preview.ts`、`entry-preview.ts` 含只读 `import type`）。Batch 1 在 `scripts/check-boundaries.mjs` 中新增规则：
   - `packages/agent/package.json` `exports` 仅允许暴露根导出 `"."`；
   - `packages/agent/src/` 中除 `durable-adapter.ts` 外，禁止任何对 `@earendil-works/pi-durable` 的运行时值导入或动态导入；只读 `import type` 仅允许登记在显式白名单文件中（不含 `src/internal/*`）。
 
-### D2. 故障域收敛与 `Host.markFailed` 边界（#38.1 + #38.2）
+### D2. 故障域收敛、可用性去硬限与 `Host.markFailed` 边界（#38.1 + #38.2）
 
+- **移除早期硬编码文本长度上限**：
+  - 移除 `RuntimeContextSource` 的写死 65536 UTF-16 code units 共享总上限（`durable-adapter.ts:4360`），窗口与字节预算交由模型与下游策略投影器按需管理（保留 MAS `inform` 自身 `maxContextCharacters` 预算与富工具 `tool-output-limits-v1` 默认表）；
+  - 移除 Catalog 投递（`durable-adapter.ts:6917`）、Catalog 原请求查询（`durable-adapter.ts:6206`）、协议层 `submit`（`packages/protocol/src/pocket.ts:1356–1364`）以及 WebUI 原请求查询 `inputReceipt`（`apps/server/src/pocket-workspace.ts:1210`，由 `apps/webui/src/webui-services.ts:193–196` `input.lookup` 调用）的单条 65536 字符硬拒绝（注：`packages/agent/src/host.ts:386–390` 的 `Client.submit` 本身无此限制），保留基础类型与非空合法性校验，使产品端 `submit → input.lookup` 与 SDK/Catalog 全链路支持长日志、长文档与长代码片段并可按原身份查回。
 - **请求准备两阶段结算边界**：
-  - **预留前阶段**（执行于 `#reserveAttempt("primary")` 之前）：`RuntimeContextSource.render()` 抛错、返回非法结构或异步 `check`、单次主请求累计非空文本超过 65536 UTF-16 code units，或前置 `check()` 抛出拒绝时，立即以原生 `{ block: reason }` 结算本次 generation，**零 attempt 预留、零 HTTP 派发**，`Host` 与所属 Session 保持 `ready`。
+  - **预留前阶段**（执行于 `#reserveAttempt("primary")` 之前）：`RuntimeContextSource.render()` 抛错、返回非法结构或异步 `check`，或前置 `check()` 抛出拒绝时，立即以原生 `{ block: reason }` 结算本次 generation，**零 attempt 预留、零 HTTP 派发**，`Host` 与所属 Session 保持 `ready`。
   - **预留后阶段**（`#reserveAttempt("primary")` 已提交，含异步凭据解析后的 `onPayload` 边界）：此时 `check()` 抛错仍按 `blocked` 阻止实际 HTTP 派发，**已提交的 1 次 attempt 预留按既有预算契约保留不退还**，`Host` 与所属 Session 保持 `ready`。
-  - **失败关闭维持项**：策略投影协议损坏（非法 `entryId`、跨越受保护锚点、破坏前导基线）、未确认 Durable 存储读写或预留提交未知、以及未分类 `runtime.report` 继续沿原有失败域关闭 `Host` 或整条 Session。
+- **提交/排队/分支前置异常、只读刷新、`onReport` 分级、任务终态与受控流式重试**：
+  - **未转交提交/排队/分支前置失败与只读刷新**：
+    - `prompt` / `steer` / `followUp` 在**尚未转交 `conversation.submit()` 持久化之前**的前置失败（包括显式检查 `#prepareModels()` 返回 `"unavailable"`、前置参数/模型配置不可用、或生命周期切换导致 `!canStart()`），按原 `requestId` 结算为明确的未转交拒绝（使 `host.ts:439–449` 已发出的 `queued` 回执可被确定性观测，生命周期切换绝不强置 `ready`），绝不连坐 `#failSession`；一旦进入 `conversation.submit()`、`abortSubmission()` 或 `sub.wait()`（`durable-adapter.ts:8074`）之后且持久化结果无法确认，仍保持 `unknown` 并按所属失败域关闭。
+    - `branch()` 在 `fork` 持久提交前的前置校验失败必须使分支拒绝显式可见且不连坐 `#failSession`（禁止在未确认前置合法性前静默轮换分支身份并吞掉错误）。
+    - `#refreshCacheOnce()` 仅对**已分类的瞬态只读错误**降级为标记读缓存过期/返回可重试错误，**绝不吞掉 `durable-adapter.ts:7361–7365, 7386–7393` 的日志完整性校验失败**（损坏/篡改仍按所属失败域关闭），且在读缓存未刷新成功前**绝不用过期缓存继续派发**。
+  - **全局 `onReport` 按结构化 `Report.kind` 与可验证归属白名单隔离**：对齐主规 `openspec/specs/conversation-runtime/spec.md:42–49` 与 `pi-durable/dist/types.d.ts:165–175`，默认失败关闭、白名单局部隔离——**仅当** `Report` 具有结构化 `Report.kind` 且携带**可验证的单条 Conversation 归属**（例如 `extension_error` 明确携带有效 `conversationId` 且已证不涉及共享存储或宿主状态）时，才将故障隔离于该条 Conversation；`storage_failed`、缺省 `.conversationId` 的 `extension_error`、无归属字段的 `listener_error`，以及任何无法排除共享影响的未分类扩展故障，**必须继续调用 `#failSession` 关闭所属 Session**（绝不把“不是 `storage_failed`”当作局部性证明）。
+  - **任务终态 `faulted` / `orphaned` 按任务/调用/回执核对**：对齐 `pi-durable/dist/harness/live.js:215–222, 236–249`，终态本身不证明外部效果且不与 `Host` 强行回到空闲绑定——按任务类型、工具调用与持久回执核对：已证无未决变更性外部副作用且无未确认持久化时，仅结算对应任务或工具槽的明确失败/中断记录（绝不覆盖已确认的输入提交或已生成的答案；`busy`/`ready` 由实际活跃 run 决定，子工具终态只结束工具槽而不强切父 run 状态）；存在未确认写入、未确认变更性工具效果、未确认 `cleanup()` 所有权，或 `durable-adapter.ts:8083–8099` 无法核验结果的 `unknown` 分支时，仍保留 `unknown` 并按所属失败域关闭。
+  - **逐次门禁的受控有界流式瞬态重试**：实测确认固定版 `pi-ai@1.7.0` 将 `onPayload` 放在 `stream.maxRetries` 循环之外，**禁止**仅靠调大 `stream.maxRetries` 开启无门禁重试。启用受控有界流式瞬态网络/429/5xx 重试的硬前置条件为：**每次实际 HTTP 重发之前**均须重新同步核验当前授权、`AbortSignal` 与“尚未产生不可逆输出”，并取得独立 `RuntimeLimits` 预算预留；**对无法提供逐次重发前授权与预算门禁的 provider/传输组合，必须保持 `maxRetries: 0`（零重试）**。同时保持原生 generation retry 关闭、`compaction.enabled: false` 与禁止自动重放 `"unsafe"` 工具。
+  - **失败关闭维持项**：策略投影协议损坏（非法 `entryId`、跨越受保护锚点、破坏前导基线）、未确认 Durable 存储提交或预留提交未知、无归属/未分类扩展故障与 `storage_failed`、日志完整性校验失败以及未确认变更性外部副作用继续沿原有失败域关闭 `Host` 或整条 Session。
 - **执行环境双维错误收敛**：
   - 仅在以下三类情形返回 `ok: false` 结构化错误封套并保持 `Host` `ready`：
     1. **纯只读操作失败**：`readFile`、`stat`、`listDir`、`readChunk` 等无文件系统变更原语的错误；
@@ -120,7 +131,7 @@
   - `durable-prefix` 与 `ephemeral-tail` **统一在 `beforeRequest` 请求信封阶段组装，绝不写入 `EntryArchive`**：
     - `durable-prefix` 来源按稳定 `id` 字典序与固定时间戳合入当次请求前导 `system` 消息的宿主前缀分区。**宿主保证**：只要各 `durable-prefix` 来源返回的 `text` 与有效作用域未变，宿主前缀分区跨轮逐字节恒等；当来源撤权、切换 `cwd` 或返回 `text: null` 时，原文本从当次待发请求中完整移除（对 `supportsMidConvoSystemMessages` 为 `true` 与 `false` 两种 provider 均成立）。
     - **provider 载荷差异边界**：在 `supportsMidConvoSystemMessages: true` 的 provider 上，前导 `system` 消息独立于尾部 `ephemeral-tail`；在 `supportsMidConvoSystemMessages: false` 的 provider 上，`pi-ai` 的 `resolveTranscript` 会将尾部 `ephemeral-tail` 折入首条系统消息，因此完整首条消息是否恒等取决于是否存在变化的尾部槽位。实际 provider 缓存命中率作为 provider 侧观测指标，不作为宿主的无条件硬承诺。
-    - 单次主请求内两种槽位合计受 65536 UTF-16 code units 共享总预算约束，并在 `beforeRequest` 与 `onPayload` 边界执行同步 `check()`。
+    - 两种槽位不再受写死的 65536 UTF-16 code units 共享硬上限约束，并在 `beforeRequest` 与 `onPayload` 边界执行同步 `check()`。
   - **通用显式刷新原语（`refresh?: "per-request" | "explicit"` 与受控 `refreshContextSources`）**：
     - `RuntimeContextSource` 新增可选 `refresh?: "per-request" | "explicit"`（默认 `"per-request"`）。声明 `"explicit"` 的来源在进程内内存中按精确键 `(sessionId, conversationId, incarnation, cwd, skillsKey, sourceId)` 缓存最近一次成功渲染的不可变快照与对应的同步 `check()` 门禁（**绝不写入 `EntryArchive` 或数据库**；Runtime 重开后首次主请求重新按当前授权 `render()`）。其中 `skillsKey` 必须区分缺省（`skills === undefined`，表示全部 skills）与显式空数组（`skills: []`，表示不选任何 skill），采用无歧义规范编码（如 `"*"` vs 排序去重 JSON 数组）。
     - **失效边界与发现时机**：宿主可直接观测的作用域与生命周期变更（`cwd` 变化、`skillsKey` 变化、`incarnation` 轮换、Conversation 停止/dispose 或 `Runtime.close()`）即时清除对应内存快照；来源内部授权撤销由于通过同步 `check()` 暴露而非推送事件，在下一次使用前（主请求 `beforeRequest`、`onPayload` 边界或 `eager` 预热检查）执行 `check()` 时立即发现、清除该快照并阻止派发（若来源需防止“撤权后再授权”复活旧快照，应将其 `check()` 绑定到单调不可复活的授权代次）。
@@ -130,7 +141,7 @@
       - **唯一所有权发布与清除**：异步 `render()` 完成后，仅当目标槽位仍精确处于 `filling(expectedEpoch, fillId)` 且六元键未变时才可转态为 `ready(expectedEpoch, fillId, snapshot)`，否则丢弃迟到结果绝不覆盖；失败方仅当目标槽位仍精确处于 `filling(expectedEpoch, fillId)` 时将其清回 `empty`，**绝不覆盖或删除已处于 `ready(...)` 的快照或属于其他 `epoch`/`fillId` 的槽位**。
     - **受控管理端口 `refreshContextSources(ref, options?)`**：支持可选 `sourceIds?: readonly string[]`、`eager?: boolean`（默认 `false`）以及工具调用触发时的存活 `invocation?: ToolInvocationScope`。调用时先校验当前授权、精确 `ConversationRef`（工具触发时另校验存活 `invocation` 绑定同一 `ConversationRef`）与目标集合合法性：省略 `sourceIds` 时默认作用于当前 profile 已批准且声明 `refresh: "explicit"` 的全部上下文源；显式传入未知、未获准或声明为 `refresh: "per-request"` 的 `sourceId` 时直接拒绝。操作**不轮换 `ConversationRef.incarnation`**，支持空闲态与忙碌态（含工具执行期间）调用且绝不干扰在飞 HTTP 请求，按模式确定性执行：
       - **`eager: false`（懒刷新，默认）**：原子清除目标 `sourceIds` 槽位至 `empty` 并递增 `contextRefreshEpoch`；下一次主请求 `beforeRequest` 因缓存缺失登记新 `fillId` 重新执行 `render()` 并按 `(epoch, fillId)` 独占所有权发布新快照。
-      - **`eager: true`（预热刷新）**：原子清除目标 `sourceIds` 旧槽位、递增 `contextRefreshEpoch` 至 `E` 并将槽位转入 `filling(E, F_eager)`，随后执行 `render()` 并校验单次主请求 65536 预算与来源 `check()`；在异步等待结束后、发布快照及返回摘要**之前**，必须重新同步校验调用者当前授权、精确 `ConversationRef`（及工具触发时的存活 `invocation`）与来源 `check()`；全部通过且槽位仍为 `filling(E, F_eager)` 时，原子转态为 `ready(E, F_eager, snapshot)` 并返回冻结的 `{ refreshed: readonly { sourceId, changed, lengthUtf16, digest }[] }`——**下一次主请求直接复用该已预热快照（不再重复调用 `render()`，仅同步复查 `check()` 授权）**；若预热失败、等待后失权或被更新代次取代，仅在槽位仍为 `filling(E, F_eager)` 时清回 `empty`（绝不回退旧快照，绝不删改其他 `epoch`/`fillId` 或 `ready` 快照），返回结构化错误且不触发 `Host.markFailed`。
+      - **`eager: true`（预热刷新）**：原子清除目标 `sourceIds` 旧槽位、递增 `contextRefreshEpoch` 至 `E` 并将槽位转入 `filling(E, F_eager)`，随后执行 `render()` 并校验返回结构与来源 `check()`；在异步等待结束后、发布快照及返回摘要**之前**，必须重新同步校验调用者当前授权、精确 `ConversationRef`（及工具触发时的存活 `invocation`）与来源 `check()`；全部通过且槽位仍为 `filling(E, F_eager)` 时，原子转态为 `ready(E, F_eager, snapshot)` 并返回冻结的 `{ refreshed: readonly { sourceId, changed, lengthUtf16, digest }[] }`——**下一次主请求直接复用该已预热快照（不再重复调用 `render()`，仅同步复查 `check()` 授权）**；若预热失败、等待后失权或被更新代次取代，仅在槽位仍为 `filling(E, F_eager)` 时清回 `empty`（绝不回退旧快照，绝不删改其他 `epoch`/`fillId` 或 `ready` 快照），返回结构化错误且不触发 `Host.markFailed`。
     - 下游自由装配：`apps/webui/src/product-runtime.ts` 与 `product-resources.ts` 将 `localResources` 迁入 `placement: "durable-prefix"` + `refresh: "explicit"`（保留 `product-resources.ts:53-58` 的 `render()` I/O 取消检查，解除 `:89` 返回 `check` 对单次 `render` `signal` 的捕获），供 `pakka-gui` 通过 Slash Command 或配合 `tool_search` 的 `deferred: true` 工具按需重载（例如高频修订 `AGENTS.md` / `SKILL.md` 期间保持前缀缓存稳定，修订完成后显式触发重载），也可由下游投影策略在纪元切换点合并刷新。
   - `ContextFrame.contextSlots` 向持有 `real_context.write` 的策略投影器暴露只读摘要（`id`、`placement`、`refresh`、UTF-16 code units 长度、内容 SHA-256 指纹），不含私密原文或可变句柄。
 - **公共区间契约（对齐原生 `context.js` 与 `SourceJob` / `STRATEGY-API.md`）**：
@@ -143,19 +154,20 @@
 
 ### D7. 面向共享宿主的只读增量观察流（#39.4b）
 
-- 面向 #16 等低延迟共享宿主（WebUI/TUI）提供绑定精确 `ConversationRef` 的只读增量观察流订阅入口：
+- 面向 #16 等低延迟共享宿主（WebUI/TUI）提供绑定精确 `ConversationRef` 的只读增量观察流订阅入口，并消除只读观察与预览页的单条超大硬拒：
   - 每次派发不可变冻结事件前均同步复查当前 `read` 权限，并接受宿主/调用方传入的主动撤权或取消信号（`AbortSignal` 或撤权回调句柄）；即使会话处于空闲态，收到撤权、取消、`incarnation` 轮换、会话停止或 `Runtime.close()` 信号时，立即清空缓冲队列并同步注销订阅。
   - 慢消费者通过固定有界缓冲区隔离于模型执行与持久化关键路径之外（慢消费者绝不阻塞执行）；缓冲溢出时发送携带当前权威进程内 `observationRevision` 的 `resyncRequired` 事件引导从权威快照重同步。
+  - 观察快照与历史预览分页（`durable-adapter.ts:4964, 5098, 5113` 及 `entry-preview.ts:136` 节点预算）遇到超出字节或访问节点预算的单条记录或大参数工具卡时，不再抛出 `MutationDenied` 或节点预算错误阻断观察/翻页，而是降级为**确保连同游标必能落入整页 `maxBytes` 预算并可向前翻页**的显式截断最小有界预览摘要：仅对**已发布且版本匹配的持久字段**附带固定原文按需读取引用（不放松原文读取授权）；对**未发布的 live 参数或源端已丢弃的输出**明确标注“仅预览 / 源端已截断”，绝不伪造固定原文引用（保持与 `docs/state/conversation-observation.md:23–25` 一致）。
 
 ### D8. 架构适应度函数（Architectural Fitness Functions）
 
 以下五组契约探针作为默认运行测试纳入 `packages/agent/test/` 与 `scripts/test-selection.mjs`：
 
-1. **Fault-Domain Confinement Probe**（Batch 1）：覆盖预留前上下文源抛错/超限/前置拒绝（零预留、零 HTTP、`Host` 保持 `ready`）、预留后 `onPayload` `check()` 拒绝（保 1 次预留、零 HTTP、`Host` 保持 `ready`）、纯只读与 `effectState: "none"` 单步拒绝、进程/spill 结算后 `callback_error`，对照多步写入中途失败与未确认存储失败触发 `Host.markFailed`。
+1. **Fault-Domain Confinement Probe**（Batch 1）：覆盖超 65536 字符上下文源以及产品端 `submit → input.lookup`（经 `pocket-workspace.ts:1210`）与 Catalog 投递长文本按原身份查回正常放行、预留前上下文源抛错/非法返回/前置拒绝（零预留、零 HTTP、`Host` 保持 `ready`）、预留后 `onPayload` `check()` 拒绝（保 1 次预留、零 HTTP、`Host` 保持 `ready`）、未转交提交/排队/分支前置失败按原请求身份结算且不连坐 `#failSession`（含生命周期切换不强置 `ready`）、已分类瞬态只读刷新不熔断（对照日志完整性失败仍关闭且过期缓存禁派发）、`onReport` 结构化白名单隔离（对照 `storage_failed`、缺省 `conversationId` 的 `extension_error` 与 `listener_error` 仍关闭 Session）、`faulted`/`orphaned` 任务按调用/回执核对且不覆盖已确认答案（含子工具终态保持父 run `busy` 与 `adapter:8083–8099` `unknown` 分支）、受控流式瞬态重试正负例（**含 429 后撤权或剩余预算仅剩 1 时零第 2 次 HTTP，以及无法逐次门禁的 provider 保持零重试**）、纯只读与 `effectState: "none"` 单步拒绝、进程/spill 结算后 `callback_error`，对照多步写入中途失败与未知持久提交继续触发 `Host.markFailed` / `#failSession`。
 2. **Schema Evolution Reopen Probe**（Batch 2）：覆盖在 `pi-durable` 零恢复写入前拒绝安全边界漂移（含**未引用但继续保留的既有 profile** 的 `cwd` / `powershellPrograms` 变更、按 profile 归属的模型访问模式/固定目的地、含 `inference.configured.policies` 的辅助推理政策、`replay` 放宽、`callers` 扩大、`placement` 或仅 `refresh` 变更、新增越界目录根、旧 managed 库不可证明项（如非空 `inference.configured.policies` 或无显式 `@cwdRoots`）），以及旧单 Host 正例/负例对照（`provenance.json` 匹配且当次 bootstrap 传入 configured 辅助推理政策时允许作为当次授权重开且绝不写入历史批准；`provenance.json` 不匹配或启用新版扩展权限能力时拒绝），对照兼容声明更新零模型零工具常规重开并落审计，以及重构后 `migrateRuntimeProfiles` 只读预览（含 `旧结构化值不可证明 -> 拟批准值` 差异与摘要绑定、以及删除未引用 profile 时对已存 Conversation 模型可重绑性的阻止检查）、独占确认与禁止迁移边界。
 3. **Codemode Closed-Inference & Smoke Probe**（Batch 3）：直接断言扩展注册表中不存在 `pi.codemode.models.*` 工具、只读 profile 零沙箱落盘、宿主全局发布权生效、会话级 `opt-in` facet 启停保持 `incarnation` 稳定，并在**搜索已返回、轮末尚未提交**窗口分别覆盖两类 ABA（会话级停用→再启用；以及宿主全局 `setEnabled(false)` → `setEnabled(true)` 导致 `generation` 轮换）均被写入事务双层 CAS 拦截、内嵌工具双重授权、`Runtime.close()` Worker 退出回收与仓库外 `smoke:package`。
 4. **Prefix Stability Probe**（Batch 4）：分别验收宿主 `durable-prefix` 分区跨轮字节恒等、`supportsMidConvoSystemMessages` 为 `true` 与 `false` 两种 provider 的实际待发载荷差异、撤权/换目录/`text: null` 下两种 provider 均零旧贡献且不污染 `EntryArchive`、`ContextFrame.contextSlots` UTF-16 度量准确性，以及 `refresh: "explicit"` 与 `refreshContextSources` 闭环（高频外部文件变动期间快照固定不变、`skills === undefined` vs `[]` 键隔离、懒刷新与 `eager: true` 预热复用分别验收实际载荷与 `render` 次数、跨代普通 `beforeRequest` 迟到写回与同代交错（预热清槽递增至 `E` 尚未发布时普通 `beforeRequest` 进入，单飞复用预热结果 `A`，且成功预热后的下一次主请求发送 `A` 并产生 `0` 次新增 `render()`）均受单槽单飞与 `(epoch, fillId)` 独占所有权保护、失败方不删改 `ready` 或其他 `fillId`/`epoch` 槽位且不熔断、`eager` 等待后重验调用权与工具 scope、跨轮 `check()` 解耦单次 `render` signal 并在下次使用前发现撤权清除快照阻止派发）。
-5. **Projection × System-Delta & Leading-Baseline Probe**（Batch 4）：覆盖无投影器路径、`status: "disabled"`、`status: "apply"` 与 `SourceJob` 校验，验证前导基线 `pi.system` 排序与原生 `context.js` 一致、`sourceEntryIds` / `targetEntryIds` 不含增量 `pi.system` 但跨段后原序保留未编辑增量，对照经编辑系统条目、`host-summary` 与 `pi.reset` 拒绝跨越；并验证空闲态撤权即时注销与慢消费者 `observationRevision` 重同步。
+5. **Projection × System-Delta & Leading-Baseline Probe**（Batch 4）：覆盖无投影器路径、`status: "disabled"`、`status: "apply"` 与 `SourceJob` 校验，验证前导基线 `pi.system` 排序与原生 `context.js` 一致、`sourceEntryIds` / `targetEntryIds` 不含增量 `pi.system` 但跨段后原序保留未编辑增量，对照经编辑系统条目、`host-summary` 与 `pi.reset` 拒绝跨越；并验证空闲态撤权即时注销、慢消费者 `observationRevision` 重同步，以及单条超大历史/大参数节点（含 `entry-preview.ts:136` 节点超限与 `adapter:5098, 5113` 页字节超限）降级为可放进整页预算且可向前翻页的最小有界预览（已发布持久字段附固定原文引用、live/源端丢弃字段标为仅预览且不伪造引用）。
 
 ## Risks / Trade-offs
 

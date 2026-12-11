@@ -14,7 +14,7 @@ MAS 将同 Session 的 Conversation 注册为成员，并通过当前绑定身�
 
 MAS 区分三类协作语义：`inform` 是无需对方答复的被动信息贡献；`send`/`mas_send` 是要求具体新产物或决定的原生请求；`reply`/`mas_reply` 必须关联真实根请求回执。`mas_ask` 仍仅等待 Generation receipt，不等待业务回答。
 
-`inform` 使用独立 `inform` grant、精确 source/principal/requestId 身份、受限目标 profile、recipient admission 和有限持久容量。记录经公开 RuntimeRecords 提交，不写入目标 transcript、不创建原生 input 或 GenerationTask、不唤醒、不隐式确认。宿主必须显式把 `createMasInformContext().source` 注册为 Runtime `contextSources`，并把同一 context 传给 `createMas`。它只会在精确目标的后续自然请求中作为有界来源标注、不可信上下文贡献；默认最多保留 256 条，最多投影 32 条和 65,536 UTF-16 code units。`maxContextCharacters` 可显式设为 512 至 65,536 之间的较小预算；首尾 framing 标记计入该预算。Runtime 对所有 context sources 合计限制 65,536 code units，没有独立的 per-source 字符上限。投影本身不是消费确认。
+`inform` 使用独立 `inform` grant、精确 source/principal/requestId 身份、受限目标 profile、recipient admission 和有限持久容量。记录经公开 RuntimeRecords 提交，不写入目标 transcript、不创建原生 input 或 GenerationTask、不唤醒、不隐式确认。宿主必须显式把 `createMasInformContext().source` 注册为 Runtime `contextSources`，并把同一 context 传给 `createMas`。它只会在精确目标的后续自然请求中作为有界来源标注、不可信上下文贡献；默认最多保留 256 条，最多投影 32 条和 65,536 UTF-16 code units。`maxContextCharacters` 可显式设为 512 至 65,536 之间的较小预算；首尾 framing 标记计入该预算（MAS `inform` 保留自身有界预算；Runtime 层面不再对所有 context sources 设写死的 65,536 字符总硬上限，见 [Runtime 与 authority](runtime.md)）。投影本身不是消费确认。
 
 公开 `RuntimeContextSource` 只有 `render()` 返回的 text 和同步 dispatch check，没有绑定确切 GenerationTask 的成功结束 callback。因此 inform receipt 只报告 `pending`，语义是持久保留和 at-least-once 投影；成功生成、失败、取消、超时和 unknown 均不声称模型已理解/消费，记录不会因投影或 `mas_ask` 自动清除。宿主未注册 context source 的既有 Runtime 不受影响。
 
