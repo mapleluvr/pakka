@@ -17,6 +17,7 @@ export type EntryBytes = (offset: number, length: number) => Promise<Uint8Array>
 
 const STRING_LIMIT = 4096;
 const PREVIEW_EDGE = 1024;
+export class PreviewCapacityError extends Error {}
 const MAX_NODES = 16384;
 const MAX_DEPTH = 256;
 const pointer = (key: string) => key.replaceAll("~", "~0").replaceAll("/", "~1");
@@ -121,6 +122,9 @@ export async function indexEntryJson(read: EntryBytes, byteLength: number): Prom
 	const stack: Frame[] = [];
 	const spans: EntryContentSpan[] = [];
 	const truncated: string[] = [];
+	// Continue validating the complete JSON stream when a tool argument subtree becomes
+	// too large to materialize. Retain its exact container span for authorized range reads.
+	let argument: { path: string; start: number; nodes: number; clipped: boolean } | undefined;
 	let token: StringToken | ScalarToken | undefined;
 	let root: JsonValue | undefined;
 	let done = false,
@@ -133,7 +137,22 @@ export async function indexEntryJson(read: EntryBytes, byteLength: number): Prom
 		return frame.path + "/" + component;
 	};
 	const put = (value: JsonValue, span: EntryContentSpan): void => {
-		if (++nodes > MAX_NODES) throw new Error("Entry preview node budget exceeded");
+		if (argument) {
+			if (span.path === argument.path) {
+				if (argument.clipped || span.byteLength > 8192) {
+					truncated.push(span.path);
+					value = { preview: "[Tool arguments truncated; original available]" };
+				}
+				argument = undefined;
+			} else if (argument.clipped || ++argument.nodes > 512 || span.offset - argument.start > 8192) {
+				argument.clipped = true;
+				const parent = stack.at(-1);
+				if (!parent) throw new Error("Missing argument container");
+				parent.state = "commaOrEnd";
+				return;
+			}
+		}
+		if (++nodes > MAX_NODES) throw new PreviewCapacityError("Entry preview node budget exceeded");
 		spans.push(span);
 		const frame = stack.at(-1);
 		if (!frame) {
@@ -196,7 +215,7 @@ export async function indexEntryJson(read: EntryBytes, byteLength: number): Prom
 						if (!frame || frame.kind !== "object" || token.buffer.length > STRING_LIMIT)
 							throw new Error("Entry key budget exceeded");
 						if (frame.keys.has(value)) throw new Error("Duplicate entry JSON key");
-						frame.keys.add(value);
+						if (!argument?.clipped) frame.keys.add(value);
 						frame.key = value;
 						frame.state = "colon";
 					} else {
@@ -305,7 +324,9 @@ export async function indexEntryJson(read: EntryBytes, byteLength: number): Prom
 			}
 			const location = path();
 			if (byte === 123 || byte === 91) {
-				if (stack.length >= MAX_DEPTH) throw new Error("Entry preview depth budget exceeded");
+				if (stack.length >= MAX_DEPTH) throw new PreviewCapacityError("Entry preview depth budget exceeded");
+				if (byte === 123 && /^\/model\/\d+\/content\/\d+\/arguments$/.test(location))
+					argument = { path: location, start: at, nodes: 0, clipped: false };
 				stack.push(
 					byte === 123
 						? {

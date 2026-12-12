@@ -98,7 +98,7 @@ test("Runtime budget: missing declared policy cannot be mistaken for a legacy up
 });
 
 // An exact whole-profile equality gate would reject this harmless extension.
-test("Runtime evolution: additional profiles preserve existing identities and cannot replace old definitions", async () => {
+test("Runtime evolution: additional profiles preserve identities across declaration edits and reject destination changes", async () => {
 	const m = await runtimeFixture();
 	let reopened: Runtime | undefined;
 	try {
@@ -122,12 +122,16 @@ test("Runtime evolution: additional profiles preserve existing identities and ca
 		await assert.rejects(
 			createRuntime({
 				...m.config,
-				profiles: [{ id: "research", systemPrompt: "DIFFERENT CAPABILITY" }],
+				profiles: [{ id: "research", model: "different-fixed-model" }],
 				reopenSessionFile: before.sessionFile,
 			}),
 			/profile|mismatch|migration/i,
 		);
-		reopened = await createRuntime({ ...m.config, profiles, reopenSessionFile: before.sessionFile });
+		reopened = await createRuntime({
+			...m.config,
+			profiles: [{ id: "research", systemPrompt: "REVISED INSTRUCTIONS" }],
+			reopenSessionFile: before.sessionFile,
+		});
 		assert.ok(reopened.view().conversations.some((ref) => ref.conversationId === peer.conversationId));
 		assert.equal((await reopened.budgetHistory({}, allow)).items.length, 1);
 		assert.equal(m.f.requests.length, 0);

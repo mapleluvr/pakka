@@ -25,6 +25,9 @@ const core = new Set([
 	"packages/agent/test/fault-domain-confinement.test.ts",
 	"packages/agent/test/schema-evolution-reopen.test.ts",
 	"packages/agent/test/codemode-and-facet-admission.test.ts",
+	"packages/agent/test/request-projection.test.ts",
+	"packages/agent/test/native-models.test.ts",
+	"packages/agent/test/observation-deltas.test.ts",
 ]);
 export function inventory(root) {
 	const scan = (directory) => {

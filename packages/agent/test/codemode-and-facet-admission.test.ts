@@ -128,9 +128,7 @@ test(
 			},
 			undefined,
 			(_payload, n) =>
-				n === 1
-					? { tool: "tool_search", args: { query: "calculator" } }
-					: { text: "LOADED" },
+				n === 1 ? { tool: "tool_search", args: { query: "calculator" } } : { text: "LOADED" },
 		);
 		try {
 			await m.runtime.root().connect("op", ["input.submit"]).submit({ key: "ts1", text: "FIND-CALC" });
@@ -183,6 +181,15 @@ test(
 					: { text: "CM-DONE" },
 		);
 		try {
+			const stop = new AbortController();
+			const stream = m.runtime.observeConversation(m.runtime.view().conversations[0]!, {
+				check: () => {},
+				signal: stop.signal,
+			});
+			const nested = (async () => {
+				for await (const event of stream)
+					if (event.kind === "tool" && event.name === "cm_echo") return event.parentCallId;
+			})();
 			await m.runtime.root().connect("op", ["input.submit"]).submit({ key: "cm1", text: "RUN-CM" });
 			await m.runtime.waitForIdle();
 			const toolsJson = JSON.stringify(m.f.requests[0]?.tools ?? []);
@@ -191,6 +198,8 @@ test(
 			assert.equal(toolsJson.includes("pi.codemode.models."), false);
 			// tools-only tool is NOT offered directly to the model, only callable from codemode.
 			assert.equal(toolsJson.includes('"cm_echo"'), false);
+			stop.abort();
+			assert.ok(await nested, "nested progress carries its parent codemode invocation");
 			assert.equal(nestedCalls, 1);
 			assert.match(JSON.stringify(m.f.requests[1]?.messages ?? []), /ECHO:HELLO-CM/);
 		} finally {

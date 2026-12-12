@@ -119,6 +119,9 @@ export interface RuntimeProfileMigrationOptions {
 	readonly allowPendingWork?: boolean;
 }
 export interface RuntimeProfileMigrationResult {
+	/** Trusted offline comparison. Legacy hashes do not prove the previous structured approval. */
+	readonly currentApproval: import("./internal/approval-descriptor.ts").ProfileApprovalDescriptor | null;
+	readonly targetApproval: import("./internal/approval-descriptor.ts").ProfileApprovalDescriptor;
 	readonly status: "unchanged" | "preview" | "migrated";
 	readonly sessionId: string;
 	readonly storageDir: string;
@@ -235,6 +238,8 @@ export interface ProjectedEntryDTO {
 	readonly sourceEntryId: string;
 	readonly messages: readonly MessageDTO[];
 	readonly boundary: "system" | "host-summary" | null;
+	/** Only an unedited mid-conversation pi.system may be crossed by a replacement. */
+	readonly systemDelta?: boolean;
 	readonly excluded: boolean;
 	/** SHA-256 of exact source, effective messages and relevant edit identities. Not a capability. */
 	readonly fingerprint: string;
@@ -265,7 +270,31 @@ export interface ArtifactSnapshot {
 	readonly version: number;
 	readonly records: readonly JsonValue[];
 }
+export interface ContextSlot {
+	readonly sourceId: string;
+	readonly placement: "durable-prefix" | "ephemeral-tail";
+	readonly refresh: "per-request" | "explicit";
+	readonly utf16Length: number;
+	readonly fingerprint: string;
+}
+export interface ContextRefreshOptions {
+	readonly check: () => void;
+	readonly scope?: ToolInvocationScope;
+	readonly sourceIds?: readonly string[];
+	readonly eager?: boolean;
+	readonly signal?: AbortSignal;
+}
+export type ContextRefreshResult =
+	| {
+			readonly status: "refreshed";
+			readonly sourceIds: readonly string[];
+			readonly slots: readonly ContextSlot[];
+	  }
+	| { readonly status: "failed"; readonly reason: "unavailable" };
+
 export interface ContextFrame {
+	/** Mounted request contributions. Absent outside request projection. */
+	readonly contextSlots?: readonly ContextSlot[];
 	readonly durableSessionId?: string;
 	readonly conversationId?: string;
 	readonly providerSessionId?: string;
@@ -768,6 +797,23 @@ export interface ConversationReadOptions {
 	/** Exclusive committed entry boundary within this exact Conversation reference. */
 	readonly beforeEntryId?: string;
 }
+export type ObservationEvent =
+	| { readonly kind: "text" | "thinking"; readonly index: number; readonly delta: string }
+	| {
+			readonly kind: "tool";
+			readonly callId: string;
+			readonly name: string;
+			readonly status: string;
+			readonly parentCallId?: string;
+			readonly outputPreview?: string;
+	  }
+	| { readonly kind: "changed" }
+	| { readonly kind: "resyncRequired"; readonly observationRevision: number };
+export interface ObservationOptions {
+	readonly check: () => void;
+	readonly signal: AbortSignal;
+	readonly capacity?: number;
+}
 export interface ConversationSnapshot {
 	readonly ref: ConversationRef;
 	/** A committed transcript page, at most 256 entries. No raw native objects or configuration. */
@@ -1129,6 +1175,11 @@ export interface HistoricalEntryContent {
 /** Generic model catalog readiness state; never exposes configuration paths, fragments, or credentials. */
 export type ModelCatalogReadiness = "preparing" | "ready" | "unavailable";
 export interface Runtime {
+	observeConversation(
+		ref: ConversationRef,
+		options: ObservationOptions,
+	): AsyncIterableIterator<ObservationEvent>;
+	refreshContextSources(ref: ConversationRef, options: ContextRefreshOptions): Promise<ContextRefreshResult>;
 	root(): Host;
 	/** Exact archived messages, independent of current projection. Unrecoverable effective versions are refused. */
 	readHistoricalEntry(

@@ -169,6 +169,10 @@ export interface PocketWorkspaceClient {
 		page?: ConversationPreviewOptions,
 		check?: () => void,
 	): Promise<ConversationSnapshot>;
+	observe(
+		ref: ConversationRef,
+		signal: AbortSignal,
+	): AsyncIterableIterator<import("@pakka/agent").ObservationEvent>;
 	observationRevision(ref: ConversationRef): number;
 	readContent(
 		ref: ConversationRef,
@@ -1127,6 +1131,10 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 						};
 					authorize();
 					return publicSnapshot(await runtime.previewConversation(saved, authorize, page), authorize);
+				},
+				observe: (ref: ConversationRef, signal: AbortSignal) => {
+					const saved = structuredClone(ref);
+					return runtime.observeConversation(saved, { signal, check: () => check("read", saved) });
 				},
 				observationRevision: (ref: ConversationRef) => {
 					const saved = structuredClone(ref);

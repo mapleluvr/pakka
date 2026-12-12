@@ -131,7 +131,10 @@ export function applyProjection(frame: ContextFrame, plan: ProjectionPlan): read
 			exitCode: patch.exitCode,
 		};
 	}
-	const visible = entries.filter((entry) => entry.messages.length && !entry.excluded);
+	// Empty protected entries (including an omitted edited system) still separate ranges.
+	const visible = entries.filter((entry) =>
+		entry.boundary ? !entry.systemDelta : entry.messages.length && !entry.excluded,
+	);
 	const selected = new Set<string>();
 	const replacements = new Map<string, MessageDTO>();
 	let lastEnd = -1;
@@ -153,7 +156,7 @@ export function applyProjection(frame: ContextFrame, plan: ProjectionPlan): read
 				(entry, i) =>
 					entry.sourceEntryId !== range.sourceEntryIds[i] ||
 					entry.boundary ||
-					patched.has(entry.sourceEntryId + ":0"),
+					entry.messages.some((_, index) => patched.has(entry.sourceEntryId + ":" + index)),
 			)
 		)
 			throw new Error("Unordered/noncontiguous/protected summary range");

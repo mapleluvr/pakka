@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID, createHash } from "node:crypto";
 import { readFileSync, realpathSync, existsSync, statSync, lstatSync } from "node:fs";
 import { mkdir, writeFile, open, readFile, unlink, mkdtemp, rm } from "node:fs/promises";
@@ -91,11 +92,13 @@ import type { HistoricalPlan, HistoricalWork, HistoricalWorkOptions } from "./hi
 import type { JournalStorage, JournalMutation } from "./native-journal.ts";
 import { sourceWorkPlan, type StoredSourceWork, type SourceWorkMutation } from "./source-work.ts";
 import { planHistoryScan } from "./history-scan.ts";
-import { indexEntryJson } from "./entry-preview.ts";
+import { indexEntryJson, PreviewCapacityError } from "./entry-preview.ts";
 import {
 	projectConversationEntry,
 	readPreviewContent,
 	previewLiveArguments,
+	fitLivePreview,
+	minimalEntryPreview,
 	type IndexedConversationEntry,
 } from "./conversation-preview.ts";
 import { legacyModels, primaryModels, modelReference, modelKey, modelDTO } from "./model-access.ts";
@@ -110,11 +113,11 @@ import {
 } from "./internal/execution-fault.ts";
 import { classifyDurableReport } from "./internal/report-routing.ts";
 import { JournalIntegrityError, isClassifiedTransientReadError } from "./internal/refresh-fault.ts";
-import {
-	RequestPreparationBlockedError,
-	runSyncContextCheck,
-	validateContextSourceResult,
-} from "./internal/context-source.ts";
+import { RequestPreparationBlockedError, runSyncContextCheck } from "./internal/context-source.ts";
+import { ObservationFeed } from "./internal/observation.ts";
+import type { ObservationOptions, ObservationEvent } from "./types.ts";
+import { ContextSlots } from "./internal/context-slots.ts";
+import type { ContextRefreshOptions, ContextRefreshResult } from "./types.ts";
 import {
 	DEFAULT_TRANSIENT_RETRY_BASE_DELAY_MS,
 	DEFAULT_TRANSIENT_STREAM_MAX_RETRIES,
@@ -349,10 +352,20 @@ export function createLocalExecutionEnvironment(options: LocalExecutionOptions):
 	const check = () => {
 		if (closing) throw new Error("Execution environment is closed");
 	};
-	const convert = (result: any, method: string, args: readonly unknown[] = [], abortedBeforeStart = false): any => {
+	const convert = (
+		result: any,
+		method: string,
+		args: readonly unknown[] = [],
+		abortedBeforeStart = false,
+	): any => {
 		checkedExecutionResult(result);
 		if (!result.ok) {
-			const effectState = classifyLocalExecutionEffectState(method, args, result.error.code, abortedBeforeStart);
+			const effectState = classifyLocalExecutionEffectState(
+				method,
+				args,
+				result.error.code,
+				abortedBeforeStart,
+			);
 			return copy({ ok: false, error: executionFailureDTO(result.error, effectState) });
 		}
 		if (readerMethods[method]) {
@@ -567,8 +580,7 @@ function boundExecutionAccess(
 										} catch (error) {
 											// Capture observer callback failures without aborting child/spill settlement.
 											// Once child exit & spill settle cleanly, return a structured callback_error without sealing Host.
-											capturedOutputCallbackError =
-												error instanceof Error ? error : new Error(String(error));
+											capturedOutputCallbackError = error instanceof Error ? error : new Error(String(error));
 										}
 									},
 								}
@@ -631,9 +643,12 @@ export type AdapterFrame = Pick<
 
 export interface RunScopeToken {}
 
+const currentTool = new AsyncLocalStorage<ToolInvocationScope>();
+
 export interface AdapterControl {
 	project(
 		signal?: AbortSignal,
+		slots?: ContextFrame["contextSlots"],
 	): Promise<{ messages: readonly MessageDTO[]; check(): void } | { block: string; check(): void }>;
 	runScope(): RunScopeToken;
 	checkInvocation(scope: ToolInvocationScope): void;
@@ -708,6 +723,51 @@ function usageDTO(usage?: Usage): UsageDTO {
 	};
 }
 
+// Both offline and live readers scan newest first. Reserve the cursor before admitting any row.
+async function previewRows(
+	headers: { readonly items: readonly EntryHeader[]; readonly next?: unknown },
+	conversationId: string,
+	envelope: object,
+	maxBytes: number,
+	authorize: () => void,
+	load: (header: EntryHeader) => Promise<ConversationSnapshot["entries"][number]>,
+) {
+	const entries: ConversationSnapshot["entries"][number][] = [];
+	let remaining =
+		maxBytes -
+		Buffer.byteLength(
+			JSON.stringify({ ...envelope, entries, entriesTruncated: false, olderBeforeId: "9".repeat(20) }),
+		);
+	for (const header of headers.items) {
+		let entry: ConversationSnapshot["entries"][number];
+		try {
+			entry = await load(header);
+		} catch (error) {
+			if (!(error instanceof PreviewCapacityError)) throw error;
+			entry = { id: String(header.id), conversationId, kind: "pakka.preview-truncated", messages: [] };
+		}
+		authorize();
+		const size = Buffer.byteLength(JSON.stringify(entry)) + (entries.length ? 1 : 0);
+		if (
+			size > remaining ||
+			entry.messages.length > 256 ||
+			entry.messages.some((m) => Array.isArray(m.content) && m.content.length > 256)
+		) {
+			if (!entries.length) entries.push(minimalEntryPreview(entry, remaining));
+			break;
+		}
+		entries.push(entry);
+		remaining -= size;
+	}
+	const older = headers.next !== undefined || entries.length < headers.items.length;
+	const first = entries.at(-1);
+	return {
+		entries: entries.reverse(),
+		entriesTruncated: older,
+		...(older && first ? { olderBeforeId: first.id } : {}),
+	};
+}
+
 function previewState(
 	live: Readonly<LiveState> | undefined,
 	usage: Readonly<UsageState> | undefined,
@@ -729,7 +789,7 @@ function previewState(
 	const original = live?.generation?.message;
 	let message: TranscriptMessage | undefined;
 	if (original) {
-		const content = original.content.map((part) => {
+		const content = original.content.slice(0, 256).map((part) => {
 			if (part.type === "text") return { ...part, text: snippet(part.text) };
 			if (part.type === "thinking") return { ...part, thinking: snippet(part.thinking) };
 			if (part.type === "toolCall") return { ...part, arguments: previewLiveArguments(part.arguments) };
@@ -749,7 +809,7 @@ function previewState(
 		live: {
 			busy: live?.run !== undefined,
 			...(message ? { message } : {}),
-			tools: (live?.tools ?? []).map((tool) => ({
+			tools: (live?.tools ?? []).slice(0, 256).map((tool) => ({
 				callId: tool.callId,
 				name: tool.name,
 				// A parked tool remains in progress under the existing public DTO.
@@ -2495,37 +2555,27 @@ export async function readStoredConversation(
 				]);
 				// Stored native JSON was materialized without definition migration/initialization callbacks.
 				const presentation = previewState(live as LiveState | undefined, usage as UsageState | undefined);
-				const page: ConversationHistoryPage = {
+				const maxBytes = pageOptions.maxBytes ?? 256 * 1024;
+				const page = {
 					reference,
 					sequence,
-					entries: [],
-					entriesTruncated: false,
-					saved: presentation.live,
+					saved: fitLivePreview(presentation.live, Math.floor(maxBytes / 2)),
 					usage: presentation.usage,
 				};
-				const maxBytes = pageOptions.maxBytes ?? 256 * 1024;
-				let size = Buffer.byteLength(JSON.stringify(page), "utf8") + 256;
-				const entries: ConversationHistoryPage["entries"][number][] = [];
-				for (const header of headers.items) {
-					const item = await indexed(header);
-					const bytes = Buffer.byteLength(JSON.stringify(item.entry), "utf8") + 1;
-					if (size + bytes > maxBytes) {
-						if (!entries.length) throw new StoredHistoryReadRefusal("unavailable");
-						break;
-					}
-					entries.push(item.entry);
-					size += bytes;
-				}
-				const older = headers.next !== undefined || entries.length < headers.items.length;
-				const first = entries.at(-1);
 				const value: ConversationHistoryPage = {
 					...page,
-					entries: entries.reverse(),
-					entriesTruncated: older,
-					...(older && first ? { olderBeforeId: first.id } : {}),
+					...(await previewRows(
+						headers,
+						reference.conversationId,
+						page,
+						maxBytes,
+						authorize,
+						async (header) => {
+							const item = await indexed(header);
+							return item.entry;
+						},
+					)),
 				};
-				if (Buffer.byteLength(JSON.stringify(value), "utf8") > maxBytes)
-					throw new StoredHistoryReadRefusal("unavailable");
 				authorize();
 				return { kind: "page", page: value };
 			}, context);
@@ -2653,6 +2703,12 @@ interface ManagedState {
 }
 /** Internal pure-command seam. Never exports a Harness, Session, registry or Tx. */
 export interface ManagedAdapterPort {
+	observeConversation(
+		ref: ConversationRef,
+		options: ObservationOptions,
+	): AsyncIterableIterator<ObservationEvent>;
+	closeObservations(): void;
+	refreshContextSources(ref: ConversationRef, options: ContextRefreshOptions): Promise<ContextRefreshResult>;
 	view(): RuntimeView;
 	budgetPolicy(check: () => void): Promise<RuntimeBudgetSnapshot>;
 	changeBudget(input: RuntimeBudgetChange, check: () => void): Promise<RuntimeBudgetReceipt>;
@@ -2668,7 +2724,11 @@ export interface ManagedAdapterPort {
 	modelAllowed(selection: string): boolean;
 	profileOptions(id: string): HostOptions;
 	optionsFor(ref: ConversationRef): Promise<HostOptions>;
-	admitFacet(ref: ConversationRef, opts: { readonly facetId: string; readonly admitted: boolean }, check: () => void): Promise<ConversationRef>;
+	admitFacet(
+		ref: ConversationRef,
+		opts: { readonly facetId: string; readonly admitted: boolean },
+		check: () => void,
+	): Promise<ConversationRef>;
 	configuration(ref: ConversationRef): Promise<ConversationConfiguration>;
 	composedProfile(ref: ConversationRef, check: () => void): Promise<ConversationProfileSnapshot>;
 	directoryRoots(profiles?: readonly string[]): readonly string[];
@@ -2953,9 +3013,7 @@ function profileOptions(options: HostOptions, profile?: ConversationProfile): Ho
 			return Object.freeze({
 				...tool,
 				parameters: copy(tool.parameters),
-				...(tool.structuredOutputSchema
-					? { structuredOutputSchema: copy(tool.structuredOutputSchema) }
-					: {}),
+				...(tool.structuredOutputSchema ? { structuredOutputSchema: copy(tool.structuredOutputSchema) } : {}),
 				...(tool.outputLimits ? { outputLimits: Object.freeze({ ...tool.outputLimits }) } : {}),
 				...(tool.callers ? { callers: Object.freeze([...tool.callers]) } : {}),
 			});
@@ -2974,7 +3032,10 @@ function buildApprovalInput(
 	explicitCwdRoots: readonly string[] | null,
 	effectiveCwdRoots: readonly string[],
 ): ProfileApprovalBuildInput {
-	const map = new Map<string, ProfileApprovalBuildInput["profiles"] extends ReadonlyMap<string, infer V> ? V : never>();
+	const map = new Map<
+		string,
+		ProfileApprovalBuildInput["profiles"] extends ReadonlyMap<string, infer V> ? V : never
+	>();
 	for (const [id, profile] of profiles) {
 		const selectedSources = contextSources
 			.filter((source) => source.profiles.includes(id))
@@ -3034,11 +3095,7 @@ function buildApprovalInput(
 			codemodeEnabled: profile.codemode?.enabled === true,
 			codemodeTempDiskWrite:
 				profile.codemode?.enabled === true &&
-				Boolean(
-					profile.execution?.tools?.some((t) =>
-						["write", "edit", "bash", "powershell"].includes(t),
-					),
-				),
+				Boolean(profile.execution?.tools?.some((t) => ["write", "edit", "bash", "powershell"].includes(t))),
 		});
 	}
 	return { explicitCwdRoots, effectiveCwdRoots, profiles: map };
@@ -3046,7 +3103,10 @@ function buildApprovalInput(
 
 function resolveRuntimeApproval(
 	baseOptions: HostOptions,
-	managedOptions?: Pick<RuntimeOptions, "limits" | "profiles" | "cwdRoots" | "contextSources" | "agentFacets">,
+	managedOptions?: Pick<
+		RuntimeOptions,
+		"limits" | "profiles" | "cwdRoots" | "contextSources" | "agentFacets"
+	>,
 ) {
 	const profiles = new Map<string, HostOptions>([["default", profileOptions(baseOptions)]]);
 	const options = profiles.get("default")!;
@@ -3142,7 +3202,10 @@ async function inspectStorageReadOnly(storageDir: string): Promise<{
 					runtime = (
 						rtSaved.version === RuntimeDoc.definition.version
 							? val
-							: RuntimeDoc.definition.migrate!(val as Parameters<NonNullable<typeof RuntimeDoc.definition.migrate>>[0], rtSaved.version)
+							: RuntimeDoc.definition.migrate!(
+									val as Parameters<NonNullable<typeof RuntimeDoc.definition.migrate>>[0],
+									rtSaved.version,
+								)
 					) as RuntimeRecord;
 				}
 			}
@@ -3233,7 +3296,9 @@ export async function migrateRuntimeProfiles(
 	await probeExistingStorage(storageDir);
 
 	// Verify provenance.json (root provenance identity is never migrated).
-	const provenance = JSON.parse(await readFile(join(storageDir, "provenance.json"), "utf8")) as ProvenanceData;
+	const provenance = JSON.parse(
+		await readFile(join(storageDir, "provenance.json"), "utf8"),
+	) as ProvenanceData;
 	if (
 		provenance.sessionId !== options.expectedSessionId ||
 		typeof provenance.cwd !== "string" ||
@@ -3258,7 +3323,11 @@ export async function migrateRuntimeProfiles(
 			throw new Error("Maintenance Session identity mismatch");
 		const current = sortedProfileRecord(runtime.profiles);
 		const inUse = new Set(Object.values(runtime.resources).map((ref) => ref.profile));
-		const legacyUnprovable = !runtime.approvalDescriptor;
+		const currentApproval = copy(
+			(runtime.approvalDescriptor as unknown as ProfileApprovalDescriptor | undefined) ?? null,
+		);
+		const targetApproval = copy(resolved.approvalDescriptor);
+		const legacyUnprovable = !currentApproval;
 		const keys = [...new Set([...Object.keys(current), ...Object.keys(target)])].sort((a, b) =>
 			a.localeCompare(b),
 		);
@@ -3266,8 +3335,16 @@ export async function migrateRuntimeProfiles(
 		for (const profile of keys) {
 			const previous = Object.hasOwn(current, profile) ? current[profile]! : null;
 			const next = Object.hasOwn(target, profile) ? target[profile]! : null;
-			if (previous === next && !legacyUnprovable) continue;
-			if (previous === next && legacyUnprovable && profile === "@cwdRoots") continue;
+			// The compatibility hash omits e.g. placement and refresh. Compare the actual grant too.
+			if (previous === next) {
+				if (profile === "@cwdRoots") continue;
+				if (
+					currentApproval &&
+					stableDigest(currentApproval.profiles[profile] ?? null) ===
+						stableDigest(targetApproval.profiles[profile] ?? null)
+				)
+					continue;
+			}
 			const kind = previous === null ? "added" : next === null ? "removed" : "changed";
 			changes.push({
 				profile,
@@ -3289,17 +3366,23 @@ export async function migrateRuntimeProfiles(
 			stableDigest(runtime.approvalDescriptor) !== stableDigest(resolved.approvalDescriptor) ||
 			runtime.declarationDigest !== resolved.declarationDigest;
 		const digest = stableDigest({
-			schema: 2,
+			schema: 3,
 			sessionId: runtime.sessionId,
 			current,
 			target,
+			currentApproval,
+			targetApproval,
+			currentDeclarationDigest: runtime.declarationDigest ?? null,
+			approvalRevision: runtime.evolutionAudit?.at(-1)?.seq ?? 0,
+			changes,
 			legacyUnprovable,
-			approvalDescriptor: resolved.approvalDescriptor,
 			declarationDigest: resolved.declarationDigest,
 			blockedConversations,
 		});
 		return {
 			current,
+			currentApproval,
+			targetApproval,
 			changes,
 			legacyUnprovable,
 			blockedConversations,
@@ -3312,8 +3395,7 @@ export async function migrateRuntimeProfiles(
 	// Preview path: strictly read-only, zero writer claim, zero SQLite recovery writes.
 	if (options.confirmDigest === undefined) {
 		const inspected = await inspectStorageReadOnly(storageDir);
-		if (!inspected.runtime)
-			throw new Error("Single-Host storage does not support offline profile migration");
+		if (!inspected.runtime) throw new Error("Single-Host storage does not support offline profile migration");
 		const plan = buildPlan(inspected.runtime, inspected.conversationModels, inspected);
 		const status: RuntimeProfileMigrationResult["status"] =
 			plan.changes.length === 0 && !plan.descriptorChanged ? "unchanged" : "preview";
@@ -3323,6 +3405,8 @@ export async function migrateRuntimeProfiles(
 			storageDir,
 			digest: plan.digest,
 			current: plan.current,
+			currentApproval: plan.currentApproval,
+			targetApproval: plan.targetApproval,
 			target,
 			changes: Object.freeze(plan.changes.map((c) => Object.freeze(c))),
 			legacyUnprovable: plan.legacyUnprovable,
@@ -3341,8 +3425,7 @@ export async function migrateRuntimeProfiles(
 	try {
 		// Re-inspect read-only under exclusive writer claim before opening writable storage.
 		const preCheck = await inspectStorageReadOnly(storageDir);
-		if (!preCheck.runtime)
-			throw new Error("Single-Host storage does not support offline profile migration");
+		if (!preCheck.runtime) throw new Error("Single-Host storage does not support offline profile migration");
 		const prePlan = buildPlan(preCheck.runtime, preCheck.conversationModels, preCheck);
 		if (options.confirmDigest !== prePlan.digest)
 			throw new Error("Runtime profile migration digest mismatch; re-preview before confirming");
@@ -3365,7 +3448,8 @@ export async function migrateRuntimeProfiles(
 			await kernel.commit(async (tx) => {
 				const state = await tx.doc(RuntimeDoc);
 				state.profiles = { ...target };
-				state.approvalDescriptor = resolved.approvalDescriptor as unknown as JsonRepresentation<ProfileApprovalDescriptor>;
+				state.approvalDescriptor =
+					resolved.approvalDescriptor as unknown as JsonRepresentation<ProfileApprovalDescriptor>;
 				const prevDecl = state.declarationDigest ?? null;
 				state.declarationDigest = resolved.declarationDigest;
 				const audit = state.evolutionAudit ? [...state.evolutionAudit] : [];
@@ -3391,6 +3475,8 @@ export async function migrateRuntimeProfiles(
 			storageDir,
 			digest: prePlan.digest,
 			current: prePlan.current,
+			currentApproval: prePlan.currentApproval,
+			targetApproval: prePlan.targetApproval,
 			target,
 			changes: Object.freeze(prePlan.changes.map((c) => Object.freeze(c))),
 			legacyUnprovable: prePlan.legacyUnprovable,
@@ -4015,6 +4101,8 @@ export class DurableAdapter {
 	#previewPagesBytes = 0;
 	#previewVersion = 0;
 	#liveVersion = 0;
+	#feed = new ObservationFeed();
+	#closingObservations = false;
 	#run: Promise<void> | undefined;
 	#primary: string | undefined;
 	#runScope: RunScopeToken | undefined;
@@ -4038,6 +4126,8 @@ export class DurableAdapter {
 	#taskExecutionEffects = new Map<string, { mutated: boolean; unconfirmed: boolean }>();
 	#contributions: (readonly Message[])[] = [];
 	#contextMessages: readonly Message[] = [];
+	#contextSlots = new ContextSlots();
+	#selectedSkills: readonly string[] | null | undefined;
 	#forkPromise: Promise<void> | undefined;
 	#failedReason: string | undefined;
 	#failListeners: (() => void)[] = [];
@@ -4156,9 +4246,19 @@ export class DurableAdapter {
 		if (managedOptions?.cwdRoots !== undefined) approvedHashes["@cwdRoots"] = hash(cwdRoots);
 		const explicitCwdRoots =
 			managedOptions?.cwdRoots !== undefined
-				? [...new Set(managedOptions.cwdRoots.map((path) => approvedDirectory(path, undefined, realpathSync)))]
+				? [
+						...new Set(
+							managedOptions.cwdRoots.map((path) => approvedDirectory(path, undefined, realpathSync)),
+						),
+					]
 				: null;
-		const approvalInput = buildApprovalInput(profiles, contextSources, agentFacets, explicitCwdRoots, cwdRoots);
+		const approvalInput = buildApprovalInput(
+			profiles,
+			contextSources,
+			agentFacets,
+			explicitCwdRoots,
+			cwdRoots,
+		);
 		const approvalDescriptor = buildProfileApprovalDescriptor(approvalInput);
 		const declarationDigest = computeDeclarationDigest(approvalInput);
 		const modelKeys = new Set<string>();
@@ -4212,6 +4312,10 @@ export class DurableAdapter {
 				throw new Error("Reopen storage file identity must be main.sqlite");
 
 			storageDir = dirname(file);
+			// A retained writer may have an unsettled WAL. Refuse before probing its storage.
+			// claimWriter still arbitrates concurrent openers after read-only approval.
+			if (existsSync(join(storageDir, "pakka-writer.json")))
+				throw new Error("Pakka storage writer is locked; no implicit stale-claim recovery");
 			const provPath = join(storageDir, "provenance.json");
 			if (existsSync(provPath)) {
 				try {
@@ -4246,7 +4350,9 @@ export class DurableAdapter {
 				const inUse = new Set(Object.values(inspected.runtime.resources).map((ref) => ref.profile));
 				preOpenReopenEval = evaluateManagedReopen({
 					storedProfiles: inspected.runtime.profiles,
-					storedDescriptor: inspected.runtime.approvalDescriptor as unknown as ProfileApprovalDescriptor | undefined,
+					storedDescriptor: inspected.runtime.approvalDescriptor as unknown as
+						| ProfileApprovalDescriptor
+						| undefined,
 					storedDeclarationDigest: inspected.runtime.declarationDigest,
 					inUseProfiles: inUse,
 					currentLegacyHashes: approvedHashes,
@@ -4340,9 +4446,7 @@ export class DurableAdapter {
 					...(inlineBudget !== undefined ? { inlineBudget } : {}),
 				});
 				// Closed-inference invariant: zero pi.codemode.models.* tools may be registered.
-				const leakedModelTools = (cmExt.tools ?? []).filter((t) =>
-					t.name.startsWith("pi.codemode.models."),
-				);
+				const leakedModelTools = (cmExt.tools ?? []).filter((t) => t.name.startsWith("pi.codemode.models."));
 				if (leakedModelTools.length > 0) {
 					await codemodeSandbox.close();
 					throw new Error("Codemode closed-inference violation: model tools registered");
@@ -4592,7 +4696,8 @@ export class DurableAdapter {
 				agent: {
 					model: modelReference(options),
 					thinkingLevel: options.thinkingLevel,
-					extensions: options.codemode?.enabled === true ? [ext, registry.snapshot().extension("codemode")!] : [ext],
+					extensions:
+						options.codemode?.enabled === true ? [ext, registry.snapshot().extension("codemode")!] : [ext],
 					instructions: options.systemPrompt ?? undefined,
 					cwd: options.cwd,
 				},
@@ -4606,7 +4711,8 @@ export class DurableAdapter {
 								const policy = await tx.doc(BudgetPolicyDoc);
 								policy.bootstrapLimits = { ...state.limits };
 								state.profiles = { ...approvedHashes };
-								state.approvalDescriptor = approvalDescriptor as unknown as JsonRepresentation<ProfileApprovalDescriptor>;
+								state.approvalDescriptor =
+									approvalDescriptor as unknown as JsonRepresentation<ProfileApprovalDescriptor>;
 								state.declarationDigest = declarationDigest;
 								state.evolutionAudit = [];
 								state.conversationCount = 1;
@@ -4634,7 +4740,9 @@ export class DurableAdapter {
 					preOpenReopenEval ??
 					evaluateManagedReopen({
 						storedProfiles: savedRuntime.profiles,
-						storedDescriptor: savedRuntime.approvalDescriptor as unknown as ProfileApprovalDescriptor | undefined,
+						storedDescriptor: savedRuntime.approvalDescriptor as unknown as
+							| ProfileApprovalDescriptor
+							| undefined,
 						storedDeclarationDigest: savedRuntime.declarationDigest,
 						inUseProfiles: inUse,
 						currentLegacyHashes: expected,
@@ -4656,9 +4764,7 @@ export class DurableAdapter {
 					explicitLimits !== undefined &&
 					hash(priorPolicy?.bootstrapLimits ?? savedRuntime.limits) !== hash(explicitLimits);
 				const needsEvolutionCommit =
-					reopenEval.upgradeLegacyDescriptor ||
-					reopenEval.declarationEvolved ||
-					addedProfiles.length > 0;
+					reopenEval.upgradeLegacyDescriptor || reopenEval.declarationEvolved || addedProfiles.length > 0;
 				if (!priorPolicy || bootstrapChanged || needsEvolutionCommit) {
 					await harness.commit(async (tx) => {
 						const state = await tx.doc(RuntimeDoc),
@@ -4680,7 +4786,8 @@ export class DurableAdapter {
 						if (needsEvolutionCommit) {
 							const prevDecl = state.declarationDigest ?? null;
 							state.profiles = { ...expected };
-							state.approvalDescriptor = approvalDescriptor as unknown as JsonRepresentation<ProfileApprovalDescriptor>;
+							state.approvalDescriptor =
+								approvalDescriptor as unknown as JsonRepresentation<ProfileApprovalDescriptor>;
 							state.declarationDigest = declarationDigest;
 							const audit = state.evolutionAudit ? [...state.evolutionAudit] : [];
 							audit.push({
@@ -4956,7 +5063,7 @@ export class DurableAdapter {
 				});
 			});
 			try {
-				return await work(invocation);
+				return await currentTool.run(invocation, () => work(invocation));
 			} finally {
 				accepting = false;
 				unbindToolInvocation(invocation);
@@ -5007,7 +5114,13 @@ export class DurableAdapter {
 				return {
 					output: [...normalized.output],
 					...(normalized.structuredOutput !== undefined
-						? { structuredOutput: normalized.structuredOutput as Parameters<typeof defineTool>[0] extends never ? never : any }
+						? {
+								structuredOutput: normalized.structuredOutput as Parameters<
+									typeof defineTool
+								>[0] extends never
+									? never
+									: any,
+							}
 						: {}),
 					...(normalized.details !== undefined ? { details: normalized.details as any } : {}),
 					...(normalized.isError ? { isError: true } : {}),
@@ -5082,7 +5195,10 @@ export class DurableAdapter {
 						parameters: {
 							type: "object",
 							properties: {
-								query: { type: "string", description: "Keywords matching deferred tool names or descriptions" },
+								query: {
+									type: "string",
+									description: "Keywords matching deferred tool names or descriptions",
+								},
 								limit: { type: "integer", minimum: 1, maximum: 16 },
 							},
 							required: ["query"],
@@ -5182,7 +5298,8 @@ export class DurableAdapter {
 							if (adapter.#cacheStale || adapter.#failedReason) {
 								return { block: adapter.#failedReason ?? "Conversation state cache unavailable" };
 							}
-							const permitted = await adapter.#control.project(context.abortSignal);
+							const mounted = await adapter.#mountContext(profile, context.abortSignal);
+							const permitted = await adapter.#control.project(context.abortSignal, mounted?.slots);
 							try {
 								permitted.check();
 							} catch (error) {
@@ -5192,63 +5309,7 @@ export class DurableAdapter {
 							}
 							if ("block" in permitted) return { block: permitted.block };
 							const checks: (() => void)[] = [permitted.check, ...active.map((source) => source.check)];
-							const sections: Record<string, string> = {};
-							for (const source of adapter.#managed?.contextSources ?? []) {
-								if (!source.profiles.includes(profile)) continue;
-								const target = Object.values(adapter.#managedReady().state.resources).find(
-									(ref) => ref.conversationId === String(api.conversationId),
-								);
-								if (!target) throw new RequestPreparationBlockedError("Context Conversation is unavailable");
-								const ref = copy(target),
-									cwd = adapter.#options.cwd,
-									currentAdapter = adapter;
-								const check = () => {
-									try {
-										currentAdapter.#validateReference(ref);
-										if (currentAdapter.#options.cwd !== cwd)
-											throw new RequestPreparationBlockedError("Context directory changed");
-										if (context.abortSignal?.aborted)
-											throw new RequestPreparationBlockedError("Context preparation aborted");
-									} catch (error) {
-										if (error instanceof RequestPreparationBlockedError) throw error;
-										throw new RequestPreparationBlockedError(
-											error instanceof Error ? error.message : String(error),
-										);
-									}
-								};
-								check();
-								let result: unknown;
-								try {
-									const skillSelection = source.skillIds
-										? (
-												await currentAdapter.#harness.snapshot(
-													ComposedProfileDoc,
-													api.conversationId,
-													BACKGROUND_CONTEXT,
-												)
-											)?.saved?.values.skills
-										: undefined;
-									check();
-									result = await source.render(
-										Object.freeze({
-											target: ref,
-											cwd,
-											signal: context.abortSignal,
-											...(skillSelection !== undefined ? { skills: skillSelection } : {}),
-										}),
-									);
-								} catch (error) {
-									if (error instanceof RequestPreparationBlockedError) throw error;
-									throw new RequestPreparationBlockedError("Context source unavailable");
-								}
-								const value = validateContextSourceResult(result);
-								const live = () => runSyncContextCheck(check, value.check);
-								live();
-								checks.push(live);
-								if (typeof value.text === "string") {
-									sections["pakka.context." + source.id] = value.text;
-								}
-							}
+							if (mounted) checks.push(mounted.check);
 							const check = () => {
 								for (const current of checks) current();
 							};
@@ -5275,8 +5336,17 @@ export class DurableAdapter {
 								};
 							}
 							const messages = clean<Message[]>(permitted.messages);
-							if (Object.keys(sections).length)
-								messages.push({ role: "system", content: "", sections, timestamp: Date.now() });
+							if (mounted && Object.keys(mounted.prefix).length) {
+								const first = messages[0];
+								const sections = Object.fromEntries(
+									Object.entries(mounted.prefix).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+								);
+								if (first?.role === "system")
+									messages[0] = { ...first, sections: { ...sections, ...first.sections }, timestamp: 0 };
+								else messages.unshift({ role: "system", content: "", sections, timestamp: 0 });
+							}
+							if (mounted && Object.keys(mounted.tail).length)
+								messages.push({ role: "system", content: "", sections: mounted.tail, timestamp: Date.now() });
 							return { messages, check };
 						} catch (error) {
 							const failure = error instanceof Error ? error : new Error(String(error));
@@ -5317,6 +5387,95 @@ export class DurableAdapter {
 			throw new Error("Runtime is " + (managed?.failure ?? "closed/unmanaged"));
 		return managed;
 	}
+	async #mountContext(
+		profile: string,
+		signal?: AbortSignal,
+		refresh?: {
+			sources: readonly RuntimeContextSource[];
+			check: () => void;
+		},
+	) {
+		const sources =
+			refresh?.sources ?? this.#managed?.contextSources.filter((source) => source.profiles.includes(profile));
+		if (!sources?.length) return;
+		const id = this.#conversation.id;
+		const target = Object.values(this.#managedReady().state.resources).find(
+			(ref) => ref.conversationId === String(id),
+		);
+		if (!target || target.profile !== profile)
+			throw new RequestPreparationBlockedError("Context Conversation unavailable");
+		const ref = copy(target),
+			cwd = this.#options.cwd;
+		const guard = () => {
+			this.#validateReference(ref);
+			if (this.#disposed || this.#options.cwd !== cwd || signal?.aborted)
+				throw new RequestPreparationBlockedError("Context scope changed");
+			refresh?.check();
+		};
+		// Acquire the slot synchronously, including when a refresh selects just one source.
+		const skills = this.#selectedSkills;
+		return this.#contextSlots.mount(
+			sources,
+			Object.freeze({
+				target: ref,
+				cwd,
+				signal,
+				...(skills !== undefined ? { skills: copy(skills) } : {}),
+			}),
+			guard,
+		);
+	}
+
+	async #refreshContextSources(
+		raw: ConversationRef,
+		options: ContextRefreshOptions,
+	): Promise<ContextRefreshResult> {
+		const ref = copy(raw);
+		const { check, scope, eager = false, signal } = options;
+		const local = currentTool.getStore();
+		const authorize = () => {
+			runSyncContextCheck(() => this.#validateReference(ref), check);
+			if (
+				signal?.aborted ||
+				this.#disposed ||
+				this.#failedReason ||
+				this.#closingObservations ||
+				(local && local !== scope)
+			)
+				throw new MutationDenied("Context refresh scope unavailable");
+			if (scope !== undefined) {
+				this.#control.checkInvocation(scope);
+				if (hash(invocationFor(scope).target) !== hash(ref))
+					throw new MutationDenied("Foreign tool invocation");
+			}
+		};
+		authorize();
+		const approved = this.#managedReady().contextSources.filter(
+			(source) => source.refresh === "explicit" && source.profiles.includes(ref.profile),
+		);
+		const ids = options.sourceIds ?? approved.map((source) => source.id);
+		if (!Array.isArray(ids) || typeof eager !== "boolean" || new Set(ids).size !== ids.length)
+			throw new MutationDenied("Invalid context refresh selection");
+		const sources = approved.filter((source) => ids.includes(source.id));
+		if (sources.length !== ids.length) throw new MutationDenied("Unknown or non-explicit context source");
+		authorize();
+		this.#contextSlots.invalidate(sources);
+		try {
+			const mounted = eager
+				? await this.#mountContext(ref.profile, signal, { sources, check: authorize })
+				: undefined;
+			mounted?.check();
+			authorize();
+			return copy({
+				status: "refreshed" as const,
+				sourceIds: sources.map((source) => source.id),
+				slots: mounted?.slots ?? [],
+			});
+		} catch {
+			return Object.freeze({ status: "failed", reason: "unavailable" });
+		}
+	}
+
 	#validateReference(ref: ConversationRef): void {
 		const managed = this.#managedReady();
 		const current = managed.state.resources[ref.key];
@@ -5665,6 +5824,37 @@ export class DurableAdapter {
 			jobs: (options: RuntimeJobOptions) => this.#jobs(options),
 			readConversation: (ref: ConversationRef, check: () => void, options?: ConversationReadOptions) =>
 				this.#readConversation(ref, check, options),
+			refreshContextSources: async (ref: ConversationRef, options: ContextRefreshOptions) => {
+				const target = copy(ref);
+				this.#validateReference(target);
+				const route = this.#routes.get(conversationId(target.conversationId));
+				if (!route || route.#disposed) throw new MutationDenied("Conversation is not bound");
+				return route.#refreshContextSources(target, options);
+			},
+			closeObservations: () => {
+				this.#closingObservations = true;
+				for (const route of this.#routes.values()) {
+					route.#closingObservations = true;
+					route.#feed.close();
+					route.#contextSlots.clear();
+				}
+			},
+			observeConversation: (raw: ConversationRef, options: ObservationOptions) => {
+				const ref = copy(raw);
+				const route = this.#routes.get(conversationId(ref.conversationId));
+				if (!route) throw new MutationDenied("Observation unavailable");
+				const check = options.check;
+				const authorize = () =>
+					runSyncContextCheck(() => {
+						this.#validateReference(ref);
+						if (this.#closingObservations || route.#disposed || route.#failedReason)
+							throw new MutationDenied("Observation closed");
+					}, check);
+				return route.#feed.open(
+					{ ...options, check: authorize },
+					() => this.#previewVersion + route.#liveVersion,
+				);
+			},
 			observationRevision: (ref: ConversationRef, check: () => void) => {
 				checkAuthority(() => {
 					this.#validateReference(ref);
@@ -5811,6 +6001,7 @@ export class DurableAdapter {
 			close: async () => {
 				if (this.#managed!.closed) return;
 				this.#managed!.closed = true;
+				for (const route of this.#routes.values()) route.#contextSlots.clear();
 				for (const unsubscribe of this.#facetSubscriptions.splice(0)) unsubscribe();
 				await this.#harness.close(BACKGROUND_CONTEXT);
 				if (this.#codemodeSandbox) {
@@ -5832,8 +6023,7 @@ export class DurableAdapter {
 		const managed = this.#managed;
 		const profileId =
 			(managed &&
-				Object.values(managed.state.resources).find((r) => r.conversationId === String(convId))
-					?.profile) ??
+				Object.values(managed.state.resources).find((r) => r.conversationId === String(convId))?.profile) ??
 			"default";
 		const profileOpts = managed?.profiles.get(profileId) ?? this.#options;
 		const snapshotAdmission = await this.#harness.snapshot(
@@ -5886,8 +6076,7 @@ export class DurableAdapter {
 				currentEpoch: liveAdmission.epoch,
 				currentAdmittedFacets: new Set(liveAdmission.admittedFacets),
 				candidates: matched,
-				liveHostFacetStatus: (facetId) =>
-					managed?.agentFacets.find((f) => f.id === facetId)?.status(),
+				liveHostFacetStatus: (facetId) => managed?.agentFacets.find((f) => f.id === facetId)?.status(),
 			});
 			if (!checked.ok) return checked;
 			const agent = await tx.doc(AgentDoc, convId);
@@ -5937,79 +6126,29 @@ export class DurableAdapter {
 				check();
 			});
 		authorize();
-		const route = this.#routes.get(conversationId(ref.conversationId));
-		if (!route || route.#disposed) throw new MutationDenied("Conversation observation is not bound");
-		const watch = await route.#conversation.watch(BACKGROUND_CONTEXT);
-		let result: ConversationSnapshot;
-		try {
-			const native = watch.value;
-			const end =
-				options.beforeEntryId === undefined
-					? native.entries.length
-					: native.entries.findIndex((entry) => String(entry.id) === options.beforeEntryId);
-			if (end < 0) throw new MutationDenied("Unknown Conversation page boundary");
-			const start = Math.max(0, end - (options.limit ?? 256));
-			const live = native.docs["pi.live"] as LiveState | undefined;
-			const usage = native.docs["pi.usage"] as UsageState | undefined;
-			const total = { ...usageDTO() };
-			for (const item of [...Object.values(usage?.models ?? {}), ...Object.values(usage?.tools ?? {})]) {
-				const value = usageDTO(item);
-				total.input += value.input;
-				total.output += value.output;
-				total.cacheRead += value.cacheRead;
-				total.cacheWrite += value.cacheWrite;
-				total.totalTokens += value.totalTokens;
-				if (value.cost !== null) total.cost = (total.cost ?? 0) + value.cost;
-			}
-			let message = live?.generation?.message
-				? transcriptMessage(live.generation.message as AssistantMessage)
-				: undefined;
-			// Native pending describes an in-flight partial, not a terminal assistant outcome.
-			// Pocket uses the optional terminal reason and exposes in-flight state through live.busy.
-			if (message?.role === "assistant" && message.stopReason === "pending") {
-				const { stopReason: _pending, ...inFlight } = message;
-				message = inFlight;
-			}
-			result = {
-				ref,
-				entries: native.entries.slice(start, end).map((entry) => ({
-					id: String(entry.id),
-					conversationId: ref.conversationId,
-					...(String(entry.conversationId) === ref.conversationId
-						? {}
-						: { sourceConversationId: String(entry.conversationId) }),
-					kind: entry.kind,
-					...(entry.byTaskId === undefined ? {} : { taskId: String(entry.byTaskId) }),
-					messages: (entry.model ?? []).flatMap((item) => {
-						const value = transcriptMessage(item);
-						return value ? [value] : [];
-					}),
-					...(entry.kind === DisplayEntry.kind ? { display: storedJson<DisplayWrite>(entry.data) } : {}),
-				})),
-				entriesTruncated: start > 0,
-				...(start > 0 ? { olderBeforeId: String(native.entries[start]!.id) } : {}),
-				live: {
-					busy: live?.run !== undefined,
-					...(message ? { message } : {}),
-					tools: (live?.tools ?? []).map((tool) => ({
-						callId: tool.callId,
-						name: tool.name,
-						status: tool.status === "sleeping" || tool.status === "waiting" ? "running" : tool.status,
-						...(tool.taskId === undefined ? {} : { taskId: String(tool.taskId) }),
-						...(tool.output === undefined ? {} : { output: tool.output }),
-					})),
-				},
-				usage: total,
-			};
-			if (Buffer.byteLength(JSON.stringify(result), "utf8") > 2 * 1024 * 1024)
-				throw new MutationDenied("Conversation observation capacity exceeded");
-			authorize();
-		} finally {
-			await watch.stop();
-		}
-		// Native cleanup yields: recheck after it, with no further await before publication.
+		const page = await this.#previewConversation(ref, check, options, true);
 		authorize();
-		return copy(result);
+		return page;
+	}
+	async #smallTranscriptEntry(ref: ConversationRef, header: EntryHeader, authorize: () => void) {
+		const row = await this.#storage!.entry(conversationId(ref.conversationId), header.id, BACKGROUND_CONTEXT);
+		authorize();
+		if (!row || row.commitSeq !== header.commitSeq) throw new MutationDenied("Entry revision changed");
+		const { entry } = row;
+		return {
+			id: String(entry.id),
+			conversationId: ref.conversationId,
+			...(String(entry.conversationId) === ref.conversationId
+				? {}
+				: { sourceConversationId: String(entry.conversationId) }),
+			kind: entry.kind,
+			...(entry.byTaskId === undefined ? {} : { taskId: String(entry.byTaskId) }),
+			messages: (entry.model ?? []).flatMap((item) => {
+				const value = transcriptMessage(item);
+				return value ? [value] : [];
+			}),
+			...(entry.kind === DisplayEntry.kind ? { display: storedJson<DisplayWrite>(entry.data) } : {}),
+		};
 	}
 	async #indexedEntry(
 		ref: ConversationRef,
@@ -6063,6 +6202,7 @@ export class DurableAdapter {
 		rawRef: ConversationRef,
 		check: () => void,
 		rawOptions: ConversationPreviewOptions = {},
+		transcript = false,
 	): Promise<ConversationSnapshot> {
 		const ref = copy(rawRef),
 			options = copy(rawOptions);
@@ -6080,7 +6220,7 @@ export class DurableAdapter {
 			(options.beforeEntryId !== undefined &&
 				(!/^[1-9]\d*$/.test(options.beforeEntryId) || !Number.isSafeInteger(Number(options.beforeEntryId))))
 		)
-			throw new MutationDenied("Invalid bounded Conversation preview options");
+			throw new MutationDenied("Invalid bounded Conversation preview page options");
 		const authorize = () =>
 			checkAuthority(() => {
 				this.#validateReference(ref);
@@ -6090,7 +6230,7 @@ export class DurableAdapter {
 		const route = this.#routes.get(conversationId(ref.conversationId));
 		if (!route || route.#disposed) throw new MutationDenied("Conversation observation is not bound");
 		const version = this.#previewVersion + route.#liveVersion;
-		const key = JSON.stringify([ref, options, version]);
+		const key = JSON.stringify([ref, options, version, transcript]);
 		const cached = this.#previewPages.get(key);
 		if (cached) {
 			this.#previewPages.delete(key);
@@ -6112,7 +6252,7 @@ export class DurableAdapter {
 				order: "descending",
 				...(options.beforeEntryId ? { maxEntryId: (Number(options.beforeEntryId) - 1) as EntryId } : {}),
 			},
-			options.limit ?? 64,
+			options.limit ?? (transcript ? 256 : 64),
 			undefined,
 			BACKGROUND_CONTEXT,
 		);
@@ -6122,35 +6262,19 @@ export class DurableAdapter {
 			this.#harness.snapshot(UsageDoc, id, BACKGROUND_CONTEXT),
 		]);
 		authorize();
-		const result: ConversationSnapshot = {
-			ref,
-			entries: [],
-			entriesTruncated: false,
-			...previewState(live, usage),
-		};
-		const entries: ConversationSnapshot["entries"][number][] = [];
-		const maxBytes = options.maxBytes ?? 256 * 1024;
-		let bytes = Buffer.byteLength(JSON.stringify(result), "utf8") + 256;
-		for (const header of headers.items) {
-			const item = await this.#indexedEntry(ref, header, authorize);
-			const size = Buffer.byteLength(JSON.stringify(item.entry), "utf8") + 1;
-			if (bytes + size > maxBytes) {
-				if (!entries.length) throw new MutationDenied("One preview exceeds the selected byte page capacity");
-				break;
-			}
-			entries.push(item.entry);
-			bytes += size;
-		}
-		const older = headers.next !== undefined || entries.length < headers.items.length;
-		const first = entries.at(-1);
+		const maxBytes = transcript ? 2 * 1024 * 1024 : (options.maxBytes ?? 256 * 1024);
+		const state = previewState(live, usage);
+		const envelope = { ref, usage: state.usage, live: fitLivePreview(state.live, Math.floor(maxBytes / 2)) };
 		const page: ConversationSnapshot = {
-			...result,
-			entries: entries.reverse(),
-			entriesTruncated: older,
-			...(older && first ? { olderBeforeId: first.id } : {}),
+			...envelope,
+			...(await previewRows(headers, ref.conversationId, envelope, maxBytes, authorize, async (header) => {
+				if (transcript && header.byteLength <= 32768)
+					return this.#smallTranscriptEntry(ref, header, authorize);
+				const item = await this.#indexedEntry(ref, header, authorize);
+				return item.entry;
+			})),
 		};
 		const measured = Buffer.byteLength(JSON.stringify(page), "utf8");
-		if (measured > maxBytes) throw new MutationDenied("Conversation preview byte capacity exceeded");
 		if (version === this.#previewVersion + route.#liveVersion && measured <= 2 * 1024 * 1024) {
 			for (; this.#previewPagesBytes + measured > 2 * 1024 * 1024 && this.#previewPages.size; ) {
 				const oldest = this.#previewPages.entries().next().value;
@@ -7746,6 +7870,8 @@ export class DurableAdapter {
 						return storedJson<StoredMember>(state.members[found.key]);
 					});
 					committed = true;
+					route.#contextSlots.clear();
+					route.#feed.close();
 					route.#options = {
 						...route.#options,
 						...(change.model !== undefined ? { model: change.model } : {}),
@@ -7852,6 +7978,9 @@ export class DurableAdapter {
 						return storedJson<StoredMember>(state.members[found.key]);
 					});
 					committed = true;
+					route.#contextSlots.clear();
+					route.#feed.close();
+					route.#selectedSkills = copy(values.skills);
 					route.#options = { ...route.#options, model, cwd, thinkingLevel: thinking ?? undefined };
 					route.#control.configurationChanged();
 					await route.refreshCache();
@@ -7926,6 +8055,9 @@ export class DurableAdapter {
 						return { member: storedJson<StoredMember>(state.members[found.key]), cwd };
 					});
 					committed = true;
+					route.#contextSlots.clear();
+					route.#feed.close();
+					route.#selectedSkills = undefined;
 					route.#options = { ...profile, cwd: configured.cwd };
 					route.#control.configurationChanged();
 					await route.refreshCache();
@@ -8223,6 +8355,8 @@ export class DurableAdapter {
 
 	markFailed(err: Error): void {
 		if (this.#disposed) return;
+		this.#feed.close();
+		this.#contextSlots.clear();
 		this.#failedReason = err.message;
 		this.#activeRuns = 0;
 		for (const fn of this.#failListeners) fn();
@@ -8241,14 +8375,24 @@ export class DurableAdapter {
 		const epoch = ++this.#statusEpoch;
 		const id = this.#conversation.id;
 		const current = () => !this.#disposed && epoch === this.#statusEpoch;
+		if (this.#managed?.contextSources.length) {
+			const profile = await this.#harness.snapshot(ComposedProfileDoc, id, BACKGROUND_CONTEXT);
+			if (!current()) return;
+			this.#selectedSkills = copy(profile?.saved?.values.skills);
+		}
 		// Receipts follow only stored commits; deferred progress never proves a durable write.
 		const commits = this.#harness.observeCommits({
 			advance: (publication) => {
 				if (!current()) return;
 				let changed = false;
 				for (const change of publication.changes) {
-					if (change.type === "entry" && change.value.conversationId === id) changed = true;
-					else if (change.type === "submission" && change.value.conversationId === id)
+					if (change.type === "entry" && change.value.conversationId === id) {
+						changed = true;
+						if (change.value.kind === "pi.assistant")
+							for (const message of change.value.model ?? [])
+								if (message.role === "assistant") this.#feed.message(message.content, true);
+						this.#feed.emit({ kind: "changed" });
+					} else if (change.type === "submission" && change.value.conversationId === id)
 						this.#observeSubmission(change.value);
 					else if (
 						change.type === "task" &&
@@ -8290,6 +8434,10 @@ export class DurableAdapter {
 					if (!current() || call.kind !== "value") return;
 					advanced = true;
 					this.#liveVersion++;
+					const state = call.value;
+					if (state.generation?.message) this.#feed.message(state.generation.message.content, false);
+					this.#feed.progress([...(state.tools ?? []), ...(state.nestedTools ?? [])]);
+					this.#feed.emit({ kind: "changed" });
 					this.#activeRuns = call.retired || call.value.run === undefined ? 0 : 1;
 				},
 				end: () => {},
@@ -8896,6 +9044,50 @@ export class DurableAdapter {
 		return total;
 	}
 
+	#projection(): ContextFrame["projection"] {
+		// Public ContextView.messages orders the effective contributions (including tool results).
+		// Preserve the positions of empty barriers, and never reorder the archive itself.
+		const positions = new Map(this.#contextMessages.map((message, index) => [message, index]));
+		const edits = new Map(
+			this.#allEntries.flatMap((entry) =>
+				(entry.edits ?? []).map((edit) => [edit.target, entry.id] as const),
+			),
+		);
+		const rows = this.#activeEntries.map((entry, index) => {
+			const messages = this.#contributions[index] ?? [];
+			const system = entry.kind === "pi.system" || messages.some((message) => message.role === "system");
+			const boundary = ["pi.reset", "pi.compaction", "compaction", "branch_summary"].includes(entry.kind)
+				? ("host-summary" as const)
+				: system
+					? ("system" as const)
+					: null;
+			const edit = edits.get(entry.id);
+			const position = positions.get(messages[0]!) ?? -1;
+			return {
+				position,
+				row: {
+					sourceEntryId: String(entry.id),
+					messages: clean<MessageDTO[]>([...messages]),
+					boundary,
+					...(entry.kind === "pi.system" &&
+					edit === undefined &&
+					position > 0 &&
+					messages.length &&
+					messages.every((m) => m.role === "system")
+						? { systemDelta: true }
+						: {}),
+					excluded: (messages as unknown as readonly MessageDTO[]).some(
+						(m) => m.role === "bashExecution" && m.excludeFromContext === true,
+					),
+					fingerprint: hash(edit === undefined ? [entry, messages] : [entry, messages, edit]),
+				},
+			};
+		});
+		const ordered = rows.filter((r) => r.position >= 0).sort((a, b) => a.position - b.position);
+		let next = 0;
+		return rows.map((r) => (r.position < 0 ? r : ordered[next++]!).row);
+	}
+
 	frame(): AdapterFrame {
 		if (this.#lazyObservation && !this.#executionCacheLoaded)
 			throw new MutationDenied("Cold execution frame is not loaded; prepareExecution is required");
@@ -8914,23 +9106,7 @@ export class DurableAdapter {
 				raw: clean<ContextFrame["entries"][number]["raw"]>(entry),
 			})),
 			activeEntryIds: this.#activeEntries.map((e) => String(e.id)),
-			projection: this.#activeEntries.map((entry, idx) => {
-				// SAFETY: Message in pi-ai contains role and structured content compatible with MessageDTO
-				const msgs = (this.#contributions[idx] ?? []) as unknown as readonly MessageDTO[];
-				return {
-					sourceEntryId: String(entry.id),
-					messages: clean<MessageDTO[]>([...msgs]),
-					boundary: msgs.some((m) => m.role === "system")
-						? ("system" as const)
-						: ["pi.compaction", "compaction", "branch_summary"].includes(entry.kind)
-							? ("host-summary" as const)
-							: null,
-					excluded: msgs.some(
-						(m) => m.role === "bashExecution" && (m as Record<string, unknown>).excludeFromContext === true,
-					),
-					fingerprint: hash([entry, msgs]),
-				};
-			}),
+			projection: this.#projection(),
 			model: this.#primaryModelDTO(),
 			usage: this.#frameUsage(),
 		});
@@ -9496,8 +9672,10 @@ export class DurableAdapter {
 	}
 
 	async dispose(): Promise<void> {
+		this.#feed.close();
 		await Promise.all([...this.#pendingQueue]);
 		this.#disposed = true;
+		this.#contextSlots.clear();
 		this.#statusEpoch++;
 		this.#statusUnsubscribe?.();
 		this.#statusUnsubscribe = undefined;

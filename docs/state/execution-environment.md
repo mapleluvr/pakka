@@ -14,7 +14,7 @@
 
 命令子进程仅继承 PATH、系统目录、临时目录、用户目录和基本 locale 等明确运行变量，不继承模型宿主的凭据、Node 启动钩子或完整环境。可信工具显式提供的 env 属于其宿主授权。这是环境卫生，不是文件系统或网络沙箱；本地命令仍具有当前 OS 用户权限。
 
-产品资源源按每次 generation 的批准 cwd 使用 Pi 公开加载器读取 instructions，并提供 skills/templates 的元数据与文件位置。资源设置使用原生 global/project settings 的只读 skills/prompts 视图；不解析 packages，不执行扩展或 MCP，不覆写用户文件。资源正文与模板参数不因出现在索引中而自动加载或展开。数据快照不授予权限；Runtime 在实际请求派发前核对原引用、cwd 与 authority。
+产品的 `pakka.local-resources` 通过 Pi 公开加载器按批准 cwd 读取 instructions、skills/templates 元数据与文件位置。请求前缀在同一 Conversation、目录及技能选择下复用进程内快照；首次使用、显式刷新或作用域改变时重新读取。技能目录查询独立发现可选项。资源设置使用原生 global/project settings 的只读 skills/prompts 视图；不解析 packages，不执行扩展或 MCP，不覆写用户文件。资源正文与模板参数不因出现在索引中而自动加载或展开。数据快照不授予权限；Runtime 在实际请求派发前核对原引用、cwd 与 authority。
 
 ## 能力与数据
 

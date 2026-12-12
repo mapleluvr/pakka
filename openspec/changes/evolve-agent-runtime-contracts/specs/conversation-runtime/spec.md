@@ -95,7 +95,7 @@
 
 #### Scenario: 显式刷新上下文源固定进程内快照并由受控端口按需重载
 
-- **WHEN** `RuntimeContextSource` 声明 `refresh: "explicit"`，并在同一 `(ConversationRef, cwd, skillsKey)` 作用域内经历多轮对话，或通过受控端口调用 `refreshContextSources(ref, options?)`（空闲态或工具执行期间）
+- **WHEN** `RuntimeContextSource` 声明 `refresh: "explicit"`，并在同一 `(ConversationRef, cwd, skillsKey)` 作用域内经历多轮对话，或通过受控端口调用 `refreshContextSources(ref, options)`（空闲态或工具执行期间）
 - **THEN** 运行时 MUST 仅在进程内按 `(sessionId, conversationId, incarnation, cwd, skillsKey, sourceId)` 缓存不可变快照（`skillsKey` 区分缺省全部与空数组 `[]`；MUST NOT 写入 `EntryArchive`；重开后首次主请求重新按当前授权 `render()`）；`cwd`、`skillsKey`、`incarnation` 变更或会话/Runtime 关闭时 MUST 即时清除快照；每次主请求 `beforeRequest` 与 `onPayload` MUST 继续同步执行与单次 `render` `AbortSignal` 解耦的 `check()`，发现撤权或拒绝时 MUST 清除快照并阻止派发
 - **AND** 每个精确六元槽位 `(sessionId, conversationId, incarnation, cwd, skillsKey, sourceId)` MUST 维护单槽单飞状态 `empty | filling(epoch, fillId) | ready(epoch, fillId, snapshot)` 与唯一单调 `fillId`：当 `eager: true` 清槽递增至代次 `E` 处于 `filling(E, F_eager)` 期间，同槽到达的普通 `beforeRequest` MUST 等待并复用该在途预热结果（等待受普通请求自身 `AbortSignal` 约束且取消普通请求不中止预热），不得在同代 `E` 上并发启动第二个覆盖性 `render()`；任何异步填充发布时 MUST 校验槽位仍精确处于 `filling(expectedEpoch, fillId)` 与完整六元键，失败方 MUST 仅在槽位仍精确处于 `filling(expectedEpoch, fillId)` 时清回 `empty`，MUST NOT 覆盖或删除已发布的 `ready` 快照或属于其他 `epoch`/`fillId` 的槽位
 - **AND** `refreshContextSources` MUST 校验当前授权、精确 `ConversationRef`（工具触发时另校验存活 `ToolInvocationScope` 绑定同一 `ConversationRef`）与目标集合（省略 `sourceIds` 作用于当前 profile 全部已批准 `explicit` 来源；显式传入未知、未获准或 `per-request` 来源 MUST 拒绝），保持 `ConversationRef.incarnation` 稳定且不干扰在飞 HTTP 请求

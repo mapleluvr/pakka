@@ -98,14 +98,27 @@ test("local product reads native instructions and resource indexes without loadi
 		assert.doesNotMatch(first, /BODY-NOT-AUTO-LOADED|CURRENT-CHILD-INSTRUCTION-SENTINEL/);
 		await assert.rejects(access(sentinel), { code: "ENOENT" });
 		assert.equal(await readFile(join(p.agentDir, "settings.json"), "utf8"), settings);
+		await writeFile(join(p.f.cwd, "AGENTS.md"), "RESOURCE-UPDATED");
+		await client.submit({ key: "still-pinned", text: "Check instructions" });
+		await host.waitForIdle();
+		assert.match(text(p.f.requests[1]!), /PROJECT-INSTRUCTION-SENTINEL/);
+		assert.doesNotMatch(text(p.f.requests[1]!), /RESOURCE-UPDATED/);
+		await app.runtime.refreshContextSources(member.ref, {
+			sourceIds: ["pakka.local-resources"],
+			check: () => {},
+		});
+		await client.submit({ key: "reloaded", text: "Read refreshed instructions" });
+		await host.waitForIdle();
+		assert.match(text(p.f.requests[2]!), /RESOURCE-UPDATED/);
+		assert.doesNotMatch(text(p.f.requests[2]!), /PROJECT-INSTRUCTION-SENTINEL/);
 		const configured = await catalog.configureAgent(member.ref, { cwd: child }, () => {});
 		const current = await app.runtime.conversation(configured.ref);
 		await current
 			.connect("configured-operator", ["input.submit"])
 			.submit({ key: "resources-two", text: "Read current project instructions" });
 		await current.waitForIdle();
-		assert.equal(p.f.requests.length, 2);
-		assert.match(text(p.f.requests[1]!), /CURRENT-CHILD-INSTRUCTION-SENTINEL/);
+		assert.equal(p.f.requests.length, 4);
+		assert.match(text(p.f.requests[3]!), /CURRENT-CHILD-INSTRUCTION-SENTINEL/);
 		await assert.rejects(access(sentinel), { code: "ENOENT" });
 	} finally {
 		await app?.close();
