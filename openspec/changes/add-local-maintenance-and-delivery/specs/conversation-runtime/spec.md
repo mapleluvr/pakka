@@ -26,6 +26,11 @@ Ordinary runtime opens SHALL respect product maintenance and restored-execution 
 - **THEN** the product SHALL identify the failed phase and direct the operator to the applicable check, distinguishing known port, configuration, storage, approval and writer failures without publishing arbitrary underlying exceptions or clearing ownership
 - **AND** an unresolved case SHALL preserve the original Session and direct the operator to review its current state
 
+#### Scenario: Another program uses the recorded process number
+
+- **WHEN** the recorded PID is in use but the original service is unavailable
+- **THEN** the product SHALL retain the claim, explain possible PID reuse, and direct the operator to recheck after normal exit without treating the PID as proof of service identity
+
 #### Scenario: One exited process left more than one writer
 
 - **WHEN** the operator previews an exited writer

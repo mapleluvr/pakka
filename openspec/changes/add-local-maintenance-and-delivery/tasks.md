@@ -17,7 +17,7 @@ Frozen candidate source SHA-256: `0a962daae2e8600d809a5d1b5ad8217892f0bdbb5f26d8
 ## Startup diagnosis and assisted writer recovery
 
 - [x] Separate launch, publication, runtime and shutdown outcomes. Distinguish a live or exited writer, a missing original database, port conflicts, absent or malformed configuration and incompatible approvals; preserve original state on uncertainty.
-- [x] Bind the assisted confirmation to the exact claim. Verify private preservation, changed and malformed claims, and two original Sessions with the same exited PID. Only the target can be released.
+- [x] Bind the assisted confirmation to the exact claim. Verify private preservation, changed and malformed claims, and two original Sessions with the same exited PID. Only the target can be released. Reuse the maintenance fixture with the unrelated test runner's PID: launch and confirmation explain reuse and retain the claim.
 - [x] Keep `apps/cli/test/launcher.test.ts` and `maintenance.test.ts` in the existing maintenance affected and release selections, heavy. Reuse real child processes and SQLite fixtures: launch stage reporting and exclusivity/preservation have distinct failure modes. No selector expansion. Windows maintenance run: 36 files, 156 passed, including 13 launcher and 10 maintenance cases. [Verification](../../../docs/verification/LAUNCHER-DIAGNOSTICS.md).
 
 ## Near-term resource pressure

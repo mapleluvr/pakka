@@ -70,15 +70,11 @@ async function diagnoseLaunch(
 					"PAKKA_STORAGE_MISSING",
 					"找不到原 Session 的 main.sqlite。请检查原磁盘是否挂载、数据目录是否移动；文件确已丢失时从原备份恢复，保留现有文件。",
 				);
-			const { inspectWriter } = await import("./maintenance.ts");
+			const { inspectWriter, activeWriterHint } = await import("./maintenance.ts");
 			const record = await inspectWriter(dataDir, sessionId);
 			if (record) {
 				const { pid, writerState } = record.preview;
-				if (writerState === "active")
-					return new LaunchError(
-						"PAKKA_WRITER_ACTIVE",
-						`原 Session 的占用进程号 ${pid} 仍在使用。请刷新「本机实例托管」，连接运行中的实例，或在原终端正常停止后再启动。`,
-					);
+				if (writerState === "active") return new LaunchError("PAKKA_WRITER_ACTIVE", activeWriterHint(pid));
 				if (writerState === "exited")
 					return new LaunchError(
 						"PAKKA_WRITER_EXITED",

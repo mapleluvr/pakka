@@ -32,7 +32,7 @@ restore 与 upgrade rollback 使用原 restore ID 在业务数据发布前撤销
 
 启动诊断按准备、登记、打开、发布、就绪后及停止分段。错误指出已确认的阶段、阻塞对象和下一步，区分配置、批准范围、端口、磁盘、维护状态与写入占用。仅凭打开失败不能判定 writer 已退出。普通启动保留原 Session、占用和未确认效果。
 
-`pakka recover writer` 只读核对原目录、Session、数据库文件与占用进程，返回 `writerState`（`active | exited | unknown`）和绑定该 Session、目录与记录原字节的 `confirmDigest`。自动衔接的维护客户端必须在独立确认后传入原 Session ID 和 `--expect-claim`；兼容既有只传 `--confirm` 的本机命令。执行时在私密目录保全并校验原记录，再次复核原字节与退出状态，由存储端校验精确 pid/nonce。进程活跃、无法确认或记录变化时拒绝；结果未确认时先重新读取现场。
+`pakka recover writer` 只读核对原目录、Session、数据库文件与占用进程，返回 `writerState`（`active | exited | unknown`）和绑定该 Session、目录与记录原字节的 `confirmDigest`。`active` 仅确认进程号在用；即使其他程序复用了该号码，仍保留占用，原实例是否在线须单独核对。自动衔接的维护客户端必须在独立确认后传入原 Session ID 和 `--expect-claim`；兼容既有只传 `--confirm` 的本机命令。执行时在私密目录保全并校验原记录，再次复核原字节与退出状态，由存储端校验精确 pid/nonce。进程活跃、无法确认或记录变化时拒绝；结果未确认时先重新读取现场。
 
 同进程号的其他 Session 只作为核对线索。已退出记录的预览最多检查 256 个目录项、列出 8 个相关 ID；`relatedIncomplete` 表示扫描受限或有无法核对的项。每个目标分别预览和确认。维护本身不启动服务，进程退出不证明工具效果已回滚。
 

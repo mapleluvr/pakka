@@ -186,6 +186,10 @@ function exited(pid: unknown) {
 	throw new Error("Original process is alive/running; maintenance refused");
 }
 const writerId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+export function activeWriterHint(pid: number) {
+	return `原 Session 的占用记录仍保留。进程号 ${pid} 可能已被其他程序复用，请勿按号结束程序。原实例运行中请连接已有实例；若已停止，等该程序正常退出后再运行 pakka recover writer 核对。`;
+}
+
 export async function inspectWriter(dataDir: string, sessionId: string) {
 	if (!writerId.test(sessionId)) throw new Error("Invalid original Session identity");
 	const storageDir = join(dataDir, "sessions", sessionId);
@@ -290,7 +294,9 @@ async function writer(home: string, target: MaintenanceTarget, flags: Map<string
 		throw new Error("确认的 Session 与预览目标不符，请核对 --session 和 --confirm。");
 	if (flags.has("--expect-claim") && flags.get("--expect-claim") !== confirmDigest)
 		throw new Error("占用记录已变化，请重新运行 pakka recover writer 核对原进程。");
-	if (writerState !== "exited") throw new Error("进程仍在运行或状态未知，不能释放占用；请先核对原实例。");
+	if (writerState === "active") throw new Error(activeWriterHint(pid));
+	if (writerState !== "exited")
+		throw new Error("无法核实原进程是否退出，已保留占用。请用原系统账户运行 pakka recover writer 核对。");
 	const directory = join(home, "maintenance");
 	const preservedClaim = join(directory, "writer-" + randomUUID() + ".json");
 	try {

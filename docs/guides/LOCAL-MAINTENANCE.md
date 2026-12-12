@@ -80,7 +80,9 @@ $w = pakka recover writer | ConvertFrom-Json
 $w | Select-Object sessionId, storageDir, pid, writerState, relatedSessions, relatedIncomplete
 ```
 
-核对目标目录和 Session ID。进程号仍在用（`active`）时连接已有实例或从原终端正常停止；无法确认（`unknown`）时核对账户和权限。旧版预览缺少状态或摘要时停止此流程，须独立确认原进程已退出并原样保全占用文件。
+核对目标目录和 Session ID。若 `writerState` 为 `active`，进程号仍在用，可能已被其他程序复用。刷新「本机实例托管」：原实例运行中就连接；已停止时可用 `Get-Process -Id $w.pid` 查看同号程序，等它正常退出后重新预览。请勿按号结束程序或手动删除占用文件。
+
+状态为 `unknown` 时核对账户和权限。旧版预览缺少状态或摘要时停止此流程，须独立确认原进程已退出并原样保全占用文件。
 
 确认是本次中断的原记录、`writerState` 为 `exited` 且决定释放后，单独执行：
 

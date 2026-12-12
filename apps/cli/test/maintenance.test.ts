@@ -206,6 +206,17 @@ test("recovery releases only an exited original writer before the original produ
 		const release = () =>
 			f.launch(["recover", "writer", "--confirm", f.sessionId, "--expect-claim", confirmDigest]).done;
 		const path = join(dirname(f.ready.sessionFile), "pakka-writer.json");
+		// A live number can belong to an unrelated process, here the test runner.
+		const reused = JSON.stringify({ ...JSON.parse(claim), pid: process.pid });
+		await writeFile(path, reused);
+		const occupied = await f.launch(["--no-open", "--control-stdin"]).done;
+		assert.equal(occupied.code, 1);
+		assert.match(occupied.stderr, /PAKKA_WRITER_ACTIVE.*复用/);
+		assert.doesNotMatch(occupied.stderr, /--confirm/);
+		const active = await f.launch(["recover", "writer", "--confirm", f.sessionId]).done;
+		assert.equal(active.code, 1);
+		assert.match(active.stderr, /复用.*退出.*核对/);
+		assert.equal(await readFile(path, "utf8"), reused);
 		const other = JSON.stringify({ ...JSON.parse(claim), nonce: randomUUID() });
 		await writeFile(path, other);
 		const changed = await release();
