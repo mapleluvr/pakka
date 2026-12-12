@@ -6,7 +6,7 @@ function resourceSettings(settings: ReturnType<SettingsManager["getGlobalSetting
 	return JSON.stringify({ skills: settings.skills ?? [], prompts: settings.prompts ?? [] });
 }
 
-/** Native local discovery per generation, never a Coding Agent session or an executable extension loader. */
+/** Native discovery on snapshot fill or skill listing; Runtime owns explicit snapshot refresh. */
 export function localResources(agentDir: string): RuntimeContextSource {
 	async function load(cwd: string) {
 		const { DefaultResourceLoader, SettingsManager } = await import("@earendil-works/pi-coding-agent");
@@ -37,6 +37,8 @@ export function localResources(agentDir: string): RuntimeContextSource {
 	}
 	return {
 		id: "pakka.local-resources",
+		placement: "durable-prefix",
+		refresh: "explicit",
 		version: 1,
 		profiles: ["default", "read-only"],
 		async skillIds(cwd) {
@@ -86,7 +88,7 @@ export function localResources(agentDir: string): RuntimeContextSource {
 			];
 			// This is an immutable data snapshot for one generation, not a permission grant.
 			// Runtime separately rechecks the original Conversation, cwd and request authority at dispatch.
-			return { text: parts.filter(Boolean).join("\n\n") || null, check: () => signal?.throwIfAborted() };
+			return { text: parts.filter(Boolean).join("\n\n") || null, check: () => {} };
 		},
 	};
 }

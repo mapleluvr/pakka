@@ -1,4 +1,4 @@
-# Conversation runtime API（`@pakka/agent@0.7.0`）
+# Conversation runtime API（`@pakka/agent` 工作区源码）
 
 `createRuntime(options)` 让受信任 bootstrap 在一个 Durable Harness/SQLite storage 中管理多个 Conversation。同 Session MAS 服务通过 runtime 的受控 catalog port 装配；MAS 的 client、membership 和 A2A 语义见 [MAS-API.md](MAS-API.md)。`createHost()` 提供单 Conversation 入口。每个入口依据持久 runtime 身份重开所属存储，保留原资源与额度。新建文件为 `main.sqlite`，`storage.json` 声明 backend/schema 与 WAL/FULL 策略；存储与恢复细则见 [SQLite 场景](../../openspec/changes/archive/2026-11-02-adopt-dynamite-sqlite-persistence/specs/conversation-runtime/spec.md)。
 
@@ -69,11 +69,39 @@ pakka-webui 保留宿主已有 resolver 作为初始来源，仅全局管理员�
 
 ## 受信任的当前上下文贡献
 
-`RuntimeOptions.contextSources` 接受宿主明确选择的 `RuntimeContextSource[]`。每个来源声明稳定的 `id`、正整数 `version` 和获准的 `profiles`；只有所选 profile 的主请求调用它。注册表在打开 storage 前复制并验证，来源身份参与这些 profile 的持久身份，正常重开拒绝未确认的定义替换。更改 renderer 实现时，宿主应显式更改定义版本。
+受信任 bootstrap 在 `RuntimeOptions.contextSources` 注册稳定的 `id`、正整数 `version`、获准的 `profiles` 和 `render`。来源身份、位置和刷新方式属于 profile 批准边界；更新声明版本可在同一批准范围内重开。
 
-`render({ target, cwd, signal })` 接收冻结的精确 `ConversationRef`、当前原生 Conversation 的批准工作目录与取消信号，可以异步读取宿主服务，返回 `{ text, check }`。`text: null` 明确省略本次贡献；单个来源没有独立字符上限，所有来源的非空 `text` 合计最多 65536 个 UTF-16 code units，整个 Runtime 共享这一总预算。超出总量会阻止实际 provider dispatch。`check()` 必须同步完成并返回 `undefined`，重新校验读取时捕获的状态；异步/thenable 返回、额外结果字段、非法文本或私密来源错误都阻止实际 provider dispatch。检查覆盖异步凭据解析之后的效果边界；已准备的 attempt 不因迟到失效退还。
+`render({ target, cwd, skills, signal })` 接收精确的 `ConversationRef`、批准目录、可选技能选择与本次读取的取消信号，返回 `{ text, check }`。返回 `text: null` 可省略贡献。来源文本没有共享字符硬上限，调用方应按模型窗口规划预算。每次主请求准备和最终派发前都调用同步的 `check()`；其成功返回值须为 `undefined`，检查须独立于单次读取的 signal。来源不可用时阻止派发，预留前不消耗 attempt，已提交的预留不退还。
 
-这些文本只装入当前主请求的临时 system sections，不改写 raw Conversation history，也不成为永久重放的 instructions。历史中的用户内容或真实工具结果仍保留原始含义。调用方不会取得 Pi Harness、Conversation、Tx、provider 凭据或可伪造的原生 scope。通过原有公开准备 callback 保留既有的权限、projection、receipt 与配额检查。
+- `placement` 默认 `"ephemeral-tail"`，附在本次请求尾部；`"durable-prefix"` 按稳定键序和固定时间戳合入前导 system。两者均只进入请求，不写入历史。前缀稳定性限于宿主分区，实际缓存命中由 provider 决定。
+- `refresh` 默认 `"per-request"`。选择 `"explicit"` 时，进程内按精确 Conversation、目录、技能选择和来源复用快照；缺省技能与空数组不同。切换作用域、撤权、关闭或重开后重新取得内容。WebUI 的 `pakka.local-resources` 采用显式刷新，修改项目指令后由下游选择刷新时机。
+- 调用 `await runtime.refreshContextSources(ref, { check, sourceIds, eager, signal, scope })`。必须提供当前调用权检查 `check`，工具内另传同一 Conversation 的存活 `scope`。省略 `sourceIds` 表示全部获准的 explicit 来源；未知、重复或逐请求来源会被拒绝。缺省懒刷新使下次请求重读；`eager: true` 预热并让并发请求共享填充。成功返回 `{status:"refreshed", sourceIds, slots}`，预热失败返回 `{status:"failed", reason:"unavailable"}`，不会恢复旧快照。`sourceIds` 列出选中的来源。懒刷新时 `slots` 为空；预热成功后按 `sourceId` 对比两次摘要的 `fingerprint` 即可判断内容是否变化，所选来源缺少摘要表示本次返回 `text: null`。刷新保持 incarnation，不修改已发出的请求。
+
+下游可将刷新装配为命令或工具。以下示例由受信任宿主提供 `getRuntime()` 和同步的 `checkRefresh(target)`（失权时抛出）。把工具登记到允许使用该来源的 profile 后，模型可通过 `tool_search` 披露它。`invocationFor(scope)` 在本次工具调用期间给出精确目标和 `callId`；授权由宿主实时核验。
+
+```ts
+import { invocationFor, type ConversationRef, type Runtime, type RuntimeOptions } from "@pakka/agent";
+
+function refreshTool(getRuntime: () => Runtime, checkRefresh: (ref: ConversationRef) => void):
+	NonNullable<RuntimeOptions["tools"]>[number] {
+	return {
+		name: "refresh_local_resources",
+		description: "Reload local instructions and skills for the next model request",
+		parameters: { type: "object", properties: {}, additionalProperties: false },
+		deferred: true,
+		callers: ["model"],
+		async execute(_args, signal, scope) {
+			const { target } = invocationFor(scope);
+			const result = await getRuntime().refreshContextSources(target, {
+				sourceIds: ["pakka.local-resources"],
+				check: () => checkRefresh(target),
+				scope, signal, eager: true,
+			});
+			return JSON.stringify(result);
+		},
+	};
+}
+```
 
 可选 memory 的真实消费见 [`consumer-pocket-memory.mjs`](../../consumer/pocket-memory.mjs)：`createPocketMemory()` 分别提供 `.tools`、`.source` 和 `.attach()`；宿主在 Runtime 里显式选择前两者，并在首次工作前绑定受控服务。只安装 Backend/Client/WebUI 不会自动安装工具或来源。项目范围、人类审批与恢复语义见 [WebUI 开发契约](../development/WEBUI-DEVELOPMENT.md)。
 
@@ -112,6 +140,14 @@ pakka-webui 保留宿主已有 resolver 作为初始来源，仅全局管理员�
 通过 Host receipt event 或 `client.receipt(id)` 观察撤回确认。相同 key 重试必须保持原 text/mode，且前一 admission 已 released；换 mode 是幂等冲突。
 
 `createRuntime({ ...options, reopenSessionFile })` 验证 provenance、已登记 profile、批准目录及预算政策，按受控配置演进登记新增 profile 或额度变化，恢复所有现存成员的 authority 后才允许 progress。纯重开/inspection 不发送 HTTP。Session quotas 与 Conversation identity 保留，旧 capability、lease、tool scope、Host closure 不复活。Host 的直接输入回执 ledger 仍是进程内状态；不要把这条兼容路径用作跨重启 A2A 去重。
+
+### 旧 Session 的上下文源迁移
+
+把 `pakka.local-resources` 从 `ephemeral-tail` / `per-request` 改为 `durable-prefix` / `explicit` 会改变已批准的 profile。沿用旧配置的 managed Session 需在升级时逐库离线批准；日常 `refreshContextSources` 只负责更新已批准来源的进程内快照。
+
+1. 停止原 writer，核对原 Session 身份和备份。由受信任宿主用原物理目录、原 Session ID 和完整目标配置调用 `migrateRuntimeProfiles({ storageDir, expectedSessionId, runtime })`，省略 `confirmDigest` 只读预览。
+2. 对照 `currentApproval` 与 `targetApproval`、逐 profile 的 `changes` 和当前模型的 `blockedConversations`。仅有旧哈希时 `currentApproval` 为 `null`，`legacyUnprovable` 为真，须逐项审批拟采用值。即便 `current` 和 `target` 的兼容哈希相同，位置和刷新方式也可能不同。
+3. 先处理无法重绑的模型和未完成工作（`pendingTasks`、`queuedInputs`、`pendingRecords`）。明确批准后用同一组参数附加 `confirmDigest: preview.digest` 确认。独占复核发现批准值、演进序号或其他摘要输入变化时，重新预览和审批。成功后用原 `reopenSessionFile` 重开。
 
 ## Coordinator store 与明确 storage 地址
 
@@ -158,7 +194,7 @@ try {
 
 ## Conversation 读取与显示端口
 
-受信任 bootstrap 使用 `runtime.readConversation(ref, check, { limit, beforeEntryId })` 取得冻结的 `ConversationSnapshot`：已提交消息、display records、live tools 和 usage。只投影所选 Conversation，不返回原生 handles、system/config/provider identity。异步读取完成后重验 `check`。每页最多 256 entries，JSON envelope 上限 2 MiB；`truncated` 表示当前页受限。使用响应的 `olderBeforeId` 作为下一页的 `beforeEntryId` 读取更早记录。读取只作授权观察，不启动模型或提交存储。
+受信任 bootstrap 使用 `runtime.readConversation(ref, check, { limit, beforeEntryId })` 取得冻结的 `ConversationSnapshot`：已提交消息、display records、live tools 和 usage。只投影所选 Conversation，不返回原生 handles、system/config/provider identity。异步读取完成后重验 `check`。每页最多 256 entries，JSON envelope 上限 2 MiB；`entriesTruncated` 表示还有更早记录。使用响应的 `olderBeforeId` 作为下一页的 `beforeEntryId` 读取更早记录。读取只作授权观察，不启动模型或提交存储。
 
 ### 冷观察、预览与完整内容
 
@@ -167,6 +203,10 @@ try {
 `runtime.previewConversation(ref, check, { limit, beforeEntryId, maxBytes })` 返回有界展示投影：页同时受条数和至多 256 KiB 字节限制，使用 `olderBeforeId` 前翻；完整存档并未裁剪。文本、参数和图片携带 `ConversationContentReference`，其中 `source/entryId/sourceConversationId/taskId/callId/path/revision` 定位原已发布字段。引用不授予权限，也不是客户端可以修改后获得另一资源的路径。
 
 `runtime.readContent(ref, reference, { offset, length }, check)` 每次读取至多 64 KiB 的原来源范围，返回 `{ reference, text, offset, nextOffset, complete }`。等待前后检查原目标、当前 read 权限、分叉可见性和确切内容版本。范围坐标沿用来源编码字节；`text` 已解码，不能以其字符长度计算下一原文位置，必须使用 `nextOffset`。JSON 转义和 Unicode 字节边界仍能逐块重建原字段值。范围失效、版本变化、撤权或读取未确认都拒绝／要求重新核对，不串联别处同号调用，也不把未知状态伪造为完成。
+
+单条记录超出预览预算时，在线和离线读取都保留可前翻的最小截断记录。已发布字段按版本引用读取；live 参数仅供预览，源端丢弃的输出无法通过引用恢复。
+
+`runtime.observeConversation(ref, { check, signal, capacity })` 返回只读异步迭代器。订阅前和每次投递前同步核验 read 权限；宿主须将撤权和取消接入 `signal`，使空闲订阅也立即关闭。每个订阅独立缓存 1–256 条事件（默认 64）。`text`、`thinking` 提供增量，`tool` 可携带嵌套调用的 `parentCallId`，`changed` 提示重新读取。溢出时丢弃积压并投递 `resyncRequired` 与当前 `observationRevision`；消费者应重新读取权威快照。使用 `for await` 退出或调用 `return()` 释放订阅。
 
 `runtime.observationRevision(ref, check)` 是廉价进程内变化标记，不是持久游标、正文版本或授权。`runtime.prepareExecution(ref, check)` 在显式需要时装载保留完整语义的执行 frame；该调用自身不启动任务。真正执行仍按原权限、预算、受控策略及 native scheduler 契约准备上下文。本读取／展示模式不代替执行 frame 的容量、全局 Runtime 字节预算或 worker 故障隔离。
 

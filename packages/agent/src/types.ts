@@ -51,6 +51,90 @@ export interface WriterRecoveryReceipt {
 	readonly pid: number;
 	readonly nonce: string;
 }
+export interface CodemodeOptions {
+	readonly enabled: boolean;
+	readonly inlineBudget?: number;
+}
+export interface FacetAdmissionOptions {
+	readonly facetId: string;
+	readonly admitted: boolean;
+}
+export type ToolReplayMode = "safe" | "unsafe";
+export type ToolCaller = "model" | "tools";
+export interface ToolOutputLimits {
+	readonly textMaxUtf16: number;
+	readonly textMaxUtf8Bytes: number;
+	readonly mediaBlockMaxBytes: number;
+	readonly mediaTotalMaxBytes: number;
+	readonly structuredOutputMaxUtf8Bytes: number;
+	readonly structuredOutputMaxDepth: number;
+	readonly detailsMaxUtf8Bytes: number;
+	readonly detailsMaxDepth: number;
+}
+export interface ToolTextBlock {
+	readonly type: "text";
+	readonly text: string;
+}
+export interface ToolMediaBlock {
+	readonly type: "image";
+	readonly mimeType: string;
+	readonly data: string;
+}
+export type ToolContentBlock = ToolTextBlock | ToolMediaBlock;
+export interface ToolResultEnvelope {
+	readonly content?: string | readonly ToolContentBlock[];
+	readonly structuredOutput?: JsonValue;
+	readonly details?: JsonValue;
+	readonly isError?: boolean;
+}
+export type ToolReturnValue = string | ToolResultEnvelope;
+export interface FrozenToolInvocation {
+	readonly target: ConversationRef;
+	readonly sessionId: string;
+	readonly conversationId: string;
+	readonly callId: string;
+}
+export interface RuntimeProfileChange {
+	readonly profile: string;
+	readonly kind: "added" | "changed" | "removed";
+	readonly previous: string | null;
+	readonly next: string | null;
+	readonly inUse: boolean;
+	/** True when upgrading a legacy single-hash managed database whose prior structured fields are unprovable. */
+	readonly legacyUnprovable?: boolean;
+}
+export interface BlockedConversationModelRebind {
+	readonly key: string;
+	readonly conversationId: string;
+	readonly profile: string;
+	readonly currentModel: string;
+}
+export interface RuntimeProfileMigrationOptions {
+	readonly storageDir: string;
+	readonly expectedSessionId: string;
+	readonly runtime: RuntimeOptions;
+	/** Omit for read-only zero-write preview. When set, must match the computed plan digest. */
+	readonly confirmDigest?: string;
+	/** Permit migration while pending tasks, queued inputs, or record work remain (default false). */
+	readonly allowPendingWork?: boolean;
+}
+export interface RuntimeProfileMigrationResult {
+	/** Trusted offline comparison. Legacy hashes do not prove the previous structured approval. */
+	readonly currentApproval: import("./internal/approval-descriptor.ts").ProfileApprovalDescriptor | null;
+	readonly targetApproval: import("./internal/approval-descriptor.ts").ProfileApprovalDescriptor;
+	readonly status: "unchanged" | "preview" | "migrated";
+	readonly sessionId: string;
+	readonly storageDir: string;
+	readonly digest: string;
+	readonly current: Readonly<Record<string, string>>;
+	readonly target: Readonly<Record<string, string>>;
+	readonly changes: readonly RuntimeProfileChange[];
+	readonly legacyUnprovable: boolean;
+	readonly blockedConversations: readonly BlockedConversationModelRebind[];
+	readonly pendingTasks: number;
+	readonly queuedInputs: number;
+	readonly pendingRecords: number;
+}
 export type InputMode = "prompt" | "steer" | "followUp";
 export type ReceiptState =
 	| "reserved"
@@ -154,6 +238,8 @@ export interface ProjectedEntryDTO {
 	readonly sourceEntryId: string;
 	readonly messages: readonly MessageDTO[];
 	readonly boundary: "system" | "host-summary" | null;
+	/** Only an unedited mid-conversation pi.system may be crossed by a replacement. */
+	readonly systemDelta?: boolean;
 	readonly excluded: boolean;
 	/** SHA-256 of exact source, effective messages and relevant edit identities. Not a capability. */
 	readonly fingerprint: string;
@@ -184,7 +270,31 @@ export interface ArtifactSnapshot {
 	readonly version: number;
 	readonly records: readonly JsonValue[];
 }
+export interface ContextSlot {
+	readonly sourceId: string;
+	readonly placement: "durable-prefix" | "ephemeral-tail";
+	readonly refresh: "per-request" | "explicit";
+	readonly utf16Length: number;
+	readonly fingerprint: string;
+}
+export interface ContextRefreshOptions {
+	readonly check: () => void;
+	readonly scope?: ToolInvocationScope;
+	readonly sourceIds?: readonly string[];
+	readonly eager?: boolean;
+	readonly signal?: AbortSignal;
+}
+export type ContextRefreshResult =
+	| {
+			readonly status: "refreshed";
+			readonly sourceIds: readonly string[];
+			readonly slots: readonly ContextSlot[];
+	  }
+	| { readonly status: "failed"; readonly reason: "unavailable" };
+
 export interface ContextFrame {
+	/** Mounted request contributions. Absent outside request projection. */
+	readonly contextSlots?: readonly ContextSlot[];
 	readonly durableSessionId?: string;
 	readonly conversationId?: string;
 	readonly providerSessionId?: string;
@@ -493,6 +603,7 @@ export interface ConversationProfile {
 	readonly model?: string;
 	readonly thinkingLevel?: ModelThinkingLevel;
 	readonly systemPrompt?: string;
+	readonly codemode?: CodemodeOptions;
 	readonly tools?: HostOptions["tools"];
 }
 export interface RuntimeContextValue {
@@ -506,6 +617,8 @@ export interface RuntimeContextSource {
 	readonly version: number;
 	/** Explicit approved profile selection; no implicit activation by a WebUI facet. */
 	readonly profiles: readonly string[];
+	readonly placement?: "durable-prefix" | "ephemeral-tail";
+	readonly refresh?: "per-request" | "explicit";
 	render(
 		/** Current approved native Conversation cwd, including later directory changes. */
 		input: Readonly<{
@@ -683,6 +796,23 @@ export interface ConversationReadOptions {
 	readonly limit?: number;
 	/** Exclusive committed entry boundary within this exact Conversation reference. */
 	readonly beforeEntryId?: string;
+}
+export type ObservationEvent =
+	| { readonly kind: "text" | "thinking"; readonly index: number; readonly delta: string }
+	| {
+			readonly kind: "tool";
+			readonly callId: string;
+			readonly name: string;
+			readonly status: string;
+			readonly parentCallId?: string;
+			readonly outputPreview?: string;
+	  }
+	| { readonly kind: "changed" }
+	| { readonly kind: "resyncRequired"; readonly observationRevision: number };
+export interface ObservationOptions {
+	readonly check: () => void;
+	readonly signal: AbortSignal;
+	readonly capacity?: number;
 }
 export interface ConversationSnapshot {
 	readonly ref: ConversationRef;
@@ -1045,6 +1175,11 @@ export interface HistoricalEntryContent {
 /** Generic model catalog readiness state; never exposes configuration paths, fragments, or credentials. */
 export type ModelCatalogReadiness = "preparing" | "ready" | "unavailable";
 export interface Runtime {
+	observeConversation(
+		ref: ConversationRef,
+		options: ObservationOptions,
+	): AsyncIterableIterator<ObservationEvent>;
+	refreshContextSources(ref: ConversationRef, options: ContextRefreshOptions): Promise<ContextRefreshResult>;
 	root(): Host;
 	/** Exact archived messages, independent of current projection. Unrecoverable effective versions are refused. */
 	readHistoricalEntry(
@@ -1112,6 +1247,11 @@ export interface Runtime {
 	/** Durable display-only record, never a model input; retries require an identical actor/request/payload. */
 	writeDisplay(ref: ConversationRef, input: DisplayWrite, check: () => void): Promise<DisplayReceipt>;
 	conversation(ref: ConversationRef): Promise<Host>;
+	admitFacet(
+		ref: ConversationRef,
+		options: FacetAdmissionOptions,
+		check: () => void,
+	): Promise<ConversationRef>;
 	waitForIdle(): Promise<void>;
 	close(): Promise<void>;
 }
@@ -1155,14 +1295,20 @@ export interface HostOptions {
 	prepareInput?: (
 		input: Readonly<{ principal: string; text: string; mode: InputMode }>,
 	) => Promise<{ action: "handled" } | { action: "text"; text: string }>;
+	codemode?: CodemodeOptions;
 	tools?: readonly {
 		name: string;
 		description: string;
 		parameters: Record<string, unknown>;
+		replay?: ToolReplayMode;
+		callers?: readonly ToolCaller[];
+		deferred?: boolean;
+		structuredOutputSchema?: Record<string, unknown>;
+		outputLimits?: Partial<ToolOutputLimits>;
 		execute(
 			args: Record<string, unknown>,
 			signal: AbortSignal | undefined,
 			scope: ToolInvocationScope,
-		): Promise<string>;
+		): Promise<ToolReturnValue>;
 	}[];
 }

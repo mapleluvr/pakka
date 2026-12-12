@@ -23,7 +23,7 @@ checks 具有请求/attempt 作用域，保存在执行中的回调链。恢复�
 
 普通扩展异常沿 Durable 的 report-and-skip 路径处理；策略拒绝由 block 或 check 表达。取消及独立的模型/存储异常沿各自契约处理。[Runtime](runtime.md)维护 Host、authority 与 unknown 的跨模块关系。
 
-主模型由可信宿主提供的 Pi Models／目录选择 provider、模型与真实能力；显式旧配置保留原 OpenAI-completions 接缝。原生自动重试和自动压缩处于关闭状态，受控上下文策略由 [Runtime](runtime.md)及所属策略管理。辅助 inference 使用各自的 allowlist、预算及 pre-payload source guard。provider transport retry 位于 payload 回调之后；启用重试的组合须另行验证逐请求 guard，当前装配以禁用自动重试维持检查边界。
+主模型由可信宿主提供的 Pi Models／目录选择 provider、模型与真实能力；显式旧配置保留原 OpenAI-completions 接缝。原生自动重试和自动压缩处于关闭状态，受控上下文策略由 [Runtime](runtime.md)及所属策略管理。辅助 inference 使用各自的 allowlist、预算及 pre-payload source guard。固定版 `pi-ai` 的 provider transport retry 位于 `onPayload` 回调之外；仅在每次实际 HTTP 重发前均重验当前授权、取消信号、尚未产生不可逆输出并取得独立预算预留的传输组合中才允许启用受控有界瞬态流式重试，无法提供逐次重发门禁的 provider 组合维持零重试，且原生 generation retry 与自动压缩继续保持关闭。
 
 ## 字节档案读取
 

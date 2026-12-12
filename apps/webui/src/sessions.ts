@@ -419,6 +419,7 @@ export async function createManagedSessions(options: {
 				fork: (ref, input) => clientFor(actor, ref).fork(ref, input),
 				read: (ref, page) => clientFor(actor, ref).read(ref, page),
 				preview: (ref, page, check) => clientFor(actor, ref).preview(ref, page, check),
+				observe: (ref, signal) => clientFor(actor, ref).observe(ref, signal),
 				observationRevision: (ref) => clientFor(actor, ref).observationRevision(ref),
 				readContent: (ref, reference, range, check) =>
 					clientFor(actor, ref).readContent(ref, reference, range, check),

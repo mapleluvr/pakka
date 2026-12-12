@@ -14,11 +14,11 @@
 
 命令子进程仅继承 PATH、系统目录、临时目录、用户目录和基本 locale 等明确运行变量，不继承模型宿主的凭据、Node 启动钩子或完整环境。可信工具显式提供的 env 属于其宿主授权。这是环境卫生，不是文件系统或网络沙箱；本地命令仍具有当前 OS 用户权限。
 
-产品资源源按每次 generation 的批准 cwd 使用 Pi 公开加载器读取 instructions，并提供 skills/templates 的元数据与文件位置。资源设置使用原生 global/project settings 的只读 skills/prompts 视图；不解析 packages，不执行扩展或 MCP，不覆写用户文件。资源正文与模板参数不因出现在索引中而自动加载或展开。数据快照不授予权限；Runtime 在实际请求派发前核对原引用、cwd 与 authority。
+产品的 `pakka.local-resources` 通过 Pi 公开加载器按批准 cwd 读取 instructions、skills/templates 元数据与文件位置。请求前缀在同一 Conversation、目录及技能选择下复用进程内快照；首次使用、显式刷新或作用域改变时重新读取。技能目录查询独立发现可选项。资源设置使用原生 global/project settings 的只读 skills/prompts 视图；不解析 packages，不执行扩展或 MCP，不覆写用户文件。资源正文与模板参数不因出现在索引中而自动加载或展开。数据快照不授予权限；Runtime 在实际请求派发前核对原引用、cwd 与 authority。
 
 ## 能力与数据
 
-合作工具通过 `executionFor(scope)` 取得冻结的 `ExecutionAccess`。它提供文件、目录、reader、watch、临时资源和命令能力，方法使用标准 AbortSignal；Pi Context、可变 env、原生 reader 和工具 API 留在 `durable-adapter.ts`。二进制数据使用冻结的 `{ base64 }` DTO，命令输出按 stdout/stderr 分开回调。工具能力不包含 owner 的 `cleanup()`。
+合作工具通过 `executionFor(scope)` 取得冻结的 `ExecutionAccess`。它提供文件、目录、reader、watch、临时资源和命令能力，方法使用标准 AbortSignal；Pi Context、可变 env、原生 reader 和工具 API 封闭在 `@pakka/agent` 内部适配器中。二进制数据使用冻结的 `{ base64 }` DTO，命令输出按 stdout/stderr 分开回调。工具能力不包含 owner 的 `cleanup()`。
 
 `ExecutionDriver` 是可信 bootstrap 的中性驱动接口。`id` 标识文件命名空间，`cwd` 必须匹配批准目标；这与标识策略/配置版本的 `ExecutionConfiguration.id` 是两个不同身份。可选方法缺失时得到 `not_supported`，缺失命令执行能力得到 `shell_unavailable`。驱动通过返回可关闭的 reader/watch 能力保持跨调用状态；binary reader 在路径替换后仍关联原打开对象。
 
@@ -31,7 +31,7 @@
 - 单次取消传入该调用的 AbortSignal，和 owner cleanup 分开。timeout 是执行时限，单位秒。输出 spill 和临时文件由环境保持到其约定的消费/清理边界。
 - 驱动拒绝 `open()` 时负责收回尚未返回的资源。已返回但身份不匹配的 driver 仍由 adapter 负责清理；缺少 cleanup 或 cleanup 失败保留未确认的 ownership，阻止释放 writer。
 - 生命周期或权限撤销拒绝后续效果和过期结果的交付，与驱动报告的未知效果分开分类。原生工具在异步读取之后同样重验 invocation，重开不会允许旧 edit 写回。
-- 未分类的执行失败、无法识别的结果封套或未知效果使 Host 失败关闭；reader 和普通方法遵守相同规则，工具捕获异常或请求取消不解除未知状态。已观测到的文件效果保留，不自动重放。
-- Session provenance 保存默认执行配置的指纹，managed Runtime 还保存各 profile 的指纹。重开保持相同配置，显式添加、移除或改变执行配置需重新选择 Session，不能绕过原存储核对。进程内能力和打开的句柄由本次宿主重新建立。
+- 纯只读环境操作的结构化错误、由驱动显式证明尚未产生任何目录或文件变更的前置拒绝（`effectState: "none"`），以及在子进程退出与输出 spill 已完整结算后由适配层捕获的调用方输出观察回调异常，均以结构化错误封套（`ok: false`）返回给调用工具，`Host` 保持 ready。多步写入（含递归建父目录后写文件）或已打开写入的中途失败、未附带零变更证明的变更错误、命令输出 spill 失败或进程结算未确认的 `callback_error`、无法识别的结果封套及驱动报告的未知效果使 `Host` 失败关闭；reader 与普通方法遵守同一边界，工具捕获异常或请求取消不解除未知状态。已观测到的文件效果保留，不自动重放。
+- 存储来源记录保存默认执行配置指纹（含工具与 PowerShell 程序选择），managed Runtime 另按各 profile 保存执行配置指纹并纳入结构化批准边界。常规重开在任何恢复写入前核对执行配置指纹；根执行配置变更或未获离线确认的 profile 执行配置变更被常规重开拒绝。进程内能力和打开的句柄由本次宿主重新建立。
 
 细粒度场景见 [Runtime 补充](../../openspec/changes/archive/2026-12-01-add-execution-environment/specs/conversation-runtime/spec.md)，类型见 [execution-types.ts](../../packages/agent/src/execution-types.ts)，用法见[执行环境指南](../guides/EXECUTION-ENVIRONMENT.md)。原生拒绝与结算由 [Durable 补丁契约](durable-patch.md)维护。

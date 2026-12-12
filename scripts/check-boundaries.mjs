@@ -7,6 +7,20 @@ const requireDist = process.argv.includes("--require-dist");
 const root = realpathSync(dirname(dirname(fileURLToPath(import.meta.url))));
 const metadata = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const domains = new Set(["@pakka/dynamite", "@pakka/mas-devpack", "@pakka/memo", "@pakka/rsi"]);
+// Sole runtime import shell for @earendil-works/pi-durable. Other source/dist files may only use
+// explicitly allowlisted pure `import type` references (no value imports, no dynamic imports).
+const durableRuntimeShells = new Set([
+	"packages/agent/src/durable-adapter.ts",
+	"packages/agent/dist/durable-adapter.js",
+]);
+const durableTypeImportAllowlist = new Set([
+	"packages/agent/src/durable-adapter.ts",
+	"packages/agent/dist/durable-adapter.d.ts",
+	"packages/agent/src/conversation-preview.ts",
+	"packages/agent/dist/conversation-preview.d.ts",
+	"packages/agent/src/entry-preview.ts",
+	"packages/agent/dist/entry-preview.d.ts",
+]);
 const packages = metadata.workspaces.map((path) => ({
 	path: resolve(root, path),
 	...JSON.parse(readFileSync(join(root, path, "package.json"), "utf8")),
@@ -68,6 +82,16 @@ for (const pkg of packages) {
 			const parts = spec.split("/"),
 				name = spec.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
 			if (domains.has(name)) failures.push(path + ": upstream imports downstream " + spec);
+			if (name === "@earendil-works/pi-durable") {
+				const isAllowedTypeOnly = typeOnly && durableTypeImportAllowlist.has(path);
+				const isAllowedRuntimeShell = durableRuntimeShells.has(path);
+				if (kind === "dynamic" && !isAllowedRuntimeShell)
+					failures.push(path + ": dynamic import of @earendil-works/pi-durable is forbidden outside durable-adapter");
+				else if (!typeOnly && !isAllowedRuntimeShell)
+					failures.push(path + ": runtime import of @earendil-works/pi-durable is forbidden outside durable-adapter (" + spec + ")");
+				else if (typeOnly && !isAllowedTypeOnly && !isAllowedRuntimeShell)
+					failures.push(path + ": unallowlisted type-only import of @earendil-works/pi-durable (" + spec + ")");
+			}
 			if (
 				!spec.startsWith(".") &&
 				!spec.startsWith("#") &&
@@ -92,11 +116,25 @@ for (const pkg of packages) {
 				failures.push(path + ": downstream alias " + spec);
 			edges.push({ file: path, line, spec, typeOnly, target: normal(relative(root, target)), kind });
 		}
+		function isImportClauseTypeOnly(clause) {
+			if (!clause) return false;
+			if (clause.isTypeOnly) return true;
+			if (clause.name) return false;
+			const bindings = clause.namedBindings;
+			if (!bindings || !ts.isNamedImports(bindings) || bindings.elements.length === 0) return false;
+			return bindings.elements.every((el) => el.isTypeOnly);
+		}
+		function isExportClauseTypeOnly(node) {
+			if (node.isTypeOnly) return true;
+			const clause = node.exportClause;
+			if (!clause || !ts.isNamedExports(clause) || clause.elements.length === 0) return false;
+			return clause.elements.every((el) => el.isTypeOnly);
+		}
 		function visit(node) {
 			if (ts.isImportDeclaration(node))
-				record(node, node.moduleSpecifier, node.importClause?.isTypeOnly ?? false);
+				record(node, node.moduleSpecifier, isImportClauseTypeOnly(node.importClause));
 			else if (ts.isExportDeclaration(node) && node.moduleSpecifier)
-				record(node, node.moduleSpecifier, node.isTypeOnly);
+				record(node, node.moduleSpecifier, isExportClauseTypeOnly(node));
 			else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument))
 				record(node, node.argument.literal, true);
 			else if (

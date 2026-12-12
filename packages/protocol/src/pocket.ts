@@ -1359,7 +1359,7 @@ function command(v: unknown): v is PocketCommand {
 				ref(v.target) &&
 				shape(v.input, ["requestId", "text", "mode"]) &&
 				identity(v.input.requestId) &&
-				string(v.input.text, 65536) &&
+				typeof v.input.text === "string" &&
 				!!v.input.text.trim() &&
 				["prompt", "steer", "followUp"].includes(v.input.mode as string)
 			);

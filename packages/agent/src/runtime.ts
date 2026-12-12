@@ -100,6 +100,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 	let closing: Promise<void> | undefined;
 	runtime = Object.freeze({
 		root: () => root,
+		refreshContextSources: port.refreshContextSources,
+		observeConversation: port.observeConversation,
 		view: () => port.view(),
 		budgetPolicy: (check: () => void) => port.budgetPolicy(check),
 		changeBudget: (input: RuntimeBudgetChange, check: () => void) => port.changeBudget(input, check),
@@ -186,9 +188,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 				},
 			});
 		},
+		admitFacet: (ref: ConversationRef, opts: Parameters<Runtime["admitFacet"]>[1], check: () => void) =>
+			port.admitFacet(ref, opts, check),
 		waitForIdle: () => port.waitForIdle(),
 		close: () =>
 			(closing ??= (async () => {
+				port.closeObservations();
 				await Promise.allSettled([...setups.values()].map((entry) => entry.ready));
 				const cleanup = await Promise.allSettled([...setups.values()].map((entry) => entry.dispose?.()));
 				const results = await Promise.allSettled([...hosts.values()].map(({ host }) => host.dispose()));

@@ -148,7 +148,7 @@ export class StrategyControl {
 	#runs = new WeakMap<object, Identity>();
 	#invocations = new WeakMap<object, Identity & { active: boolean }>();
 	#local = new AsyncLocalStorage<object>();
-	#request: { id: string; strategyId: string } | undefined;
+	#request: { id: string; strategyId: string; slots?: ContextFrame["contextSlots"] } | undefined;
 	#permitId: string | undefined;
 	#namespaceVersion: 1 | 2;
 	constructor(root: string, policies: readonly InferencePolicy[], ports: Ports, namespaceVersion: 1 | 2 = 1) {
@@ -162,10 +162,9 @@ export class StrategyControl {
 				!p.strategyId ||
 				ids.has(p.strategyId) ||
 				(p.modelKeys !== null && (!p.modelKeys.length || new Set(p.modelKeys).size !== p.modelKeys.length)) ||
-				!Number.isSafeInteger(p.maxCalls) || p.maxCalls < 0 ||
-				[p.maxJobCalls, p.maxOutputTokens, p.timeoutMs].some(
-					(n) => !Number.isSafeInteger(n) || n <= 0,
-				) ||
+				!Number.isSafeInteger(p.maxCalls) ||
+				p.maxCalls < 0 ||
+				[p.maxJobCalls, p.maxOutputTokens, p.timeoutMs].some((n) => !Number.isSafeInteger(n) || n <= 0) ||
 				(p.maxCalls > 0 && p.maxJobCalls > p.maxCalls)
 			)
 				throw new Error("Invalid finite inference policy");
@@ -301,6 +300,7 @@ export class StrategyControl {
 			cwd: data.cwd,
 			leafId: data.leafId,
 			requestId: this.#request?.strategyId === strategyId ? this.#request.id : null,
+			...(this.#request?.strategyId === strategyId ? { contextSlots: this.#request.slots ?? [] } : {}),
 			artifacts,
 		});
 		this.#basis.set(basis, {
@@ -773,7 +773,11 @@ export class StrategyControl {
 			models: () => {
 				this.#authority(strategyId, principal, leaseId);
 				const policy = this.#policies.find((p) => p.strategyId === strategyId);
-				return copy(this.#ports.models().filter((m) => policy && (policy.modelKeys === null || policy.modelKeys.includes(m.key))));
+				return copy(
+					this.#ports
+						.models()
+						.filter((m) => policy && (policy.modelKeys === null || policy.modelKeys.includes(m.key))),
+				);
 			},
 			createJob: (basis: FrameBasis, spec: SourceJobSpec) => {
 				if (!grants.has("model.infer")) throw new Error("Missing model.infer grant");
@@ -838,13 +842,13 @@ export class StrategyControl {
 			sources.set(id, entry.fingerprint);
 			last = index;
 		}
-		const targetProjection = available.filter((e) => targets.includes(e.sourceEntryId));
+		// Validate exactly the submitted targets; applyProjection retains crossed system deltas.
 		applyProjection(record.frame, {
 			status: "apply",
 			basis: record.frame.basis,
 			replacements: [
 				{
-					sourceEntryIds: targetProjection.map((e) => e.sourceEntryId),
+					sourceEntryIds: targets,
 					summary: "Source job range validation",
 				},
 			],
@@ -1346,6 +1350,7 @@ export class StrategyControl {
 	}
 	async project(
 		signal?: AbortSignal,
+		slots?: ContextFrame["contextSlots"],
 	): Promise<
 		| { messages: readonly ContextFrame["projection"][number]["messages"][number][]; check(): void }
 		| { block: string; check(): void }
@@ -1375,7 +1380,7 @@ export class StrategyControl {
 			};
 		}
 		const lease = this.#ports.lease(strategyId)!;
-		this.#request = { id: requestId, strategyId };
+		this.#request = { id: requestId, strategyId, slots };
 		try {
 			const frame = this.#readFrame(strategyId, lease.principal, installed.leaseId);
 			const proposed = installed.projector(frame, signal);

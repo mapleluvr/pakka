@@ -75,7 +75,8 @@ test(
 				.submit({ key: "invalid-check", text: "DO-NOT-DISPATCH" });
 			await host.waitForIdle();
 			assert.equal(m.f.requests.length, 0);
-			assert.equal(host.view().phase, "failed");
+			assert.equal(m.runtime.view().budget.primaryAttempts, 0);
+			assert.equal(host.view().phase, "ready");
 		} finally {
 			await m.close();
 		}
@@ -86,7 +87,7 @@ for (const [label, result] of [
 	["extra output authority", { text: "CONTEXT", check: () => {}, endpoint: "https://unapproved.invalid" }],
 	["missing current text", { check: () => {} }],
 ] as const) {
-	test("Runtime context decode: " + label + " blocks actual HTTP", { timeout: 10000 }, async () => {
+	test("Runtime context decode: " + label + " blocks actual HTTP without sealing Host", { timeout: 10000 }, async () => {
 		const source: RuntimeContextSource = {
 			id: "bounded-context",
 			version: 1,
@@ -102,18 +103,19 @@ for (const [label, result] of [
 				.submit({ key: "malformed", text: "DO-NOT-SEND-INVALID-CONTEXT" });
 			await host.waitForIdle();
 			assert.equal(m.f.requests.length, 0);
-			assert.equal(host.view().phase, "failed");
+			assert.equal(m.runtime.view().budget.primaryAttempts, 0);
+			assert.equal(host.view().phase, "ready");
 		} finally {
 			await m.close();
 		}
 	});
 }
 
-for (const [label, contribution, expectedRequests] of [
-	["one source at the aggregate limit", "LIMIT-OK" + "😀".repeat(32764), 1],
-	["one source above the aggregate limit", "LIMIT-OK" + "😀".repeat(32764) + "x", 0],
+for (const [label, contribution, expectedLength] of [
+	["one source at 65536 code units", "LIMIT-OK" + "😀".repeat(32764), 65536],
+	["one source above 65536 code units", "LIMIT-OK" + "😀".repeat(32764) + "x", 65537],
 ] as const) {
-	test("Runtime context aggregate: " + label, { timeout: 10000 }, async () => {
+	test("Runtime context aggregate: " + label + " dispatches without artificial 65536 cap", { timeout: 10000 }, async () => {
 		const m = await runtimeFixture({
 			contextSources: [
 				{
@@ -130,24 +132,21 @@ for (const [label, contribution, expectedRequests] of [
 				.connect("operator", ["input.submit"])
 				.submit({ key: label, text: "TEST-AGGREGATE-BOUNDARY" });
 			await host.waitForIdle();
-			assert.equal(contribution.length, expectedRequests ? 65536 : 65537);
-			if (expectedRequests) {
-				assert.ok(text(m.f.requests[0]!).includes("LIMIT-OK"));
-				assert.equal(host.view().phase, "ready");
-			} else {
-				assert.equal(host.view().phase, "failed");
-			}
+			assert.equal(contribution.length, expectedLength);
+			assert.equal(m.f.requests.length, 1);
+			assert.ok(text(m.f.requests[0]!).includes("LIMIT-OK"));
+			assert.equal(host.view().phase, "ready");
 		} finally {
 			await m.close();
 		}
 	});
 }
 
-for (const [label, lengths, expectedRequests] of [
-	["multiple sources at the aggregate limit", [32768, 32768], 1],
-	["multiple sources above the aggregate limit", [32768, 32769], 0],
+for (const [label, lengths] of [
+	["multiple sources at 65536 code units", [32768, 32768]],
+	["multiple sources above 65536 code units", [32768, 32769]],
 ] as const) {
-	test("Runtime context aggregate: " + label, { timeout: 10000 }, async () => {
+	test("Runtime context aggregate: " + label + " dispatch without artificial 65536 cap", { timeout: 10000 }, async () => {
 		const contextSources: RuntimeContextSource[] = lengths.map((length, index) => {
 			const marker = `SOURCE-${index}-`;
 			return {
@@ -164,15 +163,11 @@ for (const [label, lengths, expectedRequests] of [
 				.connect("operator", ["input.submit"])
 				.submit({ key: label, text: "TEST-AGGREGATE-BOUNDARY" });
 			await host.waitForIdle();
-			assert.equal(m.f.requests.length, expectedRequests);
-			if (expectedRequests) {
-				const requestText = text(m.f.requests[0]!);
-				assert.ok(requestText.includes("SOURCE-0-"));
-				assert.ok(requestText.includes("SOURCE-1-"));
-				assert.equal(host.view().phase, "ready");
-			} else {
-				assert.equal(host.view().phase, "failed");
-			}
+			assert.equal(m.f.requests.length, 1);
+			const requestText = text(m.f.requests[0]!);
+			assert.ok(requestText.includes("SOURCE-0-"));
+			assert.ok(requestText.includes("SOURCE-1-"));
+			assert.equal(host.view().phase, "ready");
 		} finally {
 			await m.close();
 		}

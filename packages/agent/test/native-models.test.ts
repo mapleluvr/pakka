@@ -5,7 +5,7 @@ import * as completions from "@earendil-works/pi-ai/api/openai-completions";
 import { createRuntime } from "../src/index.ts";
 import { runtimeFixture } from "./runtime-fixture.ts";
 
-function models(endpoint: string, second = true) {
+function models(endpoint: string, second = true, supportsMidConvoSystemMessages = true) {
 	const registry = createModels();
 	for (const provider of second ? ["alpha", "beta"] : ["alpha"]) {
 		const model: Model<"openai-completions"> = {
@@ -19,7 +19,12 @@ function models(endpoint: string, second = true) {
 			contextWindow: 54321,
 			maxTokens: 1234,
 			cost: { input: 0.2, output: 0.6, cacheRead: 0.1, cacheWrite: 0.2 },
-			compat: { maxTokensField: "max_tokens", supportsReasoningEffort: true, thinkingFormat: "openai" },
+			compat: {
+				supportsMidConvoSystemMessages,
+				maxTokensField: "max_tokens",
+				supportsReasoningEffort: true,
+				thinkingFormat: "openai",
+			},
 		};
 		registry.setProvider(
 			createProvider({
@@ -33,6 +38,68 @@ function models(endpoint: string, second = true) {
 		);
 	}
 	return registry;
+}
+
+for (const mid of [true, false]) {
+	test("Stable request-only prefix with explicit refresh, mid-system=" + mid, async () => {
+		let renders = 0,
+			permitted = true;
+		let content: string | null = "RESOURCE-v1";
+		const m = await runtimeFixture((endpoint) => ({
+			models: models(endpoint, false, mid),
+			model: "alpha/chat",
+			contextSources: [
+				{
+					id: "workspace",
+					profiles: ["default"],
+					version: 1,
+					placement: "durable-prefix",
+					refresh: "explicit",
+					render() {
+						renders++;
+						return {
+							text: content,
+							check() {
+								if (!permitted) throw new Error("revoked");
+							},
+						};
+					},
+				},
+			],
+		}));
+		try {
+			const ref = m.runtime.view().conversations[0]!;
+			const client = m.runtime.root().connect("user", ["input.submit"]);
+			async function send(key: string) {
+				await client.submit({ key, text: key });
+				await m.runtime.waitForIdle();
+			}
+			await send("first");
+			content = "RESOURCE-v2";
+			await send("second");
+			assert.equal(renders, 1);
+			const first = m.f.requests[0]!.messages[0]!;
+			assert.match(JSON.stringify(first), /RESOURCE-v1/);
+			assert.deepEqual(m.f.requests[1]!.messages[0], first);
+			assert.doesNotMatch(JSON.stringify(await m.runtime.readConversation(ref, () => {})), /RESOURCE-v/);
+			const check = () => {};
+			await m.runtime.refreshContextSources(ref, { check, eager: true });
+			await send("third");
+			assert.equal(renders, 2);
+			assert.match(JSON.stringify(m.f.requests[2]!.messages[0]), /RESOURCE-v2/);
+			permitted = false;
+			await send("denied");
+			assert.equal(m.f.requests.length, 3);
+			permitted = true;
+			content = null;
+			await send("removed");
+			assert.equal(renders, 3);
+			assert.doesNotMatch(JSON.stringify(m.f.requests[3]!.messages), /RESOURCE-v/);
+			assert.equal(m.runtime.root().view().phase, "ready");
+		} finally {
+			await m.close();
+		}
+	});
 }
 
 test("native Models select real provider identity, reasoning and metadata without profile aliases", async () => {

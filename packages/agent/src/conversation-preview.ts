@@ -32,6 +32,89 @@ const object = (value: unknown): value is JsonObject =>
 	value !== null && typeof value === "object" && !Array.isArray(value);
 const text = (value: unknown): value is string => typeof value === "string";
 
+type Entry = ConversationSnapshot["entries"][number];
+const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+const clipped = "[Truncated preview]";
+
+export function minimalEntryPreview(entry: Entry, budget: number): Entry {
+	const first = entry.messages[0];
+	const part =
+		first && typeof first.content !== "string"
+			? (first.content.find((p) => p.type === "toolCall") ?? first.content[0])
+			: undefined;
+	const content =
+		part?.type === "toolCall"
+			? [
+					{
+						type: "toolCall",
+						id: part.id,
+						name: part.name,
+						arguments: { preview: clipped },
+						...(part.contentReference?.previewComplete === false
+							? { contentReference: part.contentReference }
+							: {}),
+					},
+				]
+			: part?.type === "text" && part.contentReference?.previewComplete === false
+				? [{ type: "text", text: clipped, contentReference: part.contentReference }]
+				: clipped;
+	const minimal: Entry = {
+		...entry,
+		messages: first
+			? [
+					{
+						role: first.role,
+						content,
+						...(first.contentReference?.previewComplete === false
+							? { contentReference: first.contentReference }
+							: {}),
+						...(first.role === "toolResult"
+							? { toolCallId: first.toolCallId, toolName: first.toolName, isError: first.isError }
+							: {}),
+					},
+				]
+			: [],
+		...(entry.display ? { display: { ...entry.display, text: clipped } } : {}),
+	};
+	if (bytes(minimal) <= budget) return minimal;
+	return {
+		id: entry.id,
+		conversationId: entry.conversationId,
+		kind: "pakka.preview-truncated",
+		messages: [],
+	};
+}
+
+export function fitLivePreview(
+	live: ConversationSnapshot["live"],
+	budget: number,
+): ConversationSnapshot["live"] {
+	if (bytes(live) <= budget) return live;
+	const label = "[Live preview truncated]";
+	const call =
+		typeof live.message?.content === "object"
+			? live.message.content.find((p) => p.type === "toolCall")
+			: undefined;
+	const message: TranscriptMessage = {
+		role: "assistant",
+		content: call
+			? [{ type: "toolCall", id: call.id, name: call.name, arguments: { preview: label } }]
+			: label,
+	};
+	const tools: ConversationSnapshot["live"]["tools"][number][] = [];
+	const result = { busy: live.busy, message, tools };
+	if (bytes(result) > budget)
+		return { busy: live.busy, message: { role: "assistant", content: label }, tools };
+	let remaining = budget - bytes(result);
+	for (const tool of live.tools) {
+		const item = { ...tool, output: label };
+		remaining -= bytes(item) + 1;
+		if (remaining < 0) break;
+		tools.push(item);
+	}
+	return result;
+}
+
 /** Traverse a bounded live prefix; never stringify the complete in-flight argument object. */
 export function previewLiveArguments<T extends JsonObject>(value: T): T | { readonly preview: string } {
 	const parts: string[] = [];
@@ -226,7 +309,7 @@ export function projectConversationEntry(
 			role,
 			content,
 			...(assistant && raw.kind === "pi.assistant"
-				? {call: modelCallMetadata(value, String(header.conversationId) !== ref.conversationId)}
+				? { call: modelCallMetadata(value, String(header.conversationId) !== ref.conversationId) }
 				: {}),
 			...(contentReference ? { contentReference } : {}),
 			...(assistant && text(value.stopReason) && value.stopReason !== "pending"
