@@ -58,15 +58,40 @@ pakka recover login --confirm $target.sessionId --recovery-id $id
 
 预备凭据、认证回执与发布文件分阶段核对；未确认结果时不要直接换 ID 重做。
 
+## 启动中断时，先确认哪一步没有完成
+
+在「本机实例托管」刷新目标实例。日志可能包含多次启动，以当前状态和最近一次启动为准。已在运行时选择「连接并接管」；仅登录失效时重新授权，无需停机。停止结果未知时先核对原终端和实例状态。
+
+| 最近一次启动的提示 | 下一步 |
+| --- | --- |
+| 端口被占用 | 核对原实例是否仍在运行；若是其他程序占用，正常停止占用方或调整配置中的 `transport.port`。 |
+| 配置文件缺失、格式无效 | 恢复原配置或修正指出的配置；文件移动后用 `pakka --config <新路径>` 指定。 |
+| 工作区或运行配置与原批准不符 | 恢复上次可用的工作目录、配置与发行；有意改变批准范围时先备份并核对离线迁移。 |
+| 原数据库缺失、目录不可读 | 核对磁盘挂载、数据路径和原系统用户权限。保留现有文件，必要时从已验证的原备份恢复。 |
+| 维护或恢复待核对 | 沿原操作 ID 继续核对维护或恢复停机。 |
+| 原进程已退出，仍有写入占用 | 按下节核对这一份 Session；其他故障无需执行释放。 |
+
 ## 异常退出后的占用
 
-```text
-pakka recover writer
-pakka recover writer --confirm <原控制 Session ID>
-pakka --recover
+writer 是某份 Session 数据库的独占写入者。在原系统账户、原 `PAKKA_HOME` 使用同一发行。PowerShell 先只读预览：
+
+```powershell
+$w = pakka recover writer | ConvertFrom-Json
+$w | Select-Object sessionId, storageDir, pid, writerState, relatedSessions, relatedIncomplete
 ```
 
-writer 是某份 Session 数据库的独占写入者，不是 Agent 角色。`--session <子 Session ID>` 选择已登记/声明的目标；以实际预览结果为准。确认只处理该原 claim，其他已退出域可分别核对。活跃进程、无法确认进程或身份变化都会拒绝。
+核对目标目录和 Session ID。若 `writerState` 为 `active`，进程号仍在用，可能已被其他程序复用。刷新「本机实例托管」：原实例运行中就连接；已停止时可用 `Get-Process -Id $w.pid` 查看同号程序，等它正常退出后重新预览。请勿按号结束程序或手动删除占用文件。
+
+状态为 `unknown` 时核对账户和权限。旧版预览缺少状态或摘要时停止此流程，须独立确认原进程已退出并原样保全占用文件。
+
+确认是本次中断的原记录、`writerState` 为 `exited` 且决定释放后，单独执行：
+
+```powershell
+if ($w.writerState -ne 'exited' -or !$w.confirmDigest) { throw '请重新核对原占用' }
+pakka recover writer --session $w.sessionId --confirm $w.sessionId --expect-claim $w.confirmDigest
+```
+
+成功返回 `released` 和原记录私密副本 `preservedClaim`。若状态有变或输出中断，重新预览，勿直接重放确认。对 `relatedSessions` 中要恢复的每份会话，用 `$w = pakka recover writer --session <ID> | ConvertFrom-Json` 单独预览、核对、确认；相同进程号不证明属于同一次中断。`relatedIncomplete` 为真时另行检查其余会话。完成后在 GUI 选择「启动并连接」或运行 `pakka`，核对原会话和中断任务的实际结果。
 
 `pakka --recover` 只重开原存储，不能替代上述占用核对，也不重放未确认的工作。
 
