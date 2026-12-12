@@ -185,14 +185,67 @@ test("recovery releases only an exited original writer before the original produ
 	const f = await setup();
 	let app: ReturnType<typeof f.launch> | undefined;
 	try {
+		const child = await childSession(f);
 		f.running.child.kill("SIGKILL");
 		await f.running.done;
+		const childPath = join(f.home, "data", "sessions", child, "pakka-writer.json");
+		const childClaim = await readFile(childPath, "utf8");
 		const claim = await readFile(join(dirname(f.ready.sessionFile), "pakka-writer.json"), "utf8");
 		assert.match(claim, /nonce/);
+		const blocked = await f.launch(["--no-open", "--control-stdin"]).done;
+		assert.match(blocked.stderr, /PAKKA_WRITER_EXITED/);
+		assert.match(blocked.stderr, /pakka recover writer/);
+		assert.ok(!blocked.stderr.includes(JSON.parse(claim).nonce));
 		const preview = await f.launch(["recover", "writer"]).done;
 		assert.equal(preview.code, 0, preview.stderr);
-		const recovered = await f.launch(["recover", "writer", "--confirm", f.sessionId]).done;
+		const { writerState, confirmDigest, relatedSessions } = JSON.parse(preview.stdout);
+		assert.deepEqual(relatedSessions, [child]);
+		assert.equal(await readFile(childPath, "utf8"), childClaim);
+		assert.equal(writerState, "exited");
+		assert.match(confirmDigest, /^[a-f0-9]{64}$/);
+		const release = () =>
+			f.launch(["recover", "writer", "--confirm", f.sessionId, "--expect-claim", confirmDigest]).done;
+		const path = join(dirname(f.ready.sessionFile), "pakka-writer.json");
+		const other = JSON.stringify({ ...JSON.parse(claim), nonce: randomUUID() });
+		await writeFile(path, other);
+		const changed = await release();
+		assert.equal(changed.code, 1);
+		assert.match(changed.stderr, /已变化.*recover writer/);
+		assert.equal(await readFile(path, "utf8"), other);
+		await writeFile(path, '{"bad":"private-claim"}');
+		const broken = await f.launch(["recover", "writer"]).done;
+		assert.equal(broken.code, 1);
+		assert.match(broken.stderr, /占用记录.*保留/);
+		assert.doesNotMatch(broken.stderr, /private-claim/);
+		await writeFile(path, claim);
+		await rename(f.ready.sessionFile, f.ready.sessionFile + ".held");
+		const missing = await f.launch(["--no-open", "--control-stdin"]).done;
+		assert.match(missing.stderr, /PAKKA_STORAGE_MISSING/);
+		const refused = await release();
+		assert.equal(refused.code, 1);
+		assert.match(refused.stderr, /原.*(数据库|存储).*保留/);
+		assert.equal(await readFile(path, "utf8"), claim);
+		await rename(f.ready.sessionFile + ".held", f.ready.sessionFile);
+		const recovered = await release();
 		assert.equal(recovered.code, 0, recovered.stderr);
+		assert.equal(await readFile(JSON.parse(recovered.stdout).preservedClaim, "utf8"), claim);
+		assert.equal(await readFile(childPath, "utf8"), childClaim);
+		const previewChild = await f.launch(["recover", "writer", "--session", child]).done;
+		const approved = JSON.parse(previewChild.stdout);
+		assert.equal(approved.sessionId, child);
+		assert.notEqual(approved.confirmDigest, confirmDigest);
+		const releaseChild = await f.launch([
+			"recover",
+			"writer",
+			"--session",
+			child,
+			"--confirm",
+			child,
+			"--expect-claim",
+			approved.confirmDigest,
+		]).done;
+		assert.equal(releaseChild.code, 0, releaseChild.stderr);
+		assert.equal(await readFile(JSON.parse(releaseChild.stdout).preservedClaim, "utf8"), childClaim);
 		app = f.launch(["--recover", "--no-open", "--control-stdin"]);
 		assert.equal((await app.ready()).sessionFile, f.ready.sessionFile);
 	} finally {

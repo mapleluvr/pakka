@@ -25,6 +25,124 @@ class LaunchError extends Error {
 		super(message);
 	}
 }
+type LaunchStage = "prepare" | "reserve" | "open" | "publish" | "ready" | "close";
+async function diagnoseLaunch(
+	error: unknown,
+	stage: LaunchStage,
+	target?: { dataDir: string; sessionId: string; sessionFile: string; reopening: boolean },
+): Promise<LaunchError> {
+	if (error instanceof LaunchError) return error;
+	if (stage === "close")
+		return new LaunchError(
+			"PAKKA_SHUTDOWN_UNCONFIRMED",
+			"停止时未能确认资源已关闭。先刷新「本机实例托管」；若进程已退出，运行 pakka recover writer 核对占用。不要强制结束进程或重复启动。",
+		);
+	const { code, port } = (error ?? {}) as NodeJS.ErrnoException & { port?: number };
+	if (stage === "open" && code === "EADDRINUSE")
+		return new LaunchError(
+			"PAKKA_PORT_IN_USE",
+			`监听端口${Number.isInteger(port) ? " " + port : ""} 已被占用。先在「本机实例托管」刷新并连接原实例；若是其他程序占用，请正常停止该程序或调整宿主监听端口后重试。`,
+		);
+	if (code === "ERR_UNSAFE_HTTP_PORT")
+		return new LaunchError(
+			"PAKKA_PORT_UNSAFE",
+			"浏览器禁止使用所选端口。请修改宿主配置中的 transport.port 后重试。",
+		);
+	if (code === "ENOSPC")
+		return new LaunchError(
+			"PAKKA_DISK_FULL",
+			"磁盘空间不足。请先在数据所在磁盘腾出空间，保留原 Session 目录及数据库附属文件。",
+		);
+	if (
+		code === "EACCES" ||
+		code === "EPERM" ||
+		(error instanceof Error && /^Private (Windows ACL|owner\/mode) verification failed$/.test(error.message))
+	)
+		return new LaunchError(
+			"PAKKA_ACCESS_DENIED",
+			"系统拒绝访问。请使用创建此实例的系统账户，核对工作目录与 PAKKA_HOME 的访问权限后重试。",
+		);
+	if (stage === "open" && target?.reopening) {
+		const { dataDir, sessionId, sessionFile } = target;
+		try {
+			if (!(await exists(sessionFile)))
+				return new LaunchError(
+					"PAKKA_STORAGE_MISSING",
+					"找不到原 Session 的 main.sqlite。请检查原磁盘是否挂载、数据目录是否移动；文件确已丢失时从原备份恢复，保留现有文件。",
+				);
+			const { inspectWriter } = await import("./maintenance.ts");
+			const record = await inspectWriter(dataDir, sessionId);
+			if (record) {
+				const { pid, writerState } = record.preview;
+				if (writerState === "active")
+					return new LaunchError(
+						"PAKKA_WRITER_ACTIVE",
+						`原 Session 的占用进程号 ${pid} 仍在使用。请刷新「本机实例托管」，连接运行中的实例，或在原终端正常停止后再启动。`,
+					);
+				if (writerState === "exited")
+					return new LaunchError(
+						"PAKKA_WRITER_EXITED",
+						`原进程 ${pid} 已退出，Session ${sessionId} 仍有写入占用。请在同一 PAKKA_HOME 运行 pakka recover writer 核对；仅当 writerState 为 exited 且身份相符时，执行 pakka recover writer --confirm ${sessionId} --expect-claim <预览中的 confirmDigest>。如 relatedSessions 还列有其他会话，分别用 --session 核对，再启动原实例。`,
+					);
+				return new LaunchError(
+					"PAKKA_WRITER_UNKNOWN",
+					"无法核实原写入进程是否退出。请用启动该实例的系统账户核对进程与目录权限，保留占用记录。",
+				);
+			}
+		} catch {
+			return new LaunchError(
+				"PAKKA_STORAGE_UNVERIFIED",
+				"无法核对原 Session 的存储或占用记录。请检查原目录和文件访问权限，保留数据并运行 pakka recover writer 做只读核对。",
+			);
+		}
+		// Only recognized Runtime reopen refusals inform the guidance. Never forward a provider,
+		// module or storage exception to the terminal, or use this text to authorize maintenance.
+		if (error instanceof Error) {
+			const reason = error.message;
+			if (
+				reason === "Reopen must match cwd and session provenance" ||
+				reason === "Reopen execution configuration mismatch"
+			)
+				return new LaunchError(
+					"PAKKA_WORKSPACE_MISMATCH",
+					"工作目录或执行环境与原 Session 不一致。请恢复创建时的工作目录和执行配置，再启动原实例。",
+				);
+			if (
+				/^(Managed runtime (?:approval|profile) mismatch[:;]|Legacy managed database |Single-Host reopen cannot |Unsupported stored ProfileApprovalDescriptor schema$)/.test(
+					reason,
+				)
+			)
+				return new LaunchError(
+					"PAKKA_PROFILE_MISMATCH",
+					"当前模型、目录或能力配置与原 Session 的批准范围不兼容。请先恢复上次可用的配置和发行；确需变更时，先备份并单独核对离线迁移。",
+				);
+			if (reason === "Pakka storage maintenance is locked")
+				return new LaunchError(
+					"PAKKA_MAINTENANCE_REQUIRED",
+					"原 Session 正处于维护中。请回到原维护操作核对完成状态后再启动。",
+				);
+		}
+	}
+	if (stage === "publish")
+		return new LaunchError(
+			"PAKKA_PUBLICATION_UNCONFIRMED",
+			"实例初始化后未能保存启动或登录记录。请检查当前账户对 PAKKA_HOME 和私密文件目录的写入权限，再核对原 Session。",
+		);
+	if (stage === "reserve" && code === "EEXIST")
+		return new LaunchError(
+			"PAKKA_START_RACE",
+			"已有启动请求正在登记此 Session。请稍候，刷新实例状态并连接，勿重复启动。",
+		);
+	if (stage === "ready")
+		return new LaunchError(
+			"PAKKA_RUNTIME_UNCONFIRMED",
+			"实例就绪后发生异常。请先刷新实例状态，核对原任务结果再继续。",
+		);
+	return new LaunchError(
+		"PAKKA_STARTUP_UNCONFIRMED",
+		`启动在${stage === "open" ? "打开 Session" : "准备实例"}时中断。请先刷新本机实例状态；若未运行，核对上次可用的发行和配置，保留原 Session 与启动记录。`,
+	);
+}
 const usage = `Pakka — WebUI launcher
 
   pakka                                      Start or reopen the local WebUI
@@ -36,7 +154,7 @@ const usage = `Pakka — WebUI launcher
   pakka pair [--owner-file <path>] [--json]   Issue a one-time device URI and QR using private local pairing control
   pakka recover login|writer                  Preview trusted offline recovery
   pakka recover login --confirm <Session ID>  Issue original-owner login into a private local file
-  pakka recover writer --confirm <Session ID> Release only the original exited process claim
+  pakka recover writer [--session <Session ID>]  Inspect a writer; use --confirm <same ID> --expect-claim <confirmDigest> to preserve and release it
   pakka backup --out <new-directory>          Preview a complete cold backup
   pakka backup --from <backup-directory>      Verify a published backup
   pakka restore --from <backup-directory>     Preview original-location restore
@@ -188,10 +306,25 @@ async function load(config: Configuration, home: string): Promise<PocketProductO
 					: {}),
 			},
 		};
-	} catch {
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException | null)?.code;
+		if (code === "EACCES" || code === "EPERM")
+			throw new LaunchError(
+				"PAKKA_ACCESS_DENIED",
+				"系统拒绝读取启动配置。请使用创建实例的账户，核对该配置与工作目录的读取权限。",
+			);
+		if (config.kind === "json" && code === "ENOENT")
+			throw new LaunchError(
+				"PAKKA_CONFIG_MISSING",
+				"找不到宿主配置文件。请恢复原 JSON 文件，或使用 pakka --config <原配置文件> 指定它的新位置。",
+			);
 		throw new LaunchError(
 			"PAKKA_CONFIG_INVALID",
-			"WebUI 宿主配置不可用。检查文件路径、格式、运行目录和受信任模块；未输出配置内容或凭据。",
+			config.kind === "json"
+				? "宿主 JSON 配置不可用。请核对 UTF-8 编码、JSON 格式和 runtime 必填字段，或恢复上次可用的配置。"
+				: config.kind === "module"
+					? "受信任的宿主模块加载失败。请核对模块路径、依赖安装和配置导出。"
+					: "无法准备本机工作区。请核对原工作目录是否仍存在且可访问。",
 		);
 	}
 }
@@ -353,6 +486,8 @@ export async function runLauncher(args: readonly string[]): Promise<number> {
 	let app: Awaited<ReturnType<typeof startPocket>> | undefined;
 	let stop: ReturnType<typeof stopSignal> | undefined;
 	let launchReady = false;
+	let stage: LaunchStage = "prepare";
+	let target: Parameters<typeof diagnoseLaunch>[2];
 	let ownedModels: PocketProductOptions["modelConfiguration"];
 	let enrolledAuthority: import("@pakka/server/pocket").HostLoginAuthority | undefined;
 	try {
@@ -446,6 +581,7 @@ export async function runLauncher(args: readonly string[]): Promise<number> {
 				);
 			}
 		}
+		stage = "reserve";
 		stop = stopSignal(flags.controlStdin);
 		await mkdir(dataDir, { recursive: true, mode: 0o700 });
 		if (!state) {
@@ -458,13 +594,25 @@ export async function runLauncher(args: readonly string[]): Promise<number> {
 			const { readHostEnrollment, hostDirectory } = await import("./host-enrollment.ts");
 			const { HostLoginAuthority } = await import("@pakka/server/pocket");
 			const record = await readHostEnrollment(home);
-			if (record.target.sessionId !== sessionId || record.target.sessionFile !== sessionFile) throw new Error("Host enrollment identity mismatch");
-			enrolledAuthority = new HostLoginAuthority(join(hostDirectory(record.home), "authority.sqlite"), sessionId);
-			enrolled = {authority: enrolledAuthority, targetId: sessionId, endpoint: record.endpoint, certificateSha256: record.certificateSha256, certificatePem: await readFile(join(hostDirectory(record.home), "tls-cert.pem"), "utf8")};
+			if (record.target.sessionId !== sessionId || record.target.sessionFile !== sessionFile)
+				throw new Error("Host enrollment identity mismatch");
+			enrolledAuthority = new HostLoginAuthority(
+				join(hostDirectory(record.home), "authority.sqlite"),
+				sessionId,
+			);
+			enrolled = {
+				authority: enrolledAuthority,
+				targetId: sessionId,
+				endpoint: record.endpoint,
+				certificateSha256: record.certificateSha256,
+				certificatePem: await readFile(join(hostDirectory(record.home), "tls-cert.pem"), "utf8"),
+			};
 		}
+		stage = "open";
+		target = { sessionId, sessionFile, dataDir, reopening };
 		app = await startPocket({
 			...options,
-			...(enrolled ? {hostManagement: enrolled} : {}),
+			...(enrolled ? { hostManagement: enrolled } : {}),
 			pairOwnerFile: ownerFile,
 			onLocalStop: () => stop?.request(),
 			isLocalReady: () => launchReady,
@@ -478,6 +626,7 @@ export async function runLauncher(args: readonly string[]): Promise<number> {
 				? { transport: { ...options.transport, port: state.port } }
 				: {}),
 		});
+		stage = "publish";
 		const loginLink = flags.loginFile
 			? await prepareRecoveryLink(app.runtime, app.http.origin, flags.loginFile)
 			: undefined;
@@ -513,6 +662,7 @@ export async function runLauncher(args: readonly string[]): Promise<number> {
 			),
 		]);
 		launchReady = true;
+		stage = "ready";
 		if (flags.controlStdin) process.stdout.write(JSON.stringify(ready) + "\n");
 		else process.stdout.write(`Pakka WebUI\n  ${ready.origin}\n  Session: ${ready.sessionFile}\n`);
 		process.stderr.write(
@@ -539,6 +689,7 @@ export async function runLauncher(args: readonly string[]): Promise<number> {
 				);
 		}
 		await stop.wait;
+		stage = "close";
 		if (warmupTimer) {
 			clearTimeout(warmupTimer);
 			warmupTimer = undefined;
@@ -559,13 +710,7 @@ export async function runLauncher(args: readonly string[]): Promise<number> {
 		} catch {
 			/* The invocation still exits as unconfirmed below. */
 		}
-		const failure =
-			error instanceof LaunchError
-				? error
-				: new LaunchError(
-						"PAKKA_STARTUP_UNCONFIRMED",
-						"WebUI 启动或停止未确认。检查已有实例、端口、配置及私密文件权限；保留 launcher-state.json/原 Session 数据，不会自动清理或另建 Session。",
-					);
+		const failure = await diagnoseLaunch(error, stage, target);
 		process.stderr.write(`${failure.code}: ${failure.message}\n`);
 		return 1;
 	} finally {

@@ -14,6 +14,12 @@
 
 Frozen candidate source SHA-256: `0a962daae2e8600d809a5d1b5ad8217892f0bdbb5f26d8486c2614b585e85f68` (20 changed TS/MJS files over `83246ba`), identical before/after and preservation. Build/types, 838 total / 836 pass / 0 fail / 2 original skips, and all 34 installed steps with 8 archives passed. Final 17-path active probe confirmed 16 without diagnostics and one oversized adapter; complete TypeScript checking covers the latter. Original auxiliary-rule/cache evidence is retained rather than called entirely clean. [Fixed verification and limits](../../../docs/verification/LOCAL-MAINTENANCE-DELIVERY.md) preserve failed experiments and actual identities. Windows ACL and long paths were exercised; POSIX, arbitrary-version migration and entire-HOME reconstruction remain unclaimed.
 
+## Startup diagnosis and assisted writer recovery
+
+- [x] Separate launch, publication, runtime and shutdown outcomes. Distinguish a live or exited writer, a missing original database, port conflicts, absent or malformed configuration and incompatible approvals; preserve original state on uncertainty.
+- [x] Bind the assisted confirmation to the exact claim. Verify private preservation, changed and malformed claims, and two original Sessions with the same exited PID. Only the target can be released.
+- [x] Keep `apps/cli/test/launcher.test.ts` and `maintenance.test.ts` in the existing maintenance affected and release selections, heavy. Reuse real child processes and SQLite fixtures: launch stage reporting and exclusivity/preservation have distinct failure modes. No selector expansion. Windows maintenance run: 36 files, 156 passed, including 13 launcher and 10 maintenance cases. [Verification](../../../docs/verification/LAUNCHER-DIAGNOSTICS.md).
+
 ## Near-term resource pressure
 
 - [ ] Measure WebUI/Runtime RSS and heap against active Conversations, retained history bytes and subscriptions; preserve a reproducible load fixture.

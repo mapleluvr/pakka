@@ -281,6 +281,14 @@ test("default WebUI serves assets, remembers configuration and reopens exactly t
 		assert.equal((await child.stop()).code, 0);
 		assert.equal((await readdir(join(f.dataDir, "sessions"))).length, 1);
 		assert.equal(await readFile(f.config, "utf8"), original);
+		await writeFile(
+			f.config,
+			JSON.stringify({ ...f.options, runtime: { ...f.options.runtime, model: "another-model" } }),
+		);
+		const incompatible = await launch(["--no-open", "--control-stdin"], f.env).exited;
+		assert.equal(incompatible.code, 1);
+		assert.match(incompatible.stderr, /PAKKA_PROFILE_MISMATCH/);
+		assert.doesNotMatch(incompatible.stderr, /recover writer|another-model|launcher-test-private-credential/);
 		assert.equal(f.requests(), 0);
 	} finally {
 		await child?.stop();
@@ -297,12 +305,29 @@ test("a second live launch is refused without creating another Session or replac
 		const before = await readFile(stateFile, "utf8");
 		const second = await launch(["--no-open", "--control-stdin"], f.env).exited;
 		assert.equal(second.code, 1);
-		assert.match(second.stderr, /PAKKA_STARTUP_UNCONFIRMED/);
+		assert.match(second.stderr, /PAKKA_WRITER_ACTIVE/);
+		assert.doesNotMatch(second.stderr, /--confirm/);
 		assert.equal(await readFile(stateFile, "utf8"), before);
 		assert.equal((await readdir(join(f.dataDir, "sessions"))).length, 1);
 		assert.equal(f.requests(), 0);
 	} finally {
 		await first.stop();
+		await f.close();
+	}
+});
+
+test("occupied listener reports the port without releasing or replacing anything", async () => {
+	const f = await fixture();
+	try {
+		const port = Number(new URL(f.options.runtime.endpoint).port);
+		await writeFile(f.config, JSON.stringify({ ...f.options, transport: { port } }));
+		const failed = await launch(["--config", f.config, "--no-open", "--control-stdin"], f.env).exited;
+		assert.equal(failed.code, 1);
+		assert.match(failed.stderr, /PAKKA_PORT_IN_USE/);
+		assert.ok(failed.stderr.includes(String(port)));
+		assert.doesNotMatch(failed.stderr, /launcher-test-private-credential|#session=|--confirm/);
+		assert.equal(f.requests(), 0);
+	} finally {
 		await f.close();
 	}
 });
@@ -364,8 +389,10 @@ test("existing owner file and invalid configuration fail without Session creatio
 		await assert.rejects(readdir(join(f.dataDir, "sessions")), { code: "ENOENT" });
 		await writeFile(f.config, canary);
 		const invalid = await launch(["--config", f.config, "--no-open"], f.env).exited;
-		assert.match(invalid.stderr, /PAKKA_CONFIG_INVALID/);
-		assert.ok(!(existing.stderr + invalid.stderr).includes(canary));
+		assert.match(invalid.stderr, /PAKKA_CONFIG_INVALID.*JSON/);
+		const missing = await launch(["--config", join(f.root, "unavailable.json"), "--no-open"], f.env).exited;
+		assert.match(missing.stderr, /PAKKA_CONFIG_MISSING/);
+		assert.ok(!(existing.stderr + invalid.stderr + missing.stderr).includes(canary));
 		await assert.rejects(readFile(join(f.dataDir, "launcher-state.json")), { code: "ENOENT" });
 		assert.equal(f.requests(), 0);
 	} finally {
@@ -447,14 +474,15 @@ test("explicit local recovery reopens only the recorded original and never clear
 		const readyState = await readFile(stateFile, "utf8");
 		const busy = await launch(["--recover", "--no-open"], f.env, f.root).exited;
 		assert.equal(busy.code, 1);
-		assert.match(busy.stderr, /PAKKA_STARTUP_UNCONFIRMED/);
+		assert.match(busy.stderr, /PAKKA_WRITER_ACTIVE/);
 		assert.equal(await readFile(stateFile, "utf8"), readyState);
 		assert.equal((await fetch(recovered.origin)).status, 200);
 		await child.stop();
 		await rename(first.sessionFile, first.sessionFile + ".held");
 		const missing = await launch(["--recover", "--no-open"], f.env, f.root).exited;
 		assert.equal(missing.code, 1);
-		assert.match(missing.stderr, /PAKKA_STARTUP_UNCONFIRMED/);
+		assert.match(missing.stderr, /PAKKA_STORAGE_MISSING/);
+		assert.doesNotMatch(missing.stderr, /--recover|--confirm/);
 		await assert.rejects(readFile(first.sessionFile), { code: "ENOENT" });
 		assert.equal(await readFile(stateFile, "utf8"), readyState);
 		assert.equal((await readdir(join(data, "sessions"))).length, 1);
