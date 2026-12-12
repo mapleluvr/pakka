@@ -40,6 +40,11 @@
 - [x] 配合 #16 共享宿主真实消费路径，落地绑定精确 `ConversationRef`、每次投递同步 read 权限核验与主动撤权/取消信号的有界缓冲隔离只读增量观察流（慢消费者不阻塞执行，空闲态撤权即时清缓冲注销，溢流发送携带进程内 `observationRevision` 的 `resyncRequired` 重同步通知），并修复观察快照与历史预览分页（`durable-adapter.ts:4964, 5098, 5113` 及 `entry-preview.ts:136` 节点预算）在遇到单条超大记录或大参数工具卡时降级为可放进整页预算并可向前翻页的显式截断最小有界预览（仅已发布持久字段附固定原文引用、live/源端丢弃字段标为仅预览且不伪造引用），不再抛出 `MutationDenied` 或节点预算错误阻断界面。
 - [x] 接入 **Prefix Stability Probe** 与 **Projection × System-Delta & Leading-Baseline Probe**，完成跨仓 `@pakka/dynamite` 投影联调、`test:release` 与 `smoke:package`。检查范围、Windows 平台限制和全仓格式差异见 [Batch 4 验证记录](../../../docs/verification/AGENT-RUNTIME-BATCH4.md)。
 
-测试分类：`request-projection`、`native-models` 与 `observation-deltas` 进入 core，分别覆盖投影区间与刷新竞态、两种 provider 的实际载荷、消费者隔离与撤权。真实 Pi、SQLite 和 HTTP 路径均按 heavy 串行运行。在线与离线大记录分页、产品资源与 SSE 走相应 affected 和完整 release；外部安装消费走 `smoke:package`。
+`request-projection`、`native-models` 与 `codemode-and-facet-admission` 留在 core，分别覆盖投影区间与刷新竞态、两种 provider 的实际载荷、嵌套工具进度与消费者隔离。真实 Pi、SQLite 和 HTTP 路径均按 heavy 串行运行。在线与离线大记录分页、产品资源与 SSE 走相应 affected 和完整 release；外部安装消费走 `smoke:package`。
+
+### 合入后的测试精简
+
+- [x] 复用同一条真实请求链验证 `tool_search` 披露、工具调用和刷新生效。将观察流的慢读、撤权、取消与最终文本断言并入 codemode 嵌套调用，核对父子调用身份。
+- [x] 保留 `runtime-safety` 的真实 SQLite 写锁竞争。让 `runtime-records` 在插入时触发失败，重开后核对记录和回执均未写入。单源与多源各保留一条超过旧上限的全文检查。工具输出仍逐维检查边界值和越界值。见[测试精简验证](../../../docs/verification/RUNTIME-TEST-DEDUP.md)。
 
 交付状态区分：每批在独立工作分支完成后向 `dev` 提 PR（附 Intent / Mechanism / Verification），未经明确授权不直接向 `dev` 批量集成或向 `main` 发起发布 PR，亦不在产品验收完成前归档本 OpenSpec change。

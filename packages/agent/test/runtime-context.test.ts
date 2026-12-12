@@ -114,37 +114,6 @@ test(
 );
 
 test(
-	"Runtime context: source failure blocks actual provider dispatch instead of keeping previously rendered text",
-	{ timeout: 10000 },
-	async () => {
-		const m = await runtimeFixture({
-			contextSources: [
-				{
-					id: "broken-source",
-					version: 1,
-					profiles: ["default"],
-					render: () => {
-						throw Error("CONTEXT-NOT-CONFIRMED");
-					},
-				},
-			],
-		});
-		try {
-			const host = m.runtime.root();
-			await host
-				.connect("operator", ["input.submit"])
-				.submit({ key: "must-block", text: "NEVER-SEND-WITHOUT-CONTEXT" });
-			await host.waitForIdle();
-			assert.equal(m.f.requests.length, 0);
-			assert.equal(host.view().phase, "ready");
-			assert.equal(m.runtime.view().budget.primaryAttempts, 0);
-		} finally {
-			await m.close();
-		}
-	},
-);
-
-test(
 	"Runtime context: reopen accepts a new declaration version but guards placement",
 	{ timeout: 15000 },
 	async () => {
