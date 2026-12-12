@@ -9,53 +9,66 @@ import { applyProjection } from "../src/strategy-projection.ts";
 
 const check = () => {};
 
-test("tool refresh requires the current invocation for that Conversation and applies on the next generation", async () => {
-	let n = 0;
-	let refresh!: (scope: import("../src/index.ts").ToolInvocationScope) => Promise<string>;
-	const m = await runtimeFixture(
-		{
-			contextSources: [
-				{
-					id: "files",
-					profiles: ["default"],
-					version: 1,
-					refresh: "explicit",
-					placement: "durable-prefix",
-					render: () => ({ text: "slot-v" + ++n, check }),
-				},
-			],
-			tools: [
-				{
-					name: "reload",
-					description: "reload",
-					parameters: { type: "object", properties: {} },
-					execute: async (_args, _signal, scope) => refresh(scope),
-				},
-			],
-		},
-		undefined,
-		(_request, i) => (i === 1 ? { tool: "reload" } : { text: "done" }),
-	);
-	try {
-		const ref = m.runtime.view().conversations[0]!;
-		const foreign = await m.runtime.createConversation({ key: "other" });
-		refresh = async (scope) => {
-			await assert.rejects(m.runtime.refreshContextSources(ref, { check }));
-			await assert.rejects(m.runtime.refreshContextSources(foreign, { check, scope }));
-			const result = await m.runtime.refreshContextSources(ref, { check, scope, eager: true });
-			return result.status;
-		};
-		await m.runtime.root().connect("operator", ["input.submit"]).submit({ key: "run", text: "RUN" });
-		await m.runtime.waitForIdle();
-		assert.match(JSON.stringify(m.f.requests[0]), /slot-v1/);
-		assert.match(JSON.stringify(m.f.requests[1]), /refreshed/);
-		assert.match(JSON.stringify(m.f.requests[1]), /slot-v2/);
-		assert.doesNotMatch(JSON.stringify(m.f.requests[1]), /slot-v1/);
-		assert.equal(n, 2);
-	} finally {
-		await m.close();
-	}
-});
+test(
+	"tool_search discloses refresh on the next request and only its current Conversation can refresh",
+	{ timeout: 15000 },
+	async () => {
+		let n = 0;
+		let refresh!: (scope: import("../src/index.ts").ToolInvocationScope) => Promise<string>;
+		const m = await runtimeFixture(
+			{
+				contextSources: [
+					{
+						id: "files",
+						profiles: ["default"],
+						version: 1,
+						refresh: "explicit",
+						placement: "durable-prefix",
+						render: () => ({ text: "slot-v" + ++n, check }),
+					},
+				],
+				tools: [
+					{
+						name: "reload",
+						description: "Reload workspace resources",
+						deferred: true,
+						parameters: { type: "object", properties: {} },
+						execute: async (_args, _signal, scope) => refresh(scope),
+					},
+				],
+			},
+			undefined,
+			(_request, i) => {
+				if (i === 1) return { tool: "tool_search", args: { query: "workspace" } };
+				return i === 2 ? { tool: "reload" } : { text: "done" };
+			},
+		);
+		try {
+			const ref = m.runtime.view().conversations[0]!;
+			const foreign = await m.runtime.createConversation({ key: "other" });
+			refresh = async (scope) => {
+				await assert.rejects(m.runtime.refreshContextSources(ref, { check }));
+				await assert.rejects(m.runtime.refreshContextSources(foreign, { check, scope }));
+				const result = await m.runtime.refreshContextSources(ref, { check, scope, eager: true });
+				return result.status;
+			};
+			await m.runtime.root().connect("operator", ["input.submit"]).submit({ key: "run", text: "RUN" });
+			await m.runtime.waitForIdle();
+			assert.equal(m.f.requests.length, 3);
+			const [first, disclosed, refreshed] = m.f.requests;
+			assert.match(JSON.stringify(first!.tools), /"tool_search"/);
+			assert.doesNotMatch(JSON.stringify(first!.tools), /"reload"/);
+			assert.match(JSON.stringify(disclosed!.tools), /"reload"/);
+			for (const request of [first, disclosed]) assert.match(JSON.stringify(request!.messages), /slot-v1/);
+			assert.match(JSON.stringify(refreshed!.messages), /refreshed/);
+			assert.match(JSON.stringify(refreshed!.messages), /slot-v2/);
+			assert.doesNotMatch(JSON.stringify(refreshed!.messages), /slot-v1/);
+			assert.equal(n, 2);
+		} finally {
+			await m.close();
+		}
+	},
+);
 test("a later lazy refresh supersedes eager preparation even with selected Skills", async () => {
 	let renders = 0;
 	const m = await runtimeFixture({

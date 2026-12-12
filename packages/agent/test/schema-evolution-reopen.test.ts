@@ -11,7 +11,7 @@ import {
 	migrateRuntimeProfiles,
 	TOOL_OUTPUT_LIMITS_V1,
 	type FrozenToolInvocation,
-	type Host,
+	type RuntimeOptions,
 	type Runtime,
 	type ToolInvocationScope,
 } from "../src/index.ts";
@@ -32,68 +32,48 @@ test(
 	"Schema Evolution Probe: compatible declaration updates reopen with zero model calls and zero tool execution",
 	{ timeout: 15000 },
 	async () => {
-		const facetV1 = createAgentFacet({
-			id: "evo-facet",
-			version: "1.0.0",
-			profiles: ["default"],
-			instructions: "Initial instructions",
-			tools: [
-				{
-					name: "evo_tool",
-					description: "Original description",
-					parameters: { type: "object", properties: { a: { type: "string" } } },
-					execute: async () => "V1",
-				},
-			],
-		});
-		const m = await runtimeFixture({
-			systemPrompt: "Prompt V1",
-			agentFacets: [facetV1],
-			contextSources: [
-				{
-					id: "ctx-evo",
-					version: 1,
-					profiles: ["default"],
-					render: () => ({ text: "CTX-V1", check: () => {} }),
-				},
-			],
-		});
+		let executions = 0;
+		function declarations(version: 1 | 2): Partial<RuntimeOptions> {
+			const facet = createAgentFacet({
+				id: "evo-facet",
+				version: `1.${version - 1}.0`,
+				profiles: ["default"],
+				instructions: "Instructions V" + version,
+				tools: [
+					{
+						name: "evo_tool",
+						description: "Description V" + version,
+						parameters: {
+							type: "object",
+							properties: { a: { type: "string" }, ...(version === 2 ? { b: { type: "number" } } : {}) },
+						},
+						execute: async () => {
+							executions++;
+							return "V" + version;
+						},
+					},
+				],
+			});
+			return {
+				systemPrompt: "Prompt V" + version,
+				agentFacets: [facet],
+				contextSources: [
+					{
+						id: "ctx-evo",
+						version,
+						profiles: ["default"],
+						render: () => ({ text: "CTX-V" + version, check() {} }),
+					},
+				],
+			};
+		}
+		const m = await runtimeFixture(declarations(1));
 		let reopened: Runtime | undefined;
 		try {
 			const file = m.runtime.view().sessionFile;
 			await m.runtime.close();
-
-			const facetV2 = createAgentFacet({
-				id: "evo-facet",
-				version: "1.1.0",
-				profiles: ["default"],
-				instructions: "Evolved instructions",
-				tools: [
-					{
-						name: "evo_tool",
-						description: "Evolved description",
-						parameters: {
-							type: "object",
-							properties: { a: { type: "string" }, b: { type: "number" } },
-						},
-						execute: async () => "V2",
-					},
-				],
-			});
-			reopened = await createRuntime({
-				...m.config,
-				systemPrompt: "Prompt V2",
-				agentFacets: [facetV2],
-				contextSources: [
-					{
-						id: "ctx-evo",
-						version: 2,
-						profiles: ["default"],
-						render: () => ({ text: "CTX-V2", check: () => {} }),
-					},
-				],
-				reopenSessionFile: file,
-			});
+			reopened = await createRuntime({ ...m.config, ...declarations(2), reopenSessionFile: file });
+			assert.equal(executions, 0);
 			assert.equal(reopened.view().phase, "ready");
 			assert.equal(m.f.requests.length, 0);
 		} finally {
@@ -135,63 +115,34 @@ test(
 			await m.runtime.close();
 			const bytesBefore = readFileSync(file);
 
-			// 1. Retained unreferenced profile powershellPrograms drift MUST be rejected.
+			const reopen = (overrides: Partial<RuntimeOptions>) =>
+				createRuntime({ ...m.config, ...overrides, reopenSessionFile: file });
+			const helper = m.config.profiles![0]!;
 			await assert.rejects(
-				createRuntime({
-					...m.config,
-					reopenSessionFile: file,
+				reopen({
 					profiles: [
-						{
-							id: "unused-helper",
-							execution: {
-								id: "helper-exec-v1",
-								tools: ["powershell"],
-								powershellPrograms: ["pwsh", "powershell"],
-								open: (target) => createLocalExecutionEnvironment({ cwd: target.cwd }),
-							},
-						},
+						{ ...helper, execution: { ...helper.execution!, powershellPrograms: ["pwsh", "powershell"] } },
 					],
 				}),
 				/approval mismatch|migration/i,
 			);
-
-			// 2. Context source refresh-only drift MUST be rejected.
 			await assert.rejects(
-				createRuntime({
-					...m.config,
-					reopenSessionFile: file,
-					contextSources: [
-						{
-							id: "ctx-boundary",
-							version: 1,
-							profiles: ["default"],
-							placement: "ephemeral-tail",
-							refresh: "explicit",
-							render: () => ({ text: "OK", check: () => {} }),
-						},
-					],
+				reopen({
+					contextSources: [{ ...m.config.contextSources![0]!, refresh: "explicit" }],
 				}),
 				/approval mismatch|migration/i,
 			);
 
-			// 3. Added profile escaping effective cwdRoots MUST be rejected.
+			// Check the new profile against the original cwd roots.
 			const outsideDir = join(dirname(m.config.cwd), "outside-escape-dir");
 			mkdirSync(outsideDir, { recursive: true });
 			await assert.rejects(
-				createRuntime({
-					...m.config,
-					reopenSessionFile: file,
-					profiles: [
-						...(m.config.profiles ?? []),
-						{ id: "escaped", cwd: outsideDir },
-					],
-				}),
+				reopen({ profiles: [helper, { id: "escaped", cwd: outsideDir }] }),
 				/escapes approved directory roots|approval mismatch/i,
 			);
 
 			// Zero bytes changed in SQLite across all rejected reopen attempts!
-			const bytesAfter = readFileSync(file);
-			assert.equal(Buffer.compare(bytesBefore, bytesAfter), 0);
+			assert.equal(Buffer.compare(bytesBefore, readFileSync(file)), 0);
 		} finally {
 			await m.close();
 		}
@@ -202,17 +153,13 @@ test(
 	"Schema Evolution Probe: single-Host reopen allows legacy bootstrap fields and refuses new extended permission surfaces",
 	{ timeout: 15000 },
 	async () => {
-		const f = await fixture({
-			tools: [
-				{
-					name: "legacy_tool",
-					description: "Legacy single host tool",
-					parameters: { type: "object", properties: {} },
-					execute: async () => "OK",
-				},
-			],
-		});
-		let reopenedHost: Host | undefined;
+		const tool = {
+			name: "legacy_tool",
+			description: "Legacy single host tool",
+			parameters: { type: "object", properties: {} },
+			execute: async () => "OK",
+		};
+		const f = await fixture({ tools: [tool] });
 		try {
 			const host = await f.start();
 			const file = host.view().sessionFile;
@@ -220,26 +167,14 @@ test(
 
 			// Extended permission surface (replay: "safe") MUST be rejected on single-Host reopen.
 			await assert.rejects(
-				f.start({
-					reopenSessionFile: file,
-					tools: [
-						{
-							name: "legacy_tool",
-							description: "Legacy single host tool",
-							parameters: { type: "object", properties: {} },
-							replay: "safe",
-							execute: async () => "OK",
-						},
-					],
-				}),
+				f.start({ reopenSessionFile: file, tools: [{ ...tool, replay: "safe" }] }),
 				/Single-Host reopen cannot enable replay/i,
 			);
 
 			// Legacy reopen succeeds without creating a RuntimeDoc.
-			reopenedHost = await f.start({ reopenSessionFile: file });
+			const reopenedHost = await f.start({ reopenSessionFile: file });
 			assert.equal(reopenedHost.view().phase, "ready");
 			await reopenedHost.dispose();
-			reopenedHost = undefined;
 
 			// Single-Host storage refuses offline profile migration.
 			await assert.rejects(
@@ -257,7 +192,6 @@ test(
 				/Single-Host storage does not support offline profile migration/i,
 			);
 		} finally {
-			await reopenedHost?.dispose();
 			await f.close();
 		}
 	},
@@ -287,11 +221,9 @@ test(
 
 			const bytesBeforePreview = readFileSync(file);
 			// Preview removing unreferenced alt-model-profile while w1 still uses alt-model.
-			const blockedPreview = await migrateRuntimeProfiles({
-				storageDir,
-				expectedSessionId: sessionId,
-				runtime: { ...m.config, model: "primary-model", profiles: [] },
-			});
+			const options = { storageDir, expectedSessionId: sessionId };
+			const blocked = { ...options, runtime: { ...m.config, profiles: [] } };
+			const blockedPreview = await migrateRuntimeProfiles(blocked);
 			assert.equal(blockedPreview.status, "preview");
 			assert.equal(blockedPreview.blockedConversations.length, 1);
 			assert.equal(blockedPreview.blockedConversations[0]?.conversationId, worker!.ref.conversationId);
@@ -300,20 +232,13 @@ test(
 
 			// Confirming a blocked migration MUST fail.
 			await assert.rejects(
-				migrateRuntimeProfiles({
-					storageDir,
-					expectedSessionId: sessionId,
-					runtime: { ...m.config, model: "primary-model", profiles: [] },
-					confirmDigest: blockedPreview.digest,
-				}),
+				migrateRuntimeProfiles({ ...blocked, confirmDigest: blockedPreview.digest }),
 				/no remaining approved source/i,
 			);
 
 			// Now preview & confirm a valid security-boundary upgrade (keeping alt-model-profile, adding replay:"safe" tool).
 			const upgradedRuntime = {
 				...m.config,
-				model: "primary-model",
-				profiles: [{ id: "alt-model-profile", model: "alt-model" }],
 				tools: [
 					{
 						name: "migrated_safe_tool",
@@ -324,20 +249,12 @@ test(
 					},
 				],
 			};
-			const validPreview = await migrateRuntimeProfiles({
-				storageDir,
-				expectedSessionId: sessionId,
-				runtime: upgradedRuntime,
-			});
+			const upgrade = { ...options, runtime: upgradedRuntime };
+			const validPreview = await migrateRuntimeProfiles(upgrade);
 			assert.equal(validPreview.status, "preview");
 			assert.equal(validPreview.blockedConversations.length, 0);
 
-			const migrated = await migrateRuntimeProfiles({
-				storageDir,
-				expectedSessionId: sessionId,
-				runtime: upgradedRuntime,
-				confirmDigest: validPreview.digest,
-			});
+			const migrated = await migrateRuntimeProfiles({ ...upgrade, confirmDigest: validPreview.digest });
 			assert.equal(migrated.status, "migrated");
 
 			// Reopen with the migrated configuration now succeeds!
@@ -406,116 +323,54 @@ test(
 );
 
 test("Rich Tool Contract: tool-output-limits-v1 four-dimensional exact boundary checks", () => {
-	// 1. Text UTF-16 code units: exact 65536 passes, 65537 fails.
-	assert.equal(
-		validateAndNormalizeToolResult("a".repeat(TOOL_OUTPUT_LIMITS_V1.textMaxUtf16), {}).isError,
-		undefined,
-	);
-	assert.equal(
-		validateAndNormalizeToolResult("a".repeat(TOOL_OUTPUT_LIMITS_V1.textMaxUtf16 + 1), {}).isError,
-		true,
-	);
+	const limits = TOOL_OUTPUT_LIMITS_V1;
+	function boundary(
+		label: string,
+		exact: unknown,
+		over: unknown,
+		options: Parameters<typeof validateAndNormalizeToolResult>[1] = {},
+	) {
+		assert.equal(validateAndNormalizeToolResult(exact, options).isError, undefined, label + " accepted");
+		assert.equal(validateAndNormalizeToolResult(over, options).isError, true, label + " rejected");
+	}
+	const utf16 = "a".repeat(limits.textMaxUtf16);
+	const utf8 = "中".repeat(43690) + "ab";
+	assert.equal(Buffer.byteLength(utf8), limits.textMaxUtf8Bytes);
+	assert.ok(utf8.length < limits.textMaxUtf16);
+	boundary("UTF-16", utf16, utf16 + "a");
+	boundary("UTF-8", utf8, utf8 + "c");
 
-	// 2. Text UTF-8 bytes independent of UTF-16 (3-byte CJK chars): 43690 * 3 + 2 = 131072 passes; +1 byte fails.
-	const exactUtf8 = "中".repeat(43690) + "ab";
-	assert.equal(Buffer.byteLength(exactUtf8, "utf8"), TOOL_OUTPUT_LIMITS_V1.textMaxUtf8Bytes);
-	assert.ok(exactUtf8.length < TOOL_OUTPUT_LIMITS_V1.textMaxUtf16);
-	assert.equal(validateAndNormalizeToolResult(exactUtf8, {}).isError, undefined);
-	assert.equal(validateAndNormalizeToolResult(exactUtf8 + "c", {}).isError, true);
+	const image = (bytes: number) => ({
+		type: "image",
+		mimeType: "image/png",
+		data: Buffer.alloc(bytes, 0x61).toString("base64"),
+	});
+	const block = image(limits.mediaBlockMaxBytes);
+	assert.equal(2 * limits.mediaBlockMaxBytes, limits.mediaTotalMaxBytes);
+	boundary("single image", { content: [block] }, { content: [image(limits.mediaBlockMaxBytes + 1)] });
+	boundary("all media", { content: [block, block] }, { content: [block, block, image(1)] });
 
-	// 3. Media raw bytes: exact 5 MiB passes, 5 MiB + 1 fails; total 10 MiB passes, 10 MiB + 1 fails.
-	const block5MiB = Buffer.alloc(TOOL_OUTPUT_LIMITS_V1.mediaBlockMaxBytes, 0x61).toString("base64");
-	const block5MiBPlus1 = Buffer.alloc(TOOL_OUTPUT_LIMITS_V1.mediaBlockMaxBytes + 1, 0x61).toString("base64");
-	assert.equal(
-		validateAndNormalizeToolResult(
-			{ content: [{ type: "image", mimeType: "image/png", data: block5MiB }] },
-			{},
-		).isError,
-		undefined,
-	);
-	assert.equal(
-		validateAndNormalizeToolResult(
-			{ content: [{ type: "image", mimeType: "image/png", data: block5MiBPlus1 }] },
-			{},
-		).isError,
-		true,
-	);
-	assert.equal(
-		validateAndNormalizeToolResult(
-			{
-				content: [
-					{ type: "image", mimeType: "image/png", data: block5MiB },
-					{ type: "image", mimeType: "image/png", data: block5MiB },
-				],
-			},
-			{},
-		).isError,
-		undefined,
-	);
-	assert.equal(
-		validateAndNormalizeToolResult(
-			{
-				content: [
-					{ type: "image", mimeType: "image/png", data: block5MiB },
-					{ type: "image", mimeType: "image/png", data: block5MiB },
-					{ type: "image", mimeType: "image/png", data: Buffer.from([1]).toString("base64") },
-				],
-			},
-			{},
-		).isError,
-		true,
-	);
-
-	// 4. structuredOutput: UTF-8 bytes & depth (root = 0, max = 32) & schema validation.
 	const schema = { type: "object", required: ["ok"], properties: { ok: { type: "boolean" } } };
-	assert.equal(
-		validateAndNormalizeToolResult(
-			{ content: "ok", structuredOutput: { ok: true } },
-			{ structuredOutputSchema: schema },
-		).isError,
-		undefined,
+	boundary(
+		"schema",
+		{ content: "ok", structuredOutput: { ok: true } },
+		{ content: "bad", structuredOutput: { ok: "not-bool" } },
+		{ structuredOutputSchema: schema },
 	);
-	assert.equal(
-		validateAndNormalizeToolResult(
-			{ content: "bad", structuredOutput: { ok: "not-bool" } },
-			{ structuredOutputSchema: schema },
-		).isError,
-		true,
-	);
-	const anySchema = { type: "object" };
-	assert.equal(
-		validateAndNormalizeToolResult(
-			{ content: "depth-ok", structuredOutput: buildNestedObject(TOOL_OUTPUT_LIMITS_V1.structuredOutputMaxDepth) },
-			{ structuredOutputSchema: anySchema },
-		).isError,
-		undefined,
-	);
-	assert.equal(
-		validateAndNormalizeToolResult(
-			{
-				content: "depth-over",
-				structuredOutput: buildNestedObject(TOOL_OUTPUT_LIMITS_V1.structuredOutputMaxDepth + 1),
-			},
-			{ structuredOutputSchema: anySchema },
-		).isError,
-		true,
-	);
-
-	// 5. details: depth 16 passes, depth 17 fails.
-	assert.equal(
-		validateAndNormalizeToolResult(
-			{ content: "det-ok", details: buildNestedObject(TOOL_OUTPUT_LIMITS_V1.detailsMaxDepth) },
-			{},
-		).isError,
-		undefined,
-	);
-	assert.equal(
-		validateAndNormalizeToolResult(
-			{ content: "det-over", details: buildNestedObject(TOOL_OUTPUT_LIMITS_V1.detailsMaxDepth + 1) },
-			{},
-		).isError,
-		true,
-	);
+	for (const field of ["structuredOutput", "details"] as const) {
+		const options = field === "structuredOutput" ? { structuredOutputSchema: { type: "object" } } : {};
+		const envelope = (data: unknown) => ({ content: "ok", [field]: data });
+		const depth = limits[`${field}MaxDepth`];
+		boundary(
+			field + " depth",
+			envelope(buildNestedObject(depth)),
+			envelope(buildNestedObject(depth + 1)),
+			options,
+		);
+		const bytes = limits[`${field}MaxUtf8Bytes`];
+		const value = "x".repeat(bytes - Buffer.byteLength(JSON.stringify({ value: "" })));
+		boundary(field + " bytes", envelope({ value }), envelope({ value: value + "x" }), options);
+	}
 });
 
 test(
@@ -543,8 +398,6 @@ test(
 						const info = invocationFor(scope);
 						captured.push(info);
 						leakedScope = scope;
-						assert.equal(Object.isFrozen(info), true);
-						assert.equal(Object.isFrozen(info.target), true);
 						return {
 							content: "ATTRIBUTED:" + info.conversationId,
 							structuredOutput: { conversationId: info.conversationId },
@@ -554,51 +407,40 @@ test(
 				},
 			],
 		});
-		let callCount = 0;
-		const m = await runtimeFixture({ agentFacets: [sharedFacet] }, undefined, () => {
-			callCount++;
-			return callCount <= 2 ? { tool: "attrib_probe" } : { text: "DONE" };
-		});
+		const m = await runtimeFixture({ agentFacets: [sharedFacet] }, undefined, (payload) =>
+			payload.messages.some((message) => message.role === "tool")
+				? { text: "DONE" }
+				: { tool: "attrib_probe" },
+		);
 		try {
 			sharedFacet.setEnabled(true);
 			const catalog = m.runtime.catalog({ namespace: "attrib.test", maxDeliveries: 8, maxPending: 4 });
-			const [c1, c2] = await catalog.enroll(
-				[
-					{ key: "alpha", profile: "default", data: { phase: "active" } },
-					{ key: "beta", profile: "default", data: { phase: "active" } },
-				],
+			const members = await catalog.enroll(
+				["alpha", "beta"].map((key) => ({ key, profile: "default", data: { phase: "active" } })),
 				() => {},
 			);
-			await Promise.all([
-				catalog.deliver(
-					{
-						requestId: "r-alpha",
-						principal: "operator",
-						source: null,
-						target: c1!.ref,
-						text: "GO-A",
-						mode: "prompt",
-					},
-					() => {},
+			assert.equal(members.length, 2);
+			await Promise.all(
+				members.map(({ ref }, i) =>
+					catalog.deliver(
+						{
+							requestId: "r-" + i,
+							principal: "operator",
+							source: null,
+							target: ref,
+							text: "GO-" + i,
+							mode: "prompt",
+						},
+						() => {},
+					),
 				),
-				catalog.deliver(
-					{
-						requestId: "r-beta",
-						principal: "operator",
-						source: null,
-						target: c2!.ref,
-						text: "GO-B",
-						mode: "prompt",
-					},
-					() => {},
-				),
-			]);
+			);
 			await m.runtime.waitForIdle();
-
-			assert.equal(captured.length, 2);
-			const convIds = new Set(captured.map((c) => c.conversationId));
-			assert.equal(convIds.has(c1!.ref.conversationId), true);
-			assert.equal(convIds.has(c2!.ref.conversationId), true);
+			assert.deepEqual(
+				captured.map((c) => c.conversationId).sort(),
+				members.map((m) => m.ref.conversationId).sort(),
+			);
+			assert.ok(captured.every((c) => Object.isFrozen(c) && Object.isFrozen(c.target)));
 			assert.ok(captured.every((c) => c.sessionId === m.runtime.view().sessionId && c.callId.length > 0));
 			// Scope MUST expire immediately after tool return.
 			assert.ok(leakedScope);

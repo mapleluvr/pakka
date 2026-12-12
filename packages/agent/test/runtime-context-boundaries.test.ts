@@ -53,54 +53,26 @@ test(
 	},
 );
 
-// TypeScript accepts an async function in a void callback slot; runtime checks must still fail closed.
-test(
-	"Runtime context validity: an asynchronous check cannot silently allow a provider request",
-	{ timeout: 10000 },
-	async () => {
-		const m = await runtimeFixture({
-			contextSources: [
-				{
-					id: "invalid-check",
-					version: 1,
-					profiles: ["default"],
-					render: () => ({ text: "UNCONFIRMED-CONTEXT", check: async () => {} }),
-				},
-			],
-		});
-		try {
-			const host = m.runtime.root();
-			await host
-				.connect("operator", ["input.submit"])
-				.submit({ key: "invalid-check", text: "DO-NOT-DISPATCH" });
-			await host.waitForIdle();
-			assert.equal(m.f.requests.length, 0);
-			assert.equal(m.runtime.view().budget.primaryAttempts, 0);
-			assert.equal(host.view().phase, "ready");
-		} finally {
-			await m.close();
-		}
-	},
-);
-
+// TS allows async functions in void slots. Malformed results also exercise the runtime decoder.
 for (const [label, result] of [
+	["asynchronous check", { text: "CONTEXT", check: async () => {} }],
 	["extra output authority", { text: "CONTEXT", check: () => {}, endpoint: "https://unapproved.invalid" }],
 	["missing current text", { check: () => {} }],
 ] as const) {
-	test("Runtime context decode: " + label + " blocks actual HTTP without sealing Host", { timeout: 10000 }, async () => {
-		const source: RuntimeContextSource = {
-			id: "bounded-context",
-			version: 1,
-			profiles: ["default"],
-			render: () => ({ text: null, check: () => {} }),
-		};
-		Object.assign(source, { render: () => result });
-		const m = await runtimeFixture({ contextSources: [source] });
+	test("Runtime context rejects " + label + " before reservation", { timeout: 10000 }, async () => {
+		const m = await runtimeFixture({
+			contextSources: [
+				{
+					id: "bounded-context",
+					version: 1,
+					profiles: ["default"],
+					render: () => result as ReturnType<RuntimeContextSource["render"]>,
+				},
+			],
+		});
 		try {
 			const host = m.runtime.root();
-			await host
-				.connect("operator", ["input.submit"])
-				.submit({ key: "malformed", text: "DO-NOT-SEND-INVALID-CONTEXT" });
+			await host.connect("operator", ["input.submit"]).submit({ key: "malformed", text: "DO-NOT-SEND" });
 			await host.waitForIdle();
 			assert.equal(m.f.requests.length, 0);
 			assert.equal(m.runtime.view().budget.primaryAttempts, 0);
@@ -111,62 +83,27 @@ for (const [label, result] of [
 	});
 }
 
-for (const [label, contribution, expectedLength] of [
-	["one source at 65536 code units", "LIMIT-OK" + "😀".repeat(32764), 65536],
-	["one source above 65536 code units", "LIMIT-OK" + "😀".repeat(32764) + "x", 65537],
+for (const [label, contributions] of [
+	["single", ["LIMIT-OK" + "😀".repeat(32764) + "x"]],
+	["aggregate", ["a".repeat(32768), "b".repeat(32769)]],
 ] as const) {
-	test("Runtime context aggregate: " + label + " dispatches without artificial 65536 cap", { timeout: 10000 }, async () => {
+	test("Runtime context delivers all 65537 UTF-16 units: " + label, { timeout: 10000 }, async () => {
 		const m = await runtimeFixture({
-			contextSources: [
-				{
-					id: "aggregate-boundary",
-					version: 1,
-					profiles: ["default"],
-					render: () => ({ text: contribution, check: () => {} }),
-				},
-			],
-		});
-		try {
-			const host = m.runtime.root();
-			await host
-				.connect("operator", ["input.submit"])
-				.submit({ key: label, text: "TEST-AGGREGATE-BOUNDARY" });
-			await host.waitForIdle();
-			assert.equal(contribution.length, expectedLength);
-			assert.equal(m.f.requests.length, 1);
-			assert.ok(text(m.f.requests[0]!).includes("LIMIT-OK"));
-			assert.equal(host.view().phase, "ready");
-		} finally {
-			await m.close();
-		}
-	});
-}
-
-for (const [label, lengths] of [
-	["multiple sources at 65536 code units", [32768, 32768]],
-	["multiple sources above 65536 code units", [32768, 32769]],
-] as const) {
-	test("Runtime context aggregate: " + label + " dispatch without artificial 65536 cap", { timeout: 10000 }, async () => {
-		const contextSources: RuntimeContextSource[] = lengths.map((length, index) => {
-			const marker = `SOURCE-${index}-`;
-			return {
+			contextSources: contributions.map((value, index) => ({
 				id: "aggregate-source-" + index,
 				version: 1,
 				profiles: ["default"],
-				render: () => ({ text: marker + "x".repeat(length - marker.length), check: () => {} }),
-			};
+				render: () => ({ text: value, check: () => {} }),
+			})),
 		});
-		const m = await runtimeFixture({ contextSources });
 		try {
 			const host = m.runtime.root();
-			await host
-				.connect("operator", ["input.submit"])
-				.submit({ key: label, text: "TEST-AGGREGATE-BOUNDARY" });
+			await host.connect("operator", ["input.submit"]).submit({ key: label, text: "TEST-AGGREGATE" });
 			await host.waitForIdle();
+			assert.equal(contributions.join("").length, 65537);
 			assert.equal(m.f.requests.length, 1);
-			const requestText = text(m.f.requests[0]!);
-			assert.ok(requestText.includes("SOURCE-0-"));
-			assert.ok(requestText.includes("SOURCE-1-"));
+			const payload = text(m.f.requests[0]!);
+			for (const value of contributions) assert.ok(payload.includes(value));
 			assert.equal(host.view().phase, "ready");
 		} finally {
 			await m.close();

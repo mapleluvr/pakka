@@ -51,7 +51,7 @@ export async function fixture(
 	const server = createServer((request, response) => {
 		void (async () => {
 			let body = "";
-			for await (const chunk of request) body += chunk;
+			for await (const chunk of request.setEncoding("utf8")) body += chunk;
 			const payload = JSON.parse(body) as Payload;
 			requests.push(payload);
 			authorization.push(request.headers.authorization);
