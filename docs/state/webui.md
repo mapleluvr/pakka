@@ -36,7 +36,7 @@ pakka-webui 的人类身份与权限由服务端绑定，浏览器请求按该�
 
 模型契约由 pi-ai 提供；产品通过公开 pi-coding-agent ModelRuntime 接入原生配置、目录和认证状态。pi-coding-agent 的模型/Thinking 选择器提供交互参考，pi-tui 提供界面基础设施；Conversation 配置经 Pakka 提交到 pi-durable。没有选定模型或配置暂不可用时，工作台仍可打开；目录采用有限查询与后台更新，完整可选范围可访问。
 
-模型设置可按 `provider-models.list` 能力向节点请求指定提供商的在线模型 ID。节点核对配置管理权限和已加载的连接配置，使用主机凭据读取模型列表并处理分页。读取列表与保存模型定义是两个独立操作。
+模型设置可按 `provider-models.list` 能力向节点请求指定提供商的在线模型 ID。节点核对配置管理权限和已加载的连接配置，使用主机凭据读取模型列表并处理分页。读取列表与保存模型定义是两个独立操作。在线列表不可用时，已配置的聊天目录仍可选。固定版本缺少已支持协议的聊天模型时，主机可将[随发行核对的定义](../../openspec/changes/supply-openai-chat-definition/design.md)组合到已检查的私有快照。内置定义优先，原生覆盖最后生效；用户文件、连接路由和认证归属保持原样。
 
 当前模型/Thinking 归当前 Conversation，沿用其配置权限。人类显式保存的默认归 Person，在后端持久化以便跨设备，用于其新建 Conversation 的缺省选择；已有 Conversation 和 MAS/工作流显式选择保持自身配置。提供商、端点和模型定义归 Pakka 实例，由有配置权限者管理；模型使用与连接配置分别授权。
 

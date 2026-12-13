@@ -69,6 +69,85 @@ test("Product model configuration: native files provide complete paged models an
 	}
 });
 
+test("OpenAI catalog: shipped Astra is a native chat model; login, overrides and the source file remain independent", async () => {
+	const { f, agentDir } = await isolated();
+	const id = "gpt-6.3-astra";
+	const path = join(agentDir, "models.json");
+	let source: Awaited<ReturnType<typeof openProductModels>> | undefined;
+	try {
+		source = await openProductModels({ agentDir, cwd: f.cwd });
+		const control = source.bind({ id: "owner", check: allow });
+		const find = () => control.catalog({ provider: "openai", query: id }).models.find((m) => m.model === id);
+		assert.equal(find()?.available, false);
+		assert.equal(source.models().getModel("openai-codex", id), undefined);
+		assert.equal(source.models().getModel("openai", id)?.api, "openai-responses");
+		assert.equal(source.models().getModel("openai", id)?.baseUrl, "https://api.openai.com/v1");
+		assert.deepEqual(await control.baseline("openai", id), { contextWindow: 272000, maxTokens: 128000 });
+		await assert.rejects(readFile(path), { code: "ENOENT" });
+		await source.close();
+		const original = JSON.stringify({
+			providers: { openai: { modelOverrides: { [id]: { contextWindow: 64000 } } } },
+		});
+		await writeFile(path, original);
+		await writeFile(
+			join(agentDir, "auth.json"),
+			JSON.stringify({
+				openai: { type: "oauth", access: "fixture", refresh: "fixture", expires: Date.now() + 600000 },
+			}),
+		);
+		source = await openProductModels({ agentDir, cwd: f.cwd });
+		const current = source.bind({ id: "owner", check: allow });
+		await current.refresh();
+		const match = current.catalog({ provider: "openai", query: id, availableOnly: true }).models;
+		assert.deepEqual(
+			match.map((m) => [m.key, m.contextWindow, m.maxOutputTokens]),
+			[["openai/" + id, 64000, 128000]],
+		);
+		assert.equal((await current.auth.accounts()).find((p) => p.id === "openai")?.stored, "oauth");
+		assert.equal((await current.baseline("openai", id)).contextWindow, 272000);
+		const models = source.models();
+		const model = models.getModel("openai", id)!;
+		const requests: unknown[] = [];
+		await models.completeSimple(
+			model,
+			{
+				messages: [{ role: "user", content: "fixture", timestamp: 1 }],
+			},
+			{
+				maxRetries: 0,
+				fetch: async (url, init) => {
+					requests.push([
+						String(url),
+						JSON.parse(String(init?.body)).model,
+						new Headers(init?.headers).get("authorization") === "Bearer fixture",
+					]);
+					return new Response("fixture: no inference", { status: 403 });
+				},
+			},
+		);
+		assert.deepEqual(requests, [["https://api.openai.com/v1/responses", id, true]]);
+		assert.equal(await readFile(path, "utf8"), original);
+
+		for (const broken of [
+			{},
+			{ providers: null },
+			{ providers: { openai: {} } },
+			{ providers: { openai: { models: null } } },
+		]) {
+			await writeFile(path, JSON.stringify(broken));
+			const status = await current.refresh();
+			assert.ok(
+				status.issues.some((i) => i.source === "models"),
+				"invalid configuration: " + JSON.stringify(broken),
+			);
+		}
+		assert.equal(f.requests.length, 0);
+	} finally {
+		await source?.close();
+		await f.close();
+	}
+});
+
 test("Product model configuration: absent selection and credentials do not prevent management", async () => {
 	const { f, agentDir } = await isolated();
 	let source: Awaited<ReturnType<typeof openProductModels>> | undefined;
@@ -89,10 +168,33 @@ test("Product model configuration: absent selection and credentials do not preve
 	}
 });
 
-test('Native provider route isolation preserves other providers and restores normal catalog after correction',async()=>{
- const {f,agentDir}=await isolated();let source:Awaited<ReturnType<typeof openProductModels>>|undefined;
- try{await configuration(agentDir,f.endpoint);const path=join(agentDir,'models.json'),original=JSON.parse(await readFile(path,'utf8'));const copy=structuredClone(original);copy.providers.openai={baseUrl:f.endpoint};await writeFile(path,JSON.stringify(copy));source=await openProductModels({agentDir,cwd:f.cwd});const c=source.bind({id:'owner',check:allow,signal:new AbortController().signal});const rows=await c.auth.accounts();assert.equal(rows.find(p=>p.id==='openai')?.source,'connection_review');assert.equal(c.catalog({provider:'openai'}).total,0);assert.throws(()=>c.auth.prepare('openai','oauth'));assert.equal(c.catalog({provider:'alpha'}).total,1);await writeFile(path,JSON.stringify(original));await c.refresh();assert.ok(c.catalog({provider:'openai'}).total>0);assert.ok(!(await c.auth.accounts()).find(p=>p.id==='openai'&&p.source==='connection_review'));assert.equal(f.requests.length,0);
- }finally{await source?.close();await f.close();}
+test("Native provider route isolation preserves other providers and restores normal catalog after correction", async () => {
+	const { f, agentDir } = await isolated();
+	let source: Awaited<ReturnType<typeof openProductModels>> | undefined;
+	try {
+		await configuration(agentDir, f.endpoint);
+		const path = join(agentDir, "models.json"),
+			original = JSON.parse(await readFile(path, "utf8"));
+		original.providers.openai = { modelOverrides: { "gpt-6.3-astra": { contextWindow: 64000 } } };
+		const copy = structuredClone(original);
+		copy.providers.openai = { baseUrl: f.endpoint };
+		await writeFile(path, JSON.stringify(copy));
+		source = await openProductModels({ agentDir, cwd: f.cwd });
+		const c = source.bind({ id: "owner", check: allow, signal: new AbortController().signal });
+		const rows = await c.auth.accounts();
+		assert.equal(rows.find((p) => p.id === "openai")?.source, "connection_review");
+		assert.equal(c.catalog({ provider: "openai" }).total, 0);
+		assert.throws(() => c.auth.prepare("openai", "oauth"));
+		assert.equal(c.catalog({ provider: "alpha" }).total, 1);
+		await writeFile(path, JSON.stringify(original));
+		await c.refresh();
+		assert.equal(source.models().getModel("openai", "gpt-6.3-astra")?.contextWindow, 64000);
+		assert.ok(!(await c.auth.accounts()).find((p) => p.id === "openai" && p.source === "connection_review"));
+		assert.equal(f.requests.length, 0);
+	} finally {
+		await source?.close();
+		await f.close();
+	}
 });
 
 test("Product model configuration: malformed native input is diagnosed without disclosure and recovers through refresh", async () => {

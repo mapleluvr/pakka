@@ -1,3 +1,5 @@
+import { isRecord } from "@pakka/protocol/extensions";
+import { catalogSupplement, supplementSnapshot } from "./catalog-supplement.ts";
 import { dormantProvider, ensureBuiltinProviders, untrustedProviders } from "./provider-routes.ts";
 import { mkdir, readFile, rename, rm } from "node:fs/promises";
 import { readModelFile } from "./model-configuration-file.ts";
@@ -133,7 +135,7 @@ export async function openProductModels(options: {
 		settings: join(agentDir, "settings.json"),
 	});
 	// Pi may reread its modelsPath on catalog refresh and login. Give every native operation
-	// the exact checked bytes, including while an external editor replaces the source file.
+	// the same checked snapshot, including while an external editor replaces the source file.
 	const staging = join(agentDir, ".pakka-webui-model-edits"),
 		snapshot = join(staging, "runtime-" + randomUUID() + ".json");
 	let digest: string | undefined;
@@ -215,16 +217,20 @@ export async function openProductModels(options: {
 			]);
 			if (closed || lifetime.signal.aborted) return;
 			const blocked = new Set(await untrustedProviders(file.document));
-			const providers = { ...(file.document.providers as Record<string, unknown>) };
-			for (const id of blocked) delete providers[id];
 			if (file.digest !== digest) {
+				const providers = { ...(file.document.providers as Record<string, unknown>) };
+				for (const id of blocked) delete providers[id];
+				const supplement =
+					!blocked.has("openai") &&
+					(file.digest === "missing" || isRecord(file.document.providers)) &&
+					supplementSnapshot(providers);
 				await mkdir(agentDir, { recursive: true, mode: 0o700 });
 				await privateDirectory(staging);
 				const temporary = snapshot + ".next";
 				try {
 					await writePrivateText(
 						temporary,
-						blocked.size
+						blocked.size || supplement
 							? JSON.stringify({ ...file.document, providers })
 							: file.digest === "missing"
 								? '{"providers":{}}'
@@ -393,7 +399,8 @@ export async function openProductModels(options: {
 					const result = await clean.refresh({ providers: [provider], allowNetwork: false, signal });
 					check();
 					if (result.aborted || result.errors.size) return {};
-					const m = clean.getModel(provider, model);
+					const extra = catalogSupplement(provider);
+					const m = extra?.id === model ? extra : clean.getModel(provider, model);
 					return { contextWindow: m?.contextWindow, maxTokens: m?.maxTokens };
 				},
 				refresh: async () => {
