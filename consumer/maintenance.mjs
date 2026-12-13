@@ -60,15 +60,28 @@ let app;
 try {
 	app = launch(["--no-open", "--control-stdin"]);
 	const original = await app.ready();
-	await app.stop();
-	app = undefined;
 	const sessionId = dirname(original.sessionFile).split(/[\\/]/).at(-1),
 		artifact = join(home, "data", "artifact.txt");
 	await writeFile(artifact, "original before upgrade\n");
 	const source = join(consumer, "release.json"),
 		preview = await command(["upgrade", "--to", source]);
 	assert.equal(preview.sessionId, sessionId);
-	const upgraded = await command(["upgrade", "--to", source, "--confirm", sessionId]);
+	assert.equal(preview.reopenProtocol, 1);
+	const pinned = ["--release-id", preview.releaseId];
+	const report = await command(["upgrade", "--preflight", source, ...pinned]);
+	assert.equal(report.status, "preflight");
+	assert.equal(report.profiles.status, "compatible");
+	assert.equal(report.profiles.sessions[0].sessionId, sessionId);
+	const confirm = ["upgrade", "--to", source, ...pinned, "--confirm", sessionId];
+	const busy = await launch(confirm).done;
+	assert.equal(busy.code, 1);
+	assert.match(busy.stderr, /recover writer/);
+	for (const path of ["active-release.json", "data.pakka-maintenance.json"])
+		await assert.rejects(readFile(join(home, path)), { code: "ENOENT" });
+	await app.stop();
+	app = undefined;
+	const upgraded = await command(confirm);
+	assert.equal(upgraded.health.profiles.binding, report.profiles.binding);
 	assert.equal(upgraded.status, "activated");
 	assert.equal(upgraded.health.status, "healthy");
 	assert.equal(await readFile(artifact, "utf8"), "original before upgrade\n");
@@ -121,6 +134,7 @@ try {
 			checks: [
 				"fixed archives",
 				"scripts-disabled staged install",
+				"live candidate preflight, active writer refusal without a gate, same grants at activation",
 				"cold snapshot",
 				"no-Harness health",
 				"selected entry delegation",

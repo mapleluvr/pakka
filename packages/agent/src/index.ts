@@ -2,7 +2,12 @@ export type * from "./types.ts";
 export type * from "./historical-types.ts";
 export type { StorageMaintenance, StorageMaintenanceOptions, StorageMaintenanceWork } from "./types.ts";
 export type * from "./execution-types.ts";
-export { createLocalExecutionEnvironment, executionFor, invocationFor, TOOL_OUTPUT_LIMITS_V1 } from "./durable-adapter.ts";
+export {
+	createLocalExecutionEnvironment,
+	executionFor,
+	invocationFor,
+	TOOL_OUTPUT_LIMITS_V1,
+} from "./durable-adapter.ts";
 export { createHost } from "./host.ts";
 export { createRuntime } from "./runtime.ts";
 export { createAgentFacet } from "./agent-facet.ts";
@@ -18,6 +23,7 @@ export {
 	createHistorianSession,
 	recoverStorageWriter,
 	openStorageMaintenance,
+	readStoredRuntimeMetadata,
 	migrateRuntimeProfiles,
 	readStoredConversation,
 	StoredHistoryReadRefusal,

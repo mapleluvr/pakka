@@ -78,7 +78,7 @@ const name = (value: unknown): value is string =>
 	typeof value === "string" && !!value.trim() && value.length <= 80 && !/[\x00-\x1f\x7f]/.test(value);
 const uuid = (value: unknown): value is string =>
 	typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
-function decode(data: JsonObject, version: number): Registration[] {
+export function decodeSessionRegistrations(data: JsonObject, version: number): Registration[] {
 	if (version === 0 && Object.keys(data).length === 0) return [];
 	if (
 		Object.keys(data).sort().join(",") !== "registrations,schema" ||
@@ -211,7 +211,7 @@ export async function createManagedSessions(options: {
 	};
 	const currentRows = async () => {
 		const saved = await store.snapshot();
-		const rows = decode(saved.data, saved.version);
+		const rows = decodeSessionRegistrations(saved.data, saved.version);
 		if (rows.some((row) => row.id === rootId)) throw Error("Managed Session registry aliases its controller");
 		return { version: saved.version, rows };
 	};
@@ -590,7 +590,7 @@ export async function createManagedSessions(options: {
 					status: "unknown",
 				};
 				const reserved = registryData([...saved.rows, row]);
-				decode(reserved, saved.version + 1); // Never persist a bootstrap the registry cannot reopen.
+				decodeSessionRegistrations(reserved, saved.version + 1); // Never persist a bootstrap the registry cannot reopen.
 				await store.compareAndSet(saved.version, reserved, admissionCheck);
 				const opened = await options.open({ id: row.id, cwd: row.cwd, ...row.bootstrap, reopen: false });
 				try {

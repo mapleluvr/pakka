@@ -124,6 +124,56 @@ async function childScript(f: Awaited<ReturnType<typeof setup>>, script: string)
 	});
 	return { code, stdout, stderr };
 }
+test("candidate preflight reads the saved product while live; health binds it to the registered Session", async () => {
+	const f = await setup();
+	try {
+		const run = async (...args: string[]) => f.launch(["recover", ...args]).done;
+		const child = await childSession(f);
+		const preview = await run("profiles");
+		assert.equal(preview.code, 0, preview.stderr);
+		const summary = JSON.parse(preview.stdout);
+		assert.equal(summary.status, "compatible");
+		assert.deepEqual(
+			summary.sessions.map((row: { sessionId: string }) => row.sessionId),
+			[f.sessionId, child],
+		);
+		await f.running.stop();
+		const original = await readFile(f.ready.sessionFile);
+		const health = await run("check", "--confirm", f.sessionId);
+		assert.equal(health.code, 0, health.stderr);
+		const checked = JSON.parse(health.stdout);
+		assert.equal(checked.reopenProtocol, 1);
+		assert.equal(checked.domains, 2);
+		assert.equal(checked.profiles.binding, summary.binding);
+		const childFile = join(f.home, "data", "sessions", child, "main.sqlite");
+		await rename(childFile, childFile + ".hold");
+		const incomplete = await run("profiles");
+		assert.notEqual(incomplete.code, 0, "an absent child must not be replaced");
+		await assert.rejects(access(childFile));
+		await rename(childFile + ".hold", childFile);
+		const marker = join(f.home, "module-ran");
+		const path = join(f.home, "danger.mjs");
+		await writeFile(
+			path,
+			"import {writeFileSync} from 'node:fs';writeFileSync(" + JSON.stringify(marker) + ",'effect')",
+		);
+		await writeFile(
+			join(f.home, "launch.json"),
+			JSON.stringify({ version: 1, config: { kind: "module", path } }),
+		);
+		for (const args of [["profiles"], ["check", "--confirm", f.sessionId]]) {
+			const refused = await run(...args);
+			assert.notEqual(refused.code, 0);
+			assert.match(refused.stderr, /module|模块/i);
+		}
+		await assert.rejects(access(marker));
+		await assert.rejects(access(join(dirname(f.ready.sessionFile), "pakka-writer.json")));
+		assert.deepEqual(await readFile(f.ready.sessionFile), original);
+	} finally {
+		if (f.running.child.exitCode === null) await f.running.stop();
+	}
+});
+
 test("pakka recover login checks writer/identity then recovers the original owner through a private file", async () => {
 	const f = await setup();
 	let app: ReturnType<typeof f.launch> | undefined;
