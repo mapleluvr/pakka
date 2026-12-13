@@ -152,16 +152,33 @@ pakka --login-file <刚发行的私密 credential.json>
 
 ## 固定版本升级与回退
 
-可信构建方先完成标准构建，再运行 `npm run pack:release -- <新的发行目录>` 生成 8 个 Pakka 包及 `release.json`；发行清单固定各包版本、长度、哈希和维护协议。操作者须独立确认来源，不能仅因哈希匹配就信任陌生程序。
+可信构建方先完成标准构建，再运行 `npm run pack:release -- <新的发行目录>` 生成 7 个 Pakka 核心包及 `release.json`；发行清单固定各包版本、长度、哈希和维护协议。操作者须独立确认来源，不能仅因哈希匹配就信任陌生程序。
 
 ```text
 pakka upgrade --to <本地 release.json>
-pakka upgrade --to <同一 release.json> --confirm <原 Session ID>
+pakka upgrade --preflight <同一 release.json> --release-id <上一步 releaseId>
 ```
 
-升级校验归档、在独立版本目录按标准 npm 安装且禁用安装脚本，保留安装锁文件；依赖可从正常配置的 registry/cache 获取。不会接受 `latest` 或更新当前依赖树。
+先保留可单独调用的升级前 CLI 和原安装，记下原 Session ID 与 `PAKKA_HOME`。核对可信来源、七个核心包和可选归档的身份。首条命令只验清单和字节；若返回中没有 `reopenProtocol: 1`，先准备带有该能力的独立 CLI，沿用原 `PAKKA_HOME` 运行以上命令。不要用旧升级器直接确认。第二条命令按固定 ID 在独立目录执行标准 npm 安装（禁用安装脚本、保留锁文件），由候选读取原配置与所有登记的 Session。此时可以保持主机运行。单独运行 `pakka recover profiles` 只检查当前程序的装配。
 
-在冷备份和候选离线健康检查通过后，`PAKKA_HOME/active-release.json` 选择固定入口；之后原 `pakka` 命令转交给该入口。升级失败不等于数据已回滚，按原 release ID 核对操作记录。离线检查不运行模型、工具、任务或可信宿主模块；它不保证任意旧格式的迁移兼容。
+检查 `profiles.sessions` 中每个原 Session 的工作目录、Profile 变化和未完成工作，再按 `profiles.status` 选择操作：
+
+- `compatible`：可按原批准重开。正常停止主机，执行下方第一条命令。
+- `approval-required`：逐项核对 `previous` 与 `proposed` 中的目录、模型来源、工具、Facet、上下文来源和执行策略。旧库标记 `legacyUnprovable` 时，原摘要无法证明原有授权；按整份新权限核对。端点只显示 origin 和摘要，核对完整目标与辅助推理策略须查本机受信配置。确认接受后正常停止主机，**只执行第二条**，使用本次返回的 `profiles.binding`。无法确认时保留原版本。
+- `blocked` 或预检报错：在原程序处理未完成工作或不再可用的模型绑定，检查原目录、登记和配置；模块配置交回原宿主核对。修正后重新预检。
+
+```text
+pakka upgrade --to <同一 release.json> --release-id <releaseId> --confirm <原 Session ID>
+pakka upgrade --to <同一 release.json> --release-id <releaseId> --confirm <原 Session ID> --approve-profiles <profiles.binding>
+```
+
+返回 `not-activated`（退出码 2）时本次未切换，按新预检结果核对；不要重放旧批准。进入维护后建立冷备份，在一致副本上检查所有声明的存储域。仅在复核通过后写入需要迁移的批准，再检查一次，成功才发布 `PAKKA_HOME/active-release.json`。离线检查不运行模型、工具、任务或可信宿主模块，不能证明在线账号可用。若结果未知，用 `pakka upgrade --status <releaseId>` 查询；若为 `failed-held`，保持停机，使用与升级前备份兼容的原程序按原 release ID 回退。
+
+### 从 Pi 1.7 升到 1.10 后如何回退
+
+1. 停止新主机，查回原升级的 release ID 和冷备份位置。保留升级后产生的工作；回退会恢复到升级前的数据时间点。
+2. **使用升级前的 CLI**，指向原 `PAKKA_HOME`。Pi 1.10 可以只读浏览旧库；首次实际写入（包括确认批准）可能将 SQLite schema 2 升至 3。旧 CLI 只能接回原格式副本。若提示当前 CLI 将升级备份中的某个 Session，请换回旧入口，保留冷备份和原操作记录。
+3. 先预览，再确认。恢复登录和解除保持也使用同一旧 CLI，按上文的恢复步骤复核待处理工作。
 
 ```text
 pakka upgrade --rollback <原 release ID>

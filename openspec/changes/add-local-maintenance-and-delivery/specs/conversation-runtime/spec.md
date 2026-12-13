@@ -11,6 +11,12 @@ The runtime SHALL expose a trusted, identity-bound offline storage port using pu
 - **WHEN** maintenance inspects and backs up an original Session containing a persisted unfinished task
 - **THEN** task and submission identities and state SHALL remain unchanged and no model, tool, job handler or extension SHALL execute
 
+#### Scenario: Validate a candidate with a newer storage writer
+
+- **WHEN** maintenance inspects an existing database
+- **THEN** it SHALL check the expected original identity before any writable open and run an isolated inspection on a consistent copy
+- **AND** inspection SHALL refuse coordinator mutations and preserve the original format for backup
+
 #### Scenario: Conflicting storage ownership
 
 - **WHEN** a live writer, foreign identity or unknown physical commit prevents maintenance

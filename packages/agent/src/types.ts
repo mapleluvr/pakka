@@ -18,6 +18,10 @@ export interface StorageMaintenanceWork {
 }
 /** Trusted offline access. Does not construct a Harness, scheduler, model or tool. */
 export interface StorageMaintenanceOptions {
+	/** Test the candidate writer on a temporary consistent copy. Commit is disabled, backup preserves the original. */
+	readonly inspection?: "isolated-snapshot";
+	/** Reject an in-place writer if opening it would upgrade the source schema. */
+	readonly preserveSchema?: boolean;
 	readonly storageDir: string;
 	readonly expectedSessionId?: string;
 	readonly stores: readonly RuntimeStoreOptions[];
@@ -119,6 +123,8 @@ export interface RuntimeProfileMigrationOptions {
 	readonly allowPendingWork?: boolean;
 }
 export interface RuntimeProfileMigrationResult {
+	/** Activation decision independent of whether a stored declaration differs. */
+	readonly reopen: "compatible" | "approval-required" | "blocked";
 	/** Trusted offline comparison. Legacy hashes do not prove the previous structured approval. */
 	readonly currentApproval: import("./internal/approval-descriptor.ts").ProfileApprovalDescriptor | null;
 	readonly targetApproval: import("./internal/approval-descriptor.ts").ProfileApprovalDescriptor;

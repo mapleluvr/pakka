@@ -47,6 +47,7 @@ run(
 		revision,
 		"packages/durable",
 		"tsconfig.base.json",
+		...(baseline.sqliteTestHelper ? ["packages/chord/test/sqlite/helpers.ts"] : []),
 		...(baseline.sqliteCompanion ? ["packages/chord", "LICENSE"] : []),
 	],
 	resolve(upstream),
@@ -56,6 +57,14 @@ run("tar", ["-xf", archive]);
 run("git", ["init", "--quiet"]);
 run("git", ["apply", "--check", join(patchDir, "source.patch")]);
 run("git", ["apply", join(patchDir, "source.patch")]);
+// The upstream compile counter is test-only. Bind it to the same published Chord as Durable.
+if (baseline.sqliteTestHelper) {
+	const helper = join(stage, "packages/chord/test/sqlite/helpers.ts");
+	const original = readFileSync(helper, "utf8");
+	const source = original.replace('"../../src/sqlite/node.ts"', '"@earendil-works/chord/sqlite/node"');
+	if (original === source) throw new Error("Unexpected upstream SQLite test helper");
+	writeFileSync(helper, source);
+}
 const durableDir = join(stage, "packages", "durable");
 const packagePath = join(durableDir, "package.json");
 const pkg = parseJson(readFileSync(packagePath, "utf8"), packagePath);

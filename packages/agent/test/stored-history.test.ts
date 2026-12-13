@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { readFile } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createSession, LiveDoc, type ConversationId, type TaskId } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
@@ -114,6 +115,32 @@ test("Stored history: original bounded content and saved activity remain readabl
 			before,
 			"reading must not rewrite saved running/restarts or any database content",
 		);
+		// A v2 database may retain the old live revision even after a writer updates its indexes.
+		// Exercise the preview independently of SQLite schema selection and of the LiveDoc migrator.
+		const setLiveVersion = (version: number) => {
+			const db = new DatabaseSync(sessionFile);
+			try {
+				const updated = db
+					.prepare(
+						"UPDATE document_revisions SET version=? WHERE document_id IN (SELECT id FROM documents WHERE kind=?)",
+					)
+					.run(version, LiveDoc.definition.kind);
+				assert.ok(updated.changes > 0);
+			} finally {
+				db.close();
+			}
+		};
+		setLiveVersion(3);
+		const legacy = await readFile(sessionFile);
+		const preview = await agent.readStoredConversation(options, {
+			kind: "page",
+			options: { maxBytes: 16384 },
+		});
+		assert.equal(preview.kind, "page");
+		if (preview.kind === "page") assert.deepEqual(preview.page.saved, result.page.saved);
+		assert.deepEqual(await readFile(sessionFile), legacy);
+		setLiveVersion(99);
+		await assert.rejects(agent.readStoredConversation(options, { kind: "page" }), { reason: "unsupported" });
 		assert.equal(m.f.requests.length, 0);
 	} finally {
 		await m.close();

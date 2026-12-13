@@ -52,7 +52,11 @@ import {
 } from "@earendil-works/pi-durable";
 import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
-import { SqliteStorage, SqliteReaderVersionError } from "@earendil-works/pi-durable/storage/sqlite";
+import {
+	SqliteStorage,
+	SqliteReaderVersionError,
+	type SqliteReaderView,
+} from "@earendil-works/pi-durable/storage/sqlite";
 import {
 	NodeSqliteDatabase,
 	openNodeSqliteStorage,
@@ -167,6 +171,7 @@ import type {
 	RuntimeCatalog,
 	RuntimeStore,
 	RuntimeStoreOptions,
+	RuntimeStoreSnapshot,
 	RuntimeRecords,
 	RuntimeRecordsOptions,
 	RuntimeRecordsCommit,
@@ -1876,7 +1881,9 @@ async function probeExistingStorage(
 	} finally {
 		await reader.close();
 	}
-	const probe = new DatabaseSync(file, { readOnly: true });
+	// Windows backup and staging paths can exceed MAX_PATH. Keep the canonical identity
+	// for comparisons and pass its extended spelling only at the SQLite boundary.
+	const probe = new DatabaseSync(toNamespacedPath(file), { readOnly: true });
 	const owner: OwnedSqlite = {
 		close: async () => {
 			if (probe.isOpen) probe.close();
@@ -1976,13 +1983,79 @@ export async function recoverStorageWriter(options: WriterRecoveryOptions): Prom
 	}
 }
 
-/** Offline kernel only: no registry, scheduler, provider, tool or extension is installed. */
-export async function openStorageMaintenance(
-	options: StorageMaintenanceOptions,
-): Promise<StorageMaintenance> {
+async function readRuntimeRecord(view: SqliteReaderView): Promise<RuntimeRecord | undefined> {
+	const record = await view.findDocument(
+		{ kind: RuntimeDoc.definition.kind, scope: { kind: "session" } },
+		"current",
+		BACKGROUND_CONTEXT,
+	);
+	if (!record) return undefined;
+	const saved = await view.document(record.id, "current", BACKGROUND_CONTEXT);
+	if (!saved?.value) throw new Error("Missing stored runtime document");
+	return (
+		saved.version === RuntimeDoc.definition.version
+			? saved.value
+			: RuntimeDoc.definition.migrate!(
+					saved.value as Parameters<NonNullable<typeof RuntimeDoc.definition.migrate>>[0],
+					saved.version,
+				)
+	) as RuntimeRecord;
+}
+
+// Opening the writer can irreversibly migrate the SQLite indexes. Verify the owner first.
+async function maintenanceOwner(storageDir: string, expected: string | undefined) {
+	const reader = await openNodeSqliteReader(toNamespacedPath(join(storageDir, SQLITE_DESCRIPTION.file)));
+	try {
+		const identity = await reader.snapshot(async (view) => {
+			const requiresWriterMigration = view.requiresWriterMigration;
+			const runtime = await readRuntimeRecord(view);
+			if (runtime) return { sessionId: runtime.sessionId, kind: "runtime" as const, requiresWriterMigration };
+			const record = await view.findDocument(
+				{ kind: CompresserPolicyDoc.definition.kind, scope: { kind: "session" } },
+				"current",
+				BACKGROUND_CONTEXT,
+			);
+			const saved = record && (await view.document(record.id, "current", BACKGROUND_CONTEXT));
+			if (!saved || saved.version !== CompresserPolicyDoc.definition.version)
+				throw new Error("Maintenance Session identity mismatch");
+			return { sessionId: saved.value.sessionId, kind: "compresser" as const, requiresWriterMigration };
+		}, BACKGROUND_CONTEXT);
+		const { sessionId, kind } = identity;
+		if (typeof sessionId !== "string" || !sessionId || (expected !== undefined && expected !== sessionId))
+			throw new Error("Maintenance Session identity mismatch");
+		if (kind === "compresser") return { ...identity, cwd: undefined };
+		const provenance = JSON.parse(
+			await readFile(join(storageDir, "provenance.json"), "utf8"),
+		) as ProvenanceData;
+		if (
+			provenance.sessionId !== sessionId ||
+			typeof provenance.cwd !== "string" ||
+			!isAbsolute(provenance.cwd)
+		)
+			throw new Error("Maintenance provenance identity mismatch");
+		return { ...identity, cwd: provenance.cwd };
+	} finally {
+		await reader.close(BACKGROUND_CONTEXT);
+	}
+}
+
+/** Read an existing Runtime or Compresser without acquiring a writer or starting recovery. */
+export async function inspectStorageCompatibility(options: {
+	readonly storageDir: string;
+	readonly expectedSessionId: string;
+}) {
 	const storageDir = realpathSync(options.storageDir);
-	if (resolve(options.storageDir) !== storageDir || !lstatSync(storageDir).isDirectory())
+	if (resolve(options.storageDir) !== storageDir || !options.expectedSessionId)
 		throw new Error("Maintenance physical storage identity mismatch");
+	await probeExistingStorage(storageDir);
+	const { sessionId, kind, requiresWriterMigration } = await maintenanceOwner(
+		storageDir,
+		options.expectedSessionId,
+	);
+	return Object.freeze({ sessionId, kind, requiresWriterMigration });
+}
+
+function maintenanceStores(options: Pick<StorageMaintenanceOptions, "stores">) {
 	const approved = new Map(options.stores.map((value) => [value.namespace, copy(value)]));
 	if (
 		approved.size !== options.stores.length ||
@@ -1995,36 +2068,121 @@ export async function openStorageMaintenance(
 		)
 	)
 		throw new Error("Invalid approved maintenance namespaces");
+	return approved;
+}
+
+/** Read registered metadata from one saved snapshot. No Harness, kernel, writer claim or recovery. */
+export async function readStoredRuntimeMetadata(
+	options: Pick<StorageMaintenanceOptions, "storageDir" | "stores"> & { readonly expectedSessionId: string },
+) {
+	const storageDir = realpathSync(options.storageDir);
+	if (resolve(options.storageDir) !== storageDir || !options.expectedSessionId)
+		throw new Error("Maintenance physical storage identity mismatch");
+	const approved = maintenanceStores(options);
 	await probeExistingStorage(storageDir);
-	const release = await claimWriter(storageDir, true);
+	const reader = await openNodeSqliteReader(toNamespacedPath(join(storageDir, SQLITE_DESCRIPTION.file)));
+	try {
+		return await reader.snapshot(async (view) => {
+			const runtime = await readRuntimeRecord(view);
+			if (!runtime || runtime.sessionId !== options.expectedSessionId || !runtime.resources.root)
+				throw new Error("Maintenance Session identity mismatch");
+			const stores: Record<string, RuntimeStoreSnapshot> = Object.create(null);
+			for (const [key, selected] of approved) {
+				const record = await view.findDocument(
+					{ kind: CoordinatorDoc.definition.kind, scope: { kind: "session" }, key },
+					"current",
+					BACKGROUND_CONTEXT,
+				);
+				if (!record) {
+					stores[key] = { version: 0, data: {} };
+					continue;
+				}
+				const saved = await view.document(record.id, "current", BACKGROUND_CONTEXT);
+				if (
+					!saved ||
+					saved.version !== CoordinatorDoc.definition.version ||
+					hash(saved.value.options) !== hash(selected)
+				)
+					throw new Error("Maintenance store options conflict");
+				const { version, data } = saved.value as unknown as RuntimeStoreSnapshot;
+				if (
+					!Number.isSafeInteger(version) ||
+					version < 0 ||
+					!data ||
+					typeof data !== "object" ||
+					Array.isArray(data) ||
+					Buffer.byteLength(JSON.stringify(data)) > selected.maxBytes
+				)
+					throw new Error("Invalid stored coordinator state");
+				stores[key] = { version, data };
+			}
+			return copy({
+				stores,
+				conversationIds: Object.values(runtime.resources).map((ref) => ref.conversationId),
+			});
+		}, BACKGROUND_CONTEXT);
+	} finally {
+		await reader.close(BACKGROUND_CONTEXT);
+	}
+}
+
+/** Offline kernel only: no registry, scheduler, provider, tool or extension is installed. */
+export async function openStorageMaintenance(
+	options: StorageMaintenanceOptions,
+): Promise<StorageMaintenance> {
+	const storageDir = realpathSync(options.storageDir);
+	if (resolve(options.storageDir) !== storageDir || !lstatSync(storageDir).isDirectory())
+		throw new Error("Maintenance physical storage identity mismatch");
+	const approved = maintenanceStores(options);
+	const { inspection, expectedSessionId } = options;
+	if (inspection !== undefined && inspection !== "isolated-snapshot")
+		throw new Error("Invalid maintenance inspection mode");
+	await probeExistingStorage(storageDir);
+	const unlock = await claimWriter(storageDir, true);
+	let scratch: string | undefined;
+	const release = async () => {
+		try {
+			await unlock();
+		} finally {
+			if (scratch) await rm(scratch, { recursive: true, force: true });
+		}
+	};
 	let owner: OwnedSqlite | undefined;
 	let session: ReturnType<typeof createSession> | undefined;
 	let closed = false,
 		inspectionFailed = false;
 	try {
-		const storage = await openPersistentStorage(storageDir, true, (value) => {
+		const { sessionId, kind, cwd, requiresWriterMigration } = await maintenanceOwner(
+			storageDir,
+			expectedSessionId,
+		);
+		if (!inspection && options.preserveSchema && requiresWriterMigration !== false)
+			throw new Error("Storage migration required. Please use the original CLI for recovery.");
+		if (inspection) {
+			// Exercise the candidate writer on a consistent SQLite backup, including any committed WAL.
+			scratch = await mkdtemp(join(tmpdir(), "pk-probe-"));
+			const source = new DatabaseSync(toNamespacedPath(join(storageDir, SQLITE_DESCRIPTION.file)), {
+				readOnly: true,
+			});
+			try {
+				await backup(source, toNamespacedPath(join(scratch, SQLITE_DESCRIPTION.file)));
+			} finally {
+				source.close();
+			}
+			await writeFile(join(scratch, "storage.json"), JSON.stringify(SQLITE_DESCRIPTION), {
+				mode: 0o600,
+				flag: "wx",
+			});
+		}
+		const storage = await openPersistentStorage(scratch ?? storageDir, true, (value) => {
 			owner = value;
 		});
 		session = createSession(storage, { documentRetentionMs: 0 });
 		const kernel = session;
 		const runtime = await kernel.snapshot(RuntimeDoc, BACKGROUND_CONTEXT);
-		const compressor = runtime ? undefined : await kernel.snapshot(CompresserPolicyDoc, BACKGROUND_CONTEXT);
-		const sessionId = runtime?.sessionId ?? compressor?.sessionId;
-		if (!sessionId || (options.expectedSessionId !== undefined && options.expectedSessionId !== sessionId))
-			throw new Error("Maintenance Session identity mismatch");
-		let cwd: string | undefined;
-		if (runtime) {
-			const provenance = JSON.parse(
-				await readFile(join(storageDir, "provenance.json"), "utf8"),
-			) as ProvenanceData;
-			if (
-				provenance.sessionId !== sessionId ||
-				typeof provenance.cwd !== "string" ||
-				!isAbsolute(provenance.cwd)
-			)
-				throw new Error("Maintenance provenance identity mismatch");
-			cwd = provenance.cwd;
-		}
+		const policy = runtime ?? (await kernel.snapshot(CompresserPolicyDoc, BACKGROUND_CONTEXT));
+		if (policy?.sessionId !== sessionId || (runtime ? "runtime" : "compresser") !== kind)
+			throw new Error("Maintenance Session identity changed");
 		const ready = () => {
 			if (closed || inspectionFailed) throw new Error("Maintenance is closed/unknown");
 		};
@@ -2042,7 +2200,7 @@ export async function openStorageMaintenance(
 				sessionId,
 				storageDir,
 				...(cwd ? { cwd } : {}),
-				kind: runtime ? ("runtime" as const) : ("compresser" as const),
+				kind,
 			}),
 			snapshot: async (namespace: string) => {
 				const selected = choice(namespace);
@@ -2143,6 +2301,7 @@ export async function openStorageMaintenance(
 			},
 			commit: async (changes: Parameters<StorageMaintenance["commit"]>[0]) => {
 				ready();
+				if (inspection) throw new MutationDenied("Maintenance inspection is read-only");
 				if (!changes.length || new Set(changes.map((value) => value.namespace)).size !== changes.length)
 					throw new MutationDenied("Invalid maintenance mutation set");
 				const inputs = changes.map((change) => {
@@ -2199,13 +2358,20 @@ export async function openStorageMaintenance(
 			close: async () => {
 				if (closed) return;
 				closed = true;
-				await kernel.close(BACKGROUND_CONTEXT);
-				const end = await kernel.closed;
-				await owner?.close();
-				// A failed kernel cannot prove that its last mutation was adopted; keep ownership for explicit recovery.
-				if (end.kind === "failed" || inspectionFailed)
-					throw new Error("Maintenance storage outcome unknown; writer retained");
-				await release();
+				try {
+					await kernel.close(BACKGROUND_CONTEXT);
+					const end = await kernel.closed;
+					await owner?.close();
+					if (end.kind === "failed" || inspectionFailed)
+						throw new Error(
+							inspection
+								? "Maintenance probe failed"
+								: "Maintenance storage outcome unknown; writer retained",
+						);
+				} finally {
+					if (inspection) await release();
+				}
+				if (!inspection) await release();
 			},
 		});
 	} catch (error) {
@@ -2224,7 +2390,7 @@ export async function openStorageMaintenance(
 		} catch {
 			safe = false;
 		}
-		if (safe) await release();
+		if (safe || inspection) await release();
 		throw error;
 	}
 }
@@ -2242,7 +2408,7 @@ async function openPersistentStorage(
 	else if (reopening || existsSync(file) || existsSync(join(storageDir, "main.jsonl"))) {
 		throw new Error("Storage backend identity description is missing");
 	}
-	const handle = new DatabaseSync(file, { timeout: 5000 }),
+	const handle = new DatabaseSync(toNamespacedPath(file), { timeout: 5000 }),
 		database = new NodeSqliteDatabase(handle);
 	let published = false;
 	opened({
@@ -2431,7 +2597,7 @@ export async function readStoredConversation(
 	try {
 		const before = sourceIdentity();
 		const context = executionContext(options.signal);
-		const reader = await openNodeSqliteReader(before.file);
+		const reader = await openNodeSqliteReader(toNamespacedPath(before.file));
 		let result: StoredConversationResult;
 		try {
 			authorize();
@@ -2448,7 +2614,11 @@ export async function readStoredConversation(
 					if (!record) return undefined;
 					const saved = await read.document(record.id, "current", context);
 					authorize();
-					if (!saved || saved.version !== version) throw new StoredHistoryReadRefusal("unsupported");
+					// v4 adds retry.from; saved previews use only fields shared with v3.
+					// Do not migrate a document while browsing an unopened Session.
+					const legacyLive = kind === LiveDoc.definition.kind && version === 4 && saved?.version === 3;
+					if (!saved || (saved.version !== version && !legacyLive))
+						throw new StoredHistoryReadRefusal("unsupported");
 					return saved.value;
 				};
 				const state = await document(RuntimeDoc.definition.kind, RuntimeDoc.definition.version, {
@@ -3165,6 +3335,18 @@ function resolveRuntimeApproval(
 	};
 }
 
+function evaluateRuntimeReopen(runtime: RuntimeRecord, resolved: ReturnType<typeof resolveRuntimeApproval>) {
+	return evaluateManagedReopen({
+		storedProfiles: runtime.profiles,
+		storedDescriptor: runtime.approvalDescriptor as unknown as ProfileApprovalDescriptor | undefined,
+		storedDeclarationDigest: runtime.declarationDigest,
+		inUseProfiles: new Set(Object.values(runtime.resources).map((ref) => ref.profile)),
+		currentLegacyHashes: resolved.approvedHashes,
+		currentDescriptor: resolved.approvalDescriptor,
+		currentDeclarationDigest: resolved.declarationDigest,
+	});
+}
+
 /** Read-only pre-open inspection: zero database writes, zero task recovery, zero writer claim. */
 async function inspectStorageReadOnly(storageDir: string): Promise<{
 	readonly runtime: RuntimeRecord | undefined;
@@ -3178,7 +3360,7 @@ async function inspectStorageReadOnly(storageDir: string): Promise<{
 		readonly currentModel: string | null;
 	}[];
 }> {
-	const dbFile = join(storageDir, "main.sqlite");
+	const dbFile = toNamespacedPath(join(storageDir, SQLITE_DESCRIPTION.file));
 	const reader = await openNodeSqliteReader(dbFile);
 	let runtime: RuntimeRecord | undefined;
 	let pendingRecords = 0;
@@ -3190,25 +3372,7 @@ async function inspectStorageReadOnly(storageDir: string): Promise<{
 	}[] = [];
 	try {
 		await reader.snapshot(async (read) => {
-			const rtMeta = await read.findDocument(
-				{ kind: RuntimeDoc.definition.kind, scope: { kind: "session" } },
-				"current",
-				BACKGROUND_CONTEXT,
-			);
-			if (rtMeta) {
-				const rtSaved = await read.document(rtMeta.id, "current", BACKGROUND_CONTEXT);
-				if (rtSaved?.value) {
-					const val = rtSaved.value as Record<string, unknown>;
-					runtime = (
-						rtSaved.version === RuntimeDoc.definition.version
-							? val
-							: RuntimeDoc.definition.migrate!(
-									val as Parameters<NonNullable<typeof RuntimeDoc.definition.migrate>>[0],
-									rtSaved.version,
-								)
-					) as RuntimeRecord;
-				}
-			}
+			runtime = await readRuntimeRecord(read);
 			const recMeta = await read.findDocument(
 				{ kind: RecordWorkDoc.definition.kind, scope: { kind: "session" } },
 				"current",
@@ -3328,6 +3492,9 @@ export async function migrateRuntimeProfiles(
 		);
 		const targetApproval = copy(resolved.approvalDescriptor);
 		const legacyUnprovable = !currentApproval;
+		if (currentApproval && currentApproval.schema !== 1)
+			throw new Error("Unsupported stored ProfileApprovalDescriptor schema");
+		const compatible = evaluateRuntimeReopen(runtime, resolved).ok;
 		const keys = [...new Set([...Object.keys(current), ...Object.keys(target)])].sort((a, b) =>
 			a.localeCompare(b),
 		);
@@ -3387,6 +3554,7 @@ export async function migrateRuntimeProfiles(
 			legacyUnprovable,
 			blockedConversations,
 			descriptorChanged,
+			compatible,
 			digest,
 			counts,
 		};
@@ -3402,6 +3570,11 @@ export async function migrateRuntimeProfiles(
 		return Object.freeze({
 			status,
 			sessionId: inspected.runtime.sessionId,
+			reopen: plan.blockedConversations.length
+				? "blocked"
+				: plan.compatible
+					? "compatible"
+					: "approval-required",
 			storageDir,
 			digest: plan.digest,
 			current: plan.current,
@@ -3472,6 +3645,7 @@ export async function migrateRuntimeProfiles(
 		return Object.freeze({
 			status,
 			sessionId: preCheck.runtime.sessionId,
+			reopen: "compatible" as const,
 			storageDir,
 			digest: prePlan.digest,
 			current: prePlan.current,
@@ -4208,59 +4382,19 @@ export class DurableAdapter {
 			| "agentFacets"
 		>,
 	): Promise<DurableAdapter> {
-		const profiles = new Map<string, HostOptions>([["default", profileOptions(options)]]);
-		options = profiles.get("default")!;
-		if (managedOptions) {
-			if (managedOptions.limits !== undefined && !validBudgetLimits(managedOptions.limits))
-				throw new Error("Invalid Session budget limits");
-			for (const profile of managedOptions.profiles ?? []) {
-				if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(profile.id) || profiles.has(profile.id))
-					throw new Error("Invalid/duplicate runtime profile");
-				profiles.set(profile.id, profileOptions(options, profile));
-			}
-		}
-		const contextSources = prepareContextSources(managedOptions?.contextSources, profiles);
-		const agentFacets = prepareAgentFacets(managedOptions?.agentFacets, profiles);
-		if (
-			managedOptions?.cwdRoots !== undefined &&
-			(!Array.isArray(managedOptions.cwdRoots) ||
-				!managedOptions.cwdRoots.length ||
-				managedOptions.cwdRoots.length > 64)
-		)
-			throw new Error("Invalid approved directory roots");
-		// Preserve the original bootstrap spelling used by the stored @cwdRoots fingerprint.
-		const cwdRoots = [
-			...new Set(
-				(managedOptions?.cwdRoots ?? [...profiles.values()].map((profile) => profile.cwd)).map((path) =>
-					approvedDirectory(path, undefined, realpathSync),
-				),
-			),
-		];
-		const selectionRoots = [...new Set(cwdRoots.map((root) => approvedDirectory(root)))];
-		const profileSelectionRoots = new Map(
-			[...profiles].map(([id, profile]) => [id, approvedDirectory(profile.cwd, selectionRoots)]),
-		);
-		const approvedHashes = Object.fromEntries(
-			[...profiles].map(([id, profile]) => [id, profileHash(profile, contextSources, id, agentFacets)]),
-		);
-		if (managedOptions?.cwdRoots !== undefined) approvedHashes["@cwdRoots"] = hash(cwdRoots);
-		const explicitCwdRoots =
-			managedOptions?.cwdRoots !== undefined
-				? [
-						...new Set(
-							managedOptions.cwdRoots.map((path) => approvedDirectory(path, undefined, realpathSync)),
-						),
-					]
-				: null;
-		const approvalInput = buildApprovalInput(
+		const approval = resolveRuntimeApproval(options, managedOptions);
+		const {
 			profiles,
 			contextSources,
 			agentFacets,
-			explicitCwdRoots,
 			cwdRoots,
-		);
-		const approvalDescriptor = buildProfileApprovalDescriptor(approvalInput);
-		const declarationDigest = computeDeclarationDigest(approvalInput);
+			selectionRoots,
+			profileSelectionRoots,
+			approvedHashes,
+			approvalDescriptor,
+			declarationDigest,
+		} = approval;
+		options = approval.options;
 		const modelKeys = new Set<string>();
 		for (const model of options.inference?.models ?? []) {
 			if (
@@ -4347,18 +4481,7 @@ export class DurableAdapter {
 			} else {
 				if (!inspected.runtime || inspected.runtime.sessionId !== sessionId)
 					throw new Error("Managed runtime profile mismatch; explicit migration required");
-				const inUse = new Set(Object.values(inspected.runtime.resources).map((ref) => ref.profile));
-				preOpenReopenEval = evaluateManagedReopen({
-					storedProfiles: inspected.runtime.profiles,
-					storedDescriptor: inspected.runtime.approvalDescriptor as unknown as
-						| ProfileApprovalDescriptor
-						| undefined,
-					storedDeclarationDigest: inspected.runtime.declarationDigest,
-					inUseProfiles: inUse,
-					currentLegacyHashes: approvedHashes,
-					currentDescriptor: approvalDescriptor,
-					currentDeclarationDigest: declarationDigest,
-				});
+				preOpenReopenEval = evaluateRuntimeReopen(inspected.runtime, approval);
 				if (!preOpenReopenEval.ok) throw new Error(preOpenReopenEval.reason);
 			}
 		} else {
@@ -4521,7 +4644,7 @@ export class DurableAdapter {
 							) => {
 								const gate = streamOptions?.signal ? streamGates.get(streamOptions.signal) : undefined;
 								const maxRetries = gate ? gate.maxTransientRetries : 0;
-								// P0 invariant: fixed pi-ai@1.7.0 runs transport retries outside onPayload authority/budget checks.
+								// P0 invariant: fixed pi-ai@1.10.0 runs transport retries outside onPayload authority/budget checks.
 								// Always pin underlying pi-ai maxRetries to 0; any bounded transient retry MUST pass per-retry gating here.
 								const singleAttemptOptions = { ...streamOptions, maxRetries: 0 };
 								if (maxRetries <= 0 || !gate) {
@@ -4735,20 +4858,7 @@ export class DurableAdapter {
 					await harness.close(BACKGROUND_CONTEXT);
 					throw new Error("Managed runtime profile mismatch; explicit migration required");
 				}
-				const inUse = new Set(Object.values(savedRuntime.resources).map((ref) => ref.profile));
-				const reopenEval =
-					preOpenReopenEval ??
-					evaluateManagedReopen({
-						storedProfiles: savedRuntime.profiles,
-						storedDescriptor: savedRuntime.approvalDescriptor as unknown as
-							| ProfileApprovalDescriptor
-							| undefined,
-						storedDeclarationDigest: savedRuntime.declarationDigest,
-						inUseProfiles: inUse,
-						currentLegacyHashes: expected,
-						currentDescriptor: approvalDescriptor,
-						currentDeclarationDigest: declarationDigest,
-					});
+				const reopenEval = preOpenReopenEval ?? evaluateRuntimeReopen(savedRuntime, approval);
 				if (!reopenEval.ok) {
 					await harness.close(BACKGROUND_CONTEXT);
 					throw new Error(reopenEval.reason);
@@ -8536,8 +8646,8 @@ export class DurableAdapter {
 			let reader: DatabaseSync | undefined;
 			let storage: Storage | undefined;
 			try {
-				reader = new DatabaseSync(this.#sessionFile, { readOnly: true });
-				const file = join(dir, "snapshot.sqlite");
+				reader = new DatabaseSync(toNamespacedPath(this.#sessionFile), { readOnly: true });
+				const file = toNamespacedPath(join(dir, "snapshot.sqlite"));
 				await backup(reader, file);
 				reader.close();
 				reader = undefined;

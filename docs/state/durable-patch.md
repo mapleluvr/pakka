@@ -35,9 +35,11 @@ Pakka 在适配器内持有这项可信原生能力，在预览与详情请求�
 
 ## 原生只读历史
 
-公开 SQLite reader 以只读连接打开现存的受支持 schema，并通过短期一致读快照提供原 Conversation、EntryArchive 与必要的已存 document。已结束快照的视图失效，close 释放其拥有的连接与读取；原 writer 继续承担初始化、迁移、提交和恢复。
+公开 SQLite reader 以只读连接打开现存的 schema 2 或 3，并通过短期一致读快照提供原 Conversation、EntryArchive 与必要的已存 document。已结束快照的视图失效，close 释放其拥有的连接与读取；原 writer 继续承担初始化、迁移、提交和恢复。
 
 reader 的返回能力只有读取。缺文件、不兼容 schema 或错误来源明确失败；读取保持原 Entry/commitSeq、分叉可见性和有限字节范围。Pakka 负责已知来源定位、原 Session 身份、当前授权及 DTO 投影。Chord 的公共只读连接、读事务和无 checkpoint 关闭负责 Reader 的数据库生命周期，Durable 负责原生存储语义。具体采用和交付工作见[只读接缝](../../openspec/changes/plan-independent-webui/readonly-history.md)与[只读契约](../../openspec/changes/plan-independent-webui/specs/durable-storage-reader/spec.md)。
+
+每个快照在同一读事务内核对版本。`SqliteReaderView.requiresWriterMigration` 指示配对 writer 是否会升级该快照所在库的 schema；维护方在独占写入前重验。schema 2 的 document kind/key 使用旧 JSON 字符串索引，schema 3 使用原始文本；同一 Reader 可跨越两次快照之间由 writer 进行的迁移。离线预览仅投影 LiveDoc v3 与 v4 的共用字段，不补造 retry 时间。未知 schema 或文档版本保持拒绝。
 
 ## 执行环境接缝
 
@@ -49,7 +51,7 @@ Pakka 通过所选版本的公开 `HarnessOptions.env`、`ExecutionEnv`、`NodeE
 
 Pakka 以 `observeCommits` 读取持久提交与回执，以 `observeDoc(LiveDoc)` 维护活动状态。活动观察可包含原生 deferred progress，回执以 stored commit 为准。冷观察只获取 LiveDoc；reload/dispose 解除旧订阅。原生 sleeping/waiting 工具在公共 DTO 中表示为 running。
 
-升级原 Session 时，Generation、Tool、LiveDoc 按各自原生版本迁移，保留 Session 身份、输入与队列。升级前关闭 writer，保全完整数据及配套旧安装。版本回退使用对应的升级前副本；新版本已经推进的数据由新版本继续管理。
+独占 writer 打开旧库会将 task kind、submission request ID 和 document kind/key 索引升级到 schema 3。预检和离线健康检查使用只读源或一致副本，回退使用能保持冷备份格式的原程序。升级原 Session 时，Generation、Tool、LiveDoc 按各自原生版本迁移，保留 Session 身份、输入与队列。升级前关闭 writer，保全完整数据及配套旧安装。版本回退使用对应的升级前副本；新版本已经推进的数据由新版本继续管理。
 
 ## 构建与使用
 
@@ -74,4 +76,4 @@ node scripts/verify-durable-patch.mjs
 
 Pakka 的[Durable 集成回归](../../packages/agent/test/durable-integration.test.ts)使用真实 Pi 与本地确定性 HTTP provider，观察生产接入的接纳回执、generation、请求和持久化结果。[工具回归](../../packages/agent/test/durable-patch-tooling.test.ts)检查版本选择与身份拒绝。
 
-检查的选用和结论范围见[验证方法](../development/VERIFICATION.md)。本页维护当前产物、行为和输入输出；形成与调整见[1.7 升级](../changes/durable-1-7-0.md)、[补丁形成](../changes/durable-1-4-0-and-verification.md)及[独立 WebUI 接缝](../changes/independent-webui.md)，兼容性变化及构建/回归所得追加到[兼容性账本](../PI-DURABLE-COMPATIBILITY.md)。
+检查的选用和结论范围见[验证方法](../development/VERIFICATION.md)。本页维护当前产物、行为和输入输出；形成与调整见[1.10 配对](../changes/durable-1-10-0.md)、[1.7 升级](../changes/durable-1-7-0.md)、[补丁形成](../changes/durable-1-4-0-and-verification.md)及[独立 WebUI 接缝](../changes/independent-webui.md)，兼容性变化及构建/回归所得追加到[兼容性账本](../PI-DURABLE-COMPATIBILITY.md)。

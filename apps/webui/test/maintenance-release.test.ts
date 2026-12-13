@@ -1,7 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { access, mkdtemp, mkdir, readFile, realpath, writeFile, rm } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
+import { createRuntime } from "@pakka/agent";
+import { createProductBackup } from "../src/maintenance-backup.ts";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import * as activeRelease from "../src/active-release.ts";
@@ -35,6 +38,79 @@ test("running release observation binds actual entry and digest, remains fixed a
 import { inspectProductRelease, upgradeProduct } from "../src/maintenance-release.ts";
 import * as maintenanceRelease from "../src/maintenance-release.ts";
 import { privateDirectory, writePrivateJson } from "../src/private-files.ts";
+
+test("rollback refuses a writer that would silently upgrade just the child in a cold backup", async () => {
+	const home = await realpath(await mkdtemp(join(tmpdir(), "pk-roll-")));
+	const id = "a".repeat(64);
+	const dataDir = join(home, "data");
+	async function original() {
+		const runtime = await createRuntime({
+			cwd: home,
+			dataDir,
+			endpoint: "http://127.0.0.1:1/v1",
+			apiKey: "unused",
+			model: "fixture",
+		});
+		const { sessionId, sessionFile } = runtime.view();
+		await runtime.close();
+		return { version: 1 as const, sessionId, sessionFile, dataDir };
+	}
+	try {
+		await mkdir(dataDir);
+		const target = await original(),
+			child = await original();
+		// Reproduce the old writer's JSON-encoded indexes in one stopped domain.
+		const db = new DatabaseSync(child.sessionFile);
+		try {
+			db.exec(`BEGIN;
+				UPDATE tasks SET kind=json_quote(kind);
+				UPDATE submissions SET request_id=json_quote(request_id) WHERE request_id IS NOT NULL;
+				UPDATE documents SET kind=json_quote(kind), key_value=json_quote(key_value);
+				UPDATE durable_schema SET version=2;
+				COMMIT`);
+		} finally {
+			db.close();
+		}
+		const folder = join(home, "maintenance", "upgrade-" + id);
+		await privateDirectory(dirname(folder));
+		await privateDirectory(folder);
+		const backup = join(folder, "before-upgrade");
+		const manifest = await createProductBackup(target, backup);
+		assert.equal(manifest.domains.length, 2);
+		const path = join(folder, "operation.json");
+		await writePrivateJson(path, {
+			schema: 1,
+			id,
+			dataDir,
+			sessionId: target.sessionId,
+			backup,
+			previous: null,
+			phase: "activated",
+		});
+		const paths = [
+			path,
+			target.sessionFile,
+			child.sessionFile,
+			join(backup, "roots", "0", "sessions", child.sessionId, "main.sqlite"),
+		];
+		const capture = () => Promise.all(paths.map((file) => readFile(file)));
+		const before = await capture();
+		for (const confirm of [undefined, target.sessionId])
+			await assert.rejects(
+				maintenanceRelease.rollbackProduct(home, target, id, confirm),
+				(error: Error) => error.message.includes(child.sessionId) && /升级前.*CLI/.test(error.message),
+			);
+		assert.deepEqual(await capture(), before);
+		for (const marker of [
+			dataDir + ".pakka-maintenance.json",
+			join(dataDir, "pakka-restored-hold.json"),
+			join(home, "maintenance", "restore-" + manifest.id),
+		])
+			await assert.rejects(access(marker), { code: "ENOENT" });
+	} finally {
+		await rm(home, { recursive: true, force: true });
+	}
+});
 
 test("upgrade status reads the original receipt and never treats an absent journal as denial", async () => {
 	const root = await mkdtemp(join(tmpdir(), "pakka-upgrade-status-"));
@@ -70,6 +146,69 @@ test("upgrade status reads the original receipt and never treats an absent journ
 		);
 	} finally {
 		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("pinned preflight inspects even compatible candidates without stopping the host or publishing a release", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pk-preflight-"));
+	const dataDir = join(home, "data");
+	const target = {
+		version: 1 as const,
+		dataDir,
+		sessionId: "original-session",
+		sessionFile: join(dataDir, "main.sqlite"),
+	};
+	const manifest = join(home, "release.json");
+	const content = "identity";
+	const packages = ["agent", "mas", "protocol", "client", "cli", "server", "webui"].map((name) => ({
+		name: "@pakka/" + name,
+		version: "0.1.0",
+		file: name + ".tgz",
+		size: content.length,
+		sha256: createHash("sha256").update(content).digest("hex"),
+	}));
+	try {
+		for (const archive of packages) await writeFile(join(home, archive.file), content);
+		await writeFile(
+			manifest,
+			JSON.stringify({
+				schema: 1,
+				maintenanceProtocol: 1,
+				version: "0.1.0",
+				nodeMajor: Number(process.versions.node.split(".")[0]),
+				packages,
+			}),
+		);
+		const { id } = await inspectProductRelease(manifest);
+		const base = join(home, "maintenance"),
+			folder = join(base, "releases", id);
+		for (const p of [base, join(base, "releases"), folder]) await privateDirectory(p);
+		const entry = join(folder, "node_modules", "@pakka", "cli", "dist", "main.js");
+		await mkdir(dirname(entry), { recursive: true });
+		const source = `if(process.argv[3] !== "profiles" || process.argv.includes("--confirm")) process.exit(9);
+   const sessionId="original-session";
+   console.log(JSON.stringify({sessionId,releaseId:process.env.PAKKA_RELEASE_ID,reopenProtocol:1,status:"compatible",binding:"b".repeat(64),sessions:[{sessionId,reopen:"compatible"}]}));`;
+		await writeFile(entry, source);
+		await writePrivateJson(join(folder, "installed.json"), {
+			id,
+			version: "0.1.0",
+			sha256: createHash("sha256").update(source).digest("hex"),
+		});
+		const report = await upgradeProduct(home, target, manifest, undefined, id, { preflight: true });
+		assert.equal(report.status, "preflight");
+		assert.equal(report.profiles?.status, "compatible");
+		await assert.rejects(
+			upgradeProduct(home, target, manifest, target.sessionId, id, { preflight: true }),
+			/preflight/,
+		);
+		for (const path of [
+			join(home, "active-release.json"),
+			join(base, "upgrade-" + id),
+			dataDir + ".pakka-maintenance.json",
+		])
+			await assert.rejects(access(path), { code: "ENOENT" });
+	} finally {
+		await rm(home, { recursive: true, force: true });
 	}
 });
 
