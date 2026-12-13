@@ -165,6 +165,8 @@ function refreshTool(getRuntime: () => Runtime, checkRefresh: (ref: Conversation
 
 ## 离线存储维护
 
+`inspectStorageCompatibility({ storageDir, expectedSessionId })` 对现有 Runtime 或 Compresser 返回冻结的 `{ sessionId, kind, requiresWriterMigration }`。只读核对该身份与文件格式，`true` 表示当前配对 writer 打开它会迁移 SQLite schema。调用者还需单独检查 Profile、任务、原备份和程序选择。需要保留源格式时，在实际 `openStorageMaintenance` 时传入 `preserveSchema: true`，由独占路径再次核对并在迁移前拒绝。试开副本仍可迁移副本。
+
 `migrateRuntimeProfiles` 的 `status` 指示预览差异或写入结果；`reopen` 使用 Runtime 的批准判定，分别返回 `compatible`、`approval-required`、`blocked`。即使有预览差异，兼容的声明演进仍可重开。身份、工作目录、执行配置及已用 Profile 需先通过校验；调用抛错时不能推定兼容。
 
 `readStoredRuntimeMetadata({ storageDir, expectedSessionId, stores })` 从同一只读快照返回 `conversationIds` 和按 namespace 索引的 `stores`（version、data）；只读取指定且选项相符的 Coordinator store，未创建的 store 返回版本 0 和空对象。适用于受信宿主在线核对原登记，不取得 writer，也不授权后续写入。

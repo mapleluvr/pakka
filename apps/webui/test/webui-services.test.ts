@@ -155,11 +155,12 @@ function result<K extends WebUiResult["kind"]>(
 
 test("WebUI model references: management authority, query correlation and zero inference over HTTP", async () => {
 	const nativeFetch = globalThis.fetch;
-	let calls = 0;
+	const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+	const pinned = manifest.dependencies["@earendil-works/pi-coding-agent"];
+	const requests: string[] = [];
 	globalThis.fetch = async (url, init) => {
 		if (String(url).startsWith("https://pi.dev/api/models?")) {
-			calls++;
-			assert.match(String(url), /pi-version=1\.7\.0/);
+			requests.push(String(url));
 			return Response.json({
 				upstream: {
 					reference: {
@@ -190,6 +191,8 @@ test("WebUI model references: management authority, query correlation and zero i
 			await p.owner.service({ op: "model-reference.read", query: { query: "reference" } }),
 			"model-reference",
 		).page;
+		assert.deepEqual(requests, ["https://pi.dev/api/models?pi-version=" + pinned]);
+		assert.equal(page.piVersion, pinned);
 		assert.equal(page.total, 1);
 		assert.equal(page.query, "reference");
 		assert.doesNotMatch(JSON.stringify(page), /remote-private|baseUrl|headers|synthetic-kept/);
@@ -203,7 +206,7 @@ test("WebUI model references: management authority, query correlation and zero i
 		const viewer = await p.login(guest.token);
 		const denied = await viewer.service({ op: "model-reference.read", query: {} });
 		assert.ok("error" in denied.value);
-		assert.equal(calls, 1);
+		assert.equal(requests.length, 1);
 		const invalid = await p.owner.service({ op: "model-reference.read", query: { revision: "wrong" } });
 		assert.ok("error" in invalid.value && invalid.value.error.code === "CONFLICT");
 		assert.equal(await readFile(p.modelsPath, "utf8"), before);

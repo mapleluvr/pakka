@@ -23,6 +23,7 @@ export {
 	createHistorianSession,
 	recoverStorageWriter,
 	openStorageMaintenance,
+	inspectStorageCompatibility,
 	readStoredRuntimeMetadata,
 	migrateRuntimeProfiles,
 	readStoredConversation,

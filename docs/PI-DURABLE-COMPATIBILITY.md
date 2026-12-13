@@ -904,3 +904,20 @@ Pakka 移除 `watchEvents` 消费，将 `subscribeCommits` 改为 `observeCommit
 `npm run build:durable-patch -- docs/.temp/upstream 1.7.0-pakka.1`：原生 17 文件/361 项、独立安装 3 文件/11 项与声明检查通过。Pakka build/check、release、安装组合及原始失败/复验的实际结果见[验证记录](verification/DURABLE-1.7.0.md)；本地证据包保留完整输出，不上传仓库。
 
 版本、导出、锁与归档身份，或 group commit、payload hook、Reader/EntryArchive、任务恢复与观察语义改变时，需重跑受影响路径并追加账本。旧安装回退须使用对应升级前的数据副本；SQLite schema 一致不代表旧 Harness 可以接管已由新版本推进的数据。
+
+## 条目 DURABLE-2026-12-13-19：Pi 1.10、双版本读取和冷备份回退
+
+- 关联 `DURABLE-2026-11-28-18`。Pakka `4a5ae1683083f450f1b223dcc791587df1062b77` 上的 Pi 1.7.0 / Durable 1.7.0-pakka.1 → Pi 1.10.0 / Durable 1.10.0-pakka.1；上游 `23b38e60d3506a7fefc2b31db65e680f4d7a8350`。
+- 状态：本地配对验证。Windows x64、Node 24.15.0、npm 11.12.1、TypeScript 7.0.2。推理使用本地 HTTP fixture，目录探针在实际传输前截获；本机在用的安装和 Session 保持原状。
+- 安装：`file:packages/agent/vendor/earendil-works-pi-durable-1.10.0-pakka.1.tgz`，SHA-256 `08afded712be29dcdb27f4377cc9a1988c059789e3ac0029d448800364c9f7f2`，integrity `sha512-b4+R8jKF85HSfaLQIIy8UQ1gH7Oc6ANWTxVyoKSRCNmXLl9EqW7RW7hMP0ylCxXkZMmRvOjR6CBKN9zxPDhXYg==`。Pi AI 来自 `https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.10.0.tgz`，integrity `sha512-hLqgzg3X5kNHgNAHo38LX/er0U3nDpsoO/bWRpGu79LcHzXv95oN1kuGx3xJBBIOu4TdEWhbZ0os2Bz7DEon8g==`。见[固定输入](../patches/pi-durable/1.10.0-pakka.1/artifact.json)和[依赖锁](../package-lock.json)。条目 18 的旧安装归档可从本条所列 Pakka 基线取得。
+
+### 接口与实测
+
+- 保留 [generation 策略、EntryArchive 与 Reader](../patches/pi-durable/1.10.0-pakka.1/README.md)。对照 `src/harness/generation.ts` 和 `src/harness/types.ts`：普通 hook 异常仍会报告后发出请求；策略检查在异步 payload 处理后拒绝时 HTTP 为 0，已 placement 的输入按原事务结算为 blocked。provider 内层自动重试继续关闭。
+- `src/storage/sqlite/{reader,read-queries}.ts` 在每次快照内选择 schema 2 的 JSON 字符串索引或 schema 3 的原始文本索引。相同 Reader 跨 writer 迁移可读取同一文档，`requiresWriterMigration` 由 true 变为 false。Pakka 离线预览接纳共用字段相同的 LiveDoc v3/v4；未知版本拒绝。Windows 仅在 SQLite 入口使用扩展路径。
+- Pi 1.7 的兼容 Session 升级后保留原引用、Records 回执和 submission ID；空闲重开没有 HTTP，中断工具的副作用只发生在旧进程，队列输入继续完成。旧发行缺目录批准证明时须显式迁移；仍有未完成工作时拒绝批准。两个问题由各自的兼容性检查判定。
+- 原型使用新版 writer 撤销恢复副本的登录，得到 `rolled-back-held` 时库已变为 schema 3，旧程序无法接回。修正后，新 CLI 对需迁移的备份在预览与确认时均提前拒绝；改用原 CLI 回退、恢复登录和解除保持，控制与子 Session 均按原身份以 schema 2 重开。
+
+### 验证与接续
+
+两次独立复建各通过 17 文件 / 368 项原生回归、3 文件 / 12 项安装消费者回归，归档逐字节一致。Pakka 集成范围、原始失败、复验和证据身份见[验证记录](verification/DURABLE-1.10.0.md)。SDK 或锁、payload 检查、历史投影、索引与文档版本、writer 迁移或恢复事务变化时重跑对应安装与跨版本路径，并追加记录。

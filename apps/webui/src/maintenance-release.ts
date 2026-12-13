@@ -19,7 +19,7 @@ import {
 	replacePrivateJson,
 } from "./private-files.ts";
 import { resumeMaintenanceGate, type MaintenanceTarget } from "./maintenance.ts";
-import { openStorageMaintenance } from "@pakka/agent";
+import { inspectStorageCompatibility, openStorageMaintenance } from "@pakka/agent";
 import { maintenanceGateFile } from "./maintenance-gate.ts";
 
 const names = ["agent", "mas", "protocol", "client", "cli", "server", "webui"].map(
@@ -643,7 +643,7 @@ export async function upgradeProduct(
 			state.phase = "failed-held";
 			await replacePrivateJson(journalPath, state);
 			throw Error(
-				"Candidate offline health or profile check failed. Original backup retained; storage held. Use upgrade --rollback " +
+				"Candidate offline health or profile check failed. Original backup retained; storage held. Use the pre-upgrade CLI: upgrade --rollback " +
 					id,
 			);
 		}
@@ -683,6 +683,32 @@ export async function rollbackProduct(home: string, target: MaintenanceTarget, i
 	)
 		throw new Error("Original upgrade rollback identity mismatch");
 	const backup = await verifyProductBackup(state.backup);
+	if (
+		backup.control.sessionId !== target.sessionId ||
+		backup.control.sessionFile !== target.sessionFile ||
+		!backup.domains.some(
+			(domain) => domain.root === 0 && domain.sessionId === target.sessionId && domain.kind === "runtime",
+		)
+	)
+		throw new Error("Original upgrade backup identity mismatch");
+	// Restore revokes access through a real writer. Check every cold domain before acquiring
+	// gates or publishing a hold: an incompatible writer could strand the previous release.
+	if (state.phase !== "rolled-back") {
+		for (const domain of backup.domains) {
+			const storageDir = join(state.backup, "roots", String(domain.root), ...domain.path.split("/"));
+			await assertPlainPath(storageDir);
+			const info = await inspectStorageCompatibility({ storageDir, expectedSessionId: domain.sessionId });
+			if (info.kind !== domain.kind) throw new Error("Original backup storage kind mismatch");
+			if (info.requiresWriterMigration !== false)
+				throw new Error(
+					"当前 CLI 会升级备份中 Session " +
+						domain.sessionId +
+						" 的存储格式，旧程序将无法重开。保留冷备份，改用升级前的 CLI 执行 upgrade --rollback " +
+						id +
+						"，并使用同一 CLI 恢复登录和解除保持。",
+				);
+		}
+	}
 	if (!confirm)
 		return {
 			operation: "rollback",
@@ -728,7 +754,7 @@ export async function rollbackProduct(home: string, target: MaintenanceTarget, i
 	}
 	for (const gate of gates.reverse()) await gate.close();
 	const { restoreProduct } = await import("./maintenance-restore.ts");
-	const result = await restoreProduct(home, state.backup, target, confirm);
+	const result = await restoreProduct(home, state.backup, target, confirm, backup);
 	const previous = state.previous === null ? null : decodeActive(state.previous, home);
 	await publishActive(home, previous);
 	await replacePrivateJson(path, { ...state, phase: "rolled-back" });
