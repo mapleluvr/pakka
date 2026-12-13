@@ -92,6 +92,8 @@ function parse(args: readonly string[]) {
 		values = new Map<string, string>();
 	const allowed = [
 		...(action === "writer" ? ["--expect-claim"] : []),
+		...(command === "upgrade" ? ["--approve-profiles", "--preflight"] : []),
+		...(action === "profiles" ? ["--digest"] : []),
 		"--confirm",
 		"--data-dir",
 		"--recovery-id",
@@ -118,8 +120,28 @@ function parse(args: readonly string[]) {
 			throw new Error("Invalid maintenance arguments");
 		values.set(key, value);
 	}
-	if (command === "recover" && !["login", "writer", "maintenance", "check"].includes(action ?? ""))
-		throw new Error("Usage: pakka recover login|writer|maintenance [--confirm <Session or operation ID>]");
+	if (
+		values.has("--preflight") &&
+		(!values.has("--release-id") ||
+			[...values.keys()].some((k) => !["--release-id", "--preflight", "--data-dir"].includes(k)))
+	)
+		throw Error("Use upgrade --preflight <release.json> --release-id <id> without mutation arguments");
+	if (
+		values.has("--approve-profiles") &&
+		(!values.has("--to") ||
+			!values.has("--release-id") ||
+			!values.has("--confirm") ||
+			values.has("--status") ||
+			values.has("--rollback"))
+	)
+		throw Error("Approval requires upgrade --to --release-id --confirm");
+	if (
+		command === "recover" &&
+		!["login", "writer", "maintenance", "check", "profiles"].includes(action ?? "")
+	)
+		throw new Error(
+			"Usage: pakka recover login|writer|profiles|maintenance [--confirm <Session or operation ID>]",
+		);
 	return { command, action, values };
 }
 export async function productMaintenanceGate(dataDir: string, operation: string) {
@@ -331,6 +353,7 @@ async function login(
 	try {
 		maintenance = await openStorageMaintenance({
 			storageDir: dirname(target.sessionFile),
+			...(!confirm ? { inspection: "isolated-snapshot" as const } : {}),
 			expectedSessionId: target.sessionId,
 			stores: [
 				{ namespace: "pocket.bootstrap", maxBytes: 65536 },
@@ -480,7 +503,7 @@ export async function runMaintenance(args: readonly string[]): Promise<number> {
 					flags.values.get("--confirm"),
 				);
 			else {
-				const path = flags.values.get("--to");
+				const path = flags.values.get("--preflight") ?? flags.values.get("--to");
 				if (!path || !path.endsWith(".json"))
 					throw new Error(
 						"Explicit verified local release manifest required; version labels/latest are not accepted",
@@ -491,6 +514,10 @@ export async function runMaintenance(args: readonly string[]): Promise<number> {
 					resolve(path),
 					flags.values.get("--confirm"),
 					flags.values.get("--release-id"),
+					{
+						approveProfiles: flags.values.get("--approve-profiles"),
+						preflight: flags.values.has("--preflight"),
+					},
 				);
 			}
 		} else if (flags.command === "backup") {
@@ -517,11 +544,23 @@ export async function runMaintenance(args: readonly string[]): Promise<number> {
 					bytes: manifest.files.bytes,
 				};
 			}
+		} else if (flags.action === "profiles") {
+			const { productProfiles } = await import("./maintenance-profiles.ts");
+			const id = process.env.PAKKA_RELEASE_ID ?? null;
+			const confirm = flags.values.get("--confirm"),
+				approval = flags.values.get("--digest");
+			if (confirm !== undefined || approval !== undefined) {
+				if (confirm !== target.sessionId || !approval || !id)
+					throw Error("Profile changes require a confirmed fixed upgrade and cold backup");
+				const { verifyApprovalGate } = await import("./maintenance-release.ts");
+				await verifyApprovalGate(home, target, id);
+			}
+			result = await productProfiles(home, target, id, approval);
 		} else if (flags.action === "check") {
 			if (flags.values.get("--confirm") !== target.sessionId)
 				throw new Error("Offline health check requires original Session confirmation");
 			const { checkProductStorage } = await import("./maintenance-release.ts");
-			result = await checkProductStorage(target);
+			result = await checkProductStorage(home, target);
 		} else if (flags.action === "writer") result = await writer(home, target, flags.values);
 		else if (flags.action === "login")
 			result = await login(home, target, flags.values.get("--confirm"), flags.values.get("--recovery-id"));
@@ -547,6 +586,7 @@ export async function runMaintenance(args: readonly string[]): Promise<number> {
 			}
 		} else throw new Error("Maintenance operation not implemented");
 		process.stdout.write(JSON.stringify(result) + "\n");
+		if (flags.command === "upgrade" && (result as { status?: string }).status === "not-activated") return 2;
 		return 0;
 	} catch (error) {
 		// Errors contain no credential or configuration body. File/target metadata is the only CLI output.

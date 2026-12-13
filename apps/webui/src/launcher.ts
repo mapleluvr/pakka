@@ -155,7 +155,10 @@ const usage = `Pakka — WebUI launcher
   pakka backup --from <backup-directory>      Verify a published backup
   pakka restore --from <backup-directory>     Preview original-location restore
   pakka restore --resume <restore ID>         Preview safe execution resume
+  pakka recover profiles                     Check this program against saved Sessions without stopping them
   pakka upgrade --to <release.json>           Preview a fixed-version upgrade
+  pakka upgrade --preflight <release.json> --release-id <id>   Stage and check; keep the current release running
+  pakka upgrade --to <release.json> --release-id <id> --confirm <Session ID> [--approve-profiles <digest>]
   pakka upgrade --rollback <release ID>       Restore the upgrade backup, held for review
   pakka --owner-file <private-file>          Choose the initial owner-link file
   pakka --connection <client.json> hello|snapshot|call --command <command.json>
@@ -240,6 +243,9 @@ function parse(args: readonly string[]) {
 async function configuration(explicit: Configuration | undefined, home: string): Promise<Configuration> {
 	if (explicit) return explicit;
 	if (process.env.PAKKA_CONFIG) return { kind: "json", path: resolve(process.env.PAKKA_CONFIG) };
+	return savedConfiguration(home);
+}
+async function savedConfiguration(home: string, required = false): Promise<Configuration> {
 	const saved = join(home, "launch.json");
 	if (await exists(saved)) {
 		try {
@@ -267,9 +273,18 @@ async function configuration(explicit: Configuration | undefined, home: string):
 			);
 		}
 	}
+	if (required) throw Error("Missing original launch.json; restore the saved launch configuration");
 	const path = join(home, "config.json");
 	if (await exists(path)) return { kind: "json", path };
 	return { kind: "local", cwd: process.cwd() };
+}
+export async function maintenanceProduct(home: string) {
+	const config = await savedConfiguration(home, true);
+	if (config.kind === "module")
+		throw Error(
+			"Trusted launch module cannot be executed for offline approval; use the original host integration.",
+		);
+	return load(config, home);
 }
 async function load(config: Configuration, home: string): Promise<PocketProductOptions> {
 	try {

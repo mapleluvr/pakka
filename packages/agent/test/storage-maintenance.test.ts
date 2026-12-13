@@ -7,6 +7,68 @@ import * as agent from "../src/index.ts";
 import { fixture, deferred } from "./fixture.ts";
 
 const limits = { maxConversations: 4, maxPrimaryAttempts: 10, maxAuxiliaryAttempts: 4 };
+test("reopen preflight distinguishes compatible changes from approvals without opening a writer", async () => {
+	const f = await fixture();
+	try {
+		const runtime = {
+			cwd: f.cwd,
+			dataDir: f.dataDir,
+			endpoint: f.endpoint,
+			model: "local-model",
+			apiKey: "test",
+			limits,
+		};
+		const host = await agent.createRuntime(runtime);
+		const { sessionId, sessionFile } = host.view();
+		const store = { namespace: "test.registration", maxBytes: 65536 };
+		await host.store(store).compareAndSet(0, { owner: "original" }, () => {});
+		const storageDir = dirname(sessionFile),
+			options = { storageDir, expectedSessionId: sessionId };
+		try {
+			for (const [change, expected] of [
+				[{ systemPrompt: "changed" }, "compatible"],
+				[{ profiles: [{ id: "notes", cwd: f.cwd }] }, "compatible"],
+				[{ endpoint: f.endpoint + "/other" }, "approval-required"],
+			] as const) {
+				const plan = await agent.migrateRuntimeProfiles({ ...options, runtime: { ...runtime, ...change } });
+				assert.equal(plan.status, "preview");
+				assert.equal(plan.reopen, expected);
+			}
+			const metadata = await agent.readStoredRuntimeMetadata({ ...options, stores: [store] });
+			assert.deepEqual(metadata.stores[store.namespace].data, { owner: "original" });
+			await assert.rejects(
+				agent.readStoredRuntimeMetadata({ ...options, stores: [{ ...store, maxBytes: 1 }] }),
+				/options/,
+			);
+		} finally {
+			await host.close();
+		}
+		const before = await readFile(sessionFile);
+		await assert.rejects(
+			agent.openStorageMaintenance({ ...options, expectedSessionId: "another", stores: [] }),
+			/identity/,
+		);
+		const isolated = await agent.openStorageMaintenance({
+			...options,
+			inspection: "isolated-snapshot",
+			stores: [store],
+		});
+		try {
+			assert.equal((await isolated.snapshot(store.namespace)).version, 1);
+			await assert.rejects(
+				isolated.commit([{ namespace: store.namespace, expectedVersion: 1, data: { owner: "replacement" } }]),
+				/read-only/,
+			);
+			assert.equal((await isolated.work()).pendingRecords, 0);
+		} finally {
+			await isolated.close();
+		}
+		assert.deepEqual(await readFile(sessionFile), before);
+		assert.equal(f.requests.length, 0);
+	} finally {
+		await f.close();
+	}
+});
 test("offline maintenance reads and atomically changes approved stores without running persisted work", async () => {
 	const f = await fixture();
 	let runtime: agent.Runtime | undefined;
@@ -193,18 +255,16 @@ test("maintenance sees a real persisted unfinished native job without replaying 
 			],
 		});
 		const original = runtime.view();
-		await runtime
-			.jobs({ namespace: "maintenance-proof", maxJobs: 4, maxBytes: 65536 })
-			.start(
-				{
-					requestId: "pending",
-					actorId: "operator",
-					target: original.conversations[0]!,
-					definition: "pending-maintenance-proof",
-					payload: {},
-				},
-				() => {},
-			);
+		await runtime.jobs({ namespace: "maintenance-proof", maxJobs: 4, maxBytes: 65536 }).start(
+			{
+				requestId: "pending",
+				actorId: "operator",
+				target: original.conversations[0]!,
+				definition: "pending-maintenance-proof",
+				payload: {},
+			},
+			() => {},
+		);
 		await entered.promise;
 		const frozen = join(f.root, "unfinished-snapshot");
 		await mkdir(frozen);

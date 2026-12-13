@@ -93,8 +93,7 @@ export interface PocketProductOptions {
 		| "extensions"
 	>;
 }
-/** Trusted composition entry. initialOwner is delivered to the local caller only, never an unauthenticated HTTP response. */
-export async function startPocket(options: PocketProductOptions) {
+export function productBootstrap(options: PocketProductOptions) {
 	const initial = options.initial ?? [],
 		profiles = [...(options.profiles ?? ["default"])];
 	if (
@@ -109,6 +108,45 @@ export async function startPocket(options: PocketProductOptions) {
 		initial.some((row) => !profiles.includes(row.profile))
 	)
 		throw new Error("Invalid approved WebUI product configuration");
+	const fingerprint = createHash("sha256")
+		.update(JSON.stringify({ owner: options.owner, initial, profiles }))
+		.digest("hex");
+	return {
+		initial,
+		profiles,
+		fingerprint,
+		ownerId(data: JsonObject, conversationIds: readonly string[]) {
+			if (
+				Object.keys(data).sort().join(",") !== "fingerprint,initial,ownerId,phase,schema" ||
+				data.schema !== 2 ||
+				typeof data.ownerId !== "string" ||
+				!/^[a-zA-Z0-9][-a-zA-Z0-9._:]{0,127}$/.test(data.ownerId) ||
+				data.phase !== "ready" ||
+				data.fingerprint !== fingerprint ||
+				!Array.isArray(data.initial) ||
+				data.initial.length !== initial.length ||
+				data.initial.some((id) => typeof id !== "string" || !conversationIds.includes(id))
+			)
+				throw new Error(
+					"WebUI initialization unavailable or configuration conflict; explicit reconciliation required",
+				);
+			return data.ownerId;
+		},
+	};
+}
+export async function childRuntimeOptions(
+	cwd: string,
+	cwdRoots: readonly string[] | undefined,
+	roots: readonly string[],
+) {
+	if (cwdRoots && (await resolveDirectory(cwd, cwdRoots)) !== cwd)
+		throw Error("Fixed Session directory changed");
+	return { cwd, cwdRoots: cwdRoots ?? (await childDirectoryRoots(cwd, roots)) };
+}
+/** Trusted composition entry. initialOwner is delivered to the local caller only, never an unauthenticated HTTP response. */
+export async function startPocket(options: PocketProductOptions) {
+	const bootstrap = productBootstrap(options),
+		{ initial, profiles, fingerprint } = bootstrap;
 	const frontend = await loadWebUiAssets(options.frontend ?? defaultWebUiArtifact());
 	if (frontend.manifest.entry !== "/")
 		throw new Error("The product requires a declared frontend HTML entry at /");
@@ -244,9 +282,6 @@ export async function startPocket(options: PocketProductOptions) {
 			});
 		const rootWorkspace = workspaceFor(runtime);
 		let workspace = rootWorkspace;
-		const fingerprint = createHash("sha256")
-			.update(JSON.stringify({ owner: options.owner, initial, profiles }))
-			.digest("hex");
 		let initialOwner: PocketSession | null = null;
 		let ownerId: string;
 		const ready = () => {
@@ -273,24 +308,10 @@ export async function startPocket(options: PocketProductOptions) {
 			);
 		} else {
 			const data: JsonObject = saved.data;
-			if (
-				Object.keys(data).sort().join(",") !== "fingerprint,initial,ownerId,phase,schema" ||
-				data.schema !== 2 ||
-				typeof data.ownerId !== "string" ||
-				!/^[a-zA-Z0-9][-a-zA-Z0-9._:]{0,127}$/.test(data.ownerId) ||
-				data.phase !== "ready" ||
-				data.fingerprint !== fingerprint ||
-				!Array.isArray(data.initial) ||
-				data.initial.length !== initial.length ||
-				data.initial.some(
-					(id) =>
-						typeof id !== "string" || !runtime.view().conversations.some((ref) => ref.conversationId === id),
-				)
-			)
-				throw new Error(
-					"WebUI initialization unavailable or configuration conflict; explicit reconciliation required",
-				);
-			ownerId = data.ownerId;
+			ownerId = bootstrap.ownerId(
+				data,
+				runtime.view().conversations.map((ref) => ref.conversationId),
+			);
 		}
 		sessions = await createManagedSessions({
 			runtime,
@@ -309,14 +330,11 @@ export async function startPocket(options: PocketProductOptions) {
 					query,
 				),
 			open: async ({ id, cwd, cwdRoots, reopen }) => {
-				if (cwdRoots && (await resolveDirectory(cwd, cwdRoots)) !== cwd)
-					throw Error("Fixed Session directory changed");
 				const child = await createRuntime({
 					...options.runtime,
 					observation: options.runtime.observation ?? "lazy",
 					dataDir: options.runtime.dataDir,
-					cwd,
-					cwdRoots: cwdRoots ?? (await childDirectoryRoots(cwd, runtime.directoryRoots(profiles))),
+					...(await childRuntimeOptions(cwd, cwdRoots, runtime.directoryRoots(profiles))),
 					reservedSessionId: id,
 					reopenSessionFile: reopen
 						? join(options.runtime.dataDir, "sessions", id, "main.sqlite")

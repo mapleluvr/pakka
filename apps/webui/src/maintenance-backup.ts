@@ -203,6 +203,8 @@ export async function createProductBackup(
 				const folder = dirname(item.path),
 					owner = await openStorageMaintenance({
 						storageDir: folder,
+						inspection: "isolated-snapshot",
+						...(folder === dirname(target.sessionFile) ? { expectedSessionId: target.sessionId } : {}),
 						stores:
 							folder === dirname(target.sessionFile)
 								? [{ namespace: "pocket.sessions", maxBytes: 65536 }]
