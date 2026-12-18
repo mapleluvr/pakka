@@ -1,4 +1,5 @@
 import type { Models, ModelThinkingLevel, Model, Api } from "@earendil-works/pi-ai";
+import type { Authority } from "./authority.ts";
 
 export type Hook = "real_context.write" | "context_artifacts.write";
 export type Grant = Hook | "input.submit" | "branch.control" | "model.infer";
@@ -582,10 +583,11 @@ export interface RuntimeJobDefinition {
 	run(context: RuntimeJobContext): Promise<void>;
 }
 export interface RuntimeJobs {
-	start(spec: RuntimeJobSpec, check: () => void): Promise<RuntimeJobReceipt>;
-	receipt(id: string, check: () => void): Promise<RuntimeJobReceipt>;
-	wait(id: string, check: () => void, signal?: AbortSignal): Promise<RuntimeJobReceipt>;
-	abort(id: string, check: () => void): Promise<RuntimeJobReceipt>;
+	withAuthority(authority: Authority): RuntimeJobs;
+	start(spec: RuntimeJobSpec, signal?: AbortSignal): Promise<RuntimeJobReceipt>;
+	receipt(id: string, signal?: AbortSignal): Promise<RuntimeJobReceipt>;
+	wait(id: string, signal?: AbortSignal): Promise<RuntimeJobReceipt>;
+	abort(id: string, signal?: AbortSignal): Promise<RuntimeJobReceipt>;
 }
 /** Bootstrap writes application display data; actor identity must be bound by the server, never the model. */
 export interface DisplayWrite {
@@ -723,8 +725,8 @@ export interface StoredConversationOptions {
 	/** Trusted server-selected existing Pakka source; never accept this path from a browser. */
 	readonly sessionFile: string;
 	readonly reference: ConversationHistoryAddress;
-	/** Synchronous current read-authority check, repeated after asynchronous work and cleanup. */
-	readonly check: () => void;
+	/** Bound read-authority handle or AbortSignal, rechecked after asynchronous work and cleanup. */
+	readonly authority?: Authority;
 	readonly signal?: AbortSignal;
 }
 export interface ConversationSpec {
@@ -840,50 +842,56 @@ export interface CatalogConfigurationReceipt {
 	readonly at: number;
 }
 export interface RuntimeCatalog {
+	withAuthority(authority: Authority): RuntimeCatalog;
 	/** Read-only observation. The trusted synchronous predicate is evaluated before body/status publication. */
 	history(
 		query: CatalogHistoryQuery,
-		check: () => void,
 		accepts?: (spec: CatalogDeliverySpec) => boolean,
+		signal?: AbortSignal,
 	): Promise<CatalogHistoryPage>;
 	/** Missing originals are returned as null; this never enters admission. */
-	lookupReceipt(id: string, check: () => void): Promise<DeliveryReceipt | null>;
+	lookupReceipt(id: string, signal?: AbortSignal): Promise<DeliveryReceipt | null>;
 	/** Pure exact-request observation; no admission hook, input placement or execution. */
-	lookupRequest(spec: CatalogDeliverySpec, check: () => void): Promise<DeliveryReceipt | null>;
+	lookupRequest(spec: CatalogDeliverySpec, signal?: AbortSignal): Promise<DeliveryReceipt | null>;
 	/** Recipient-only delivery metadata; no peer transcript or payload body. */
-	received(ref: ConversationRef, check: () => void): Promise<readonly DeliveryReceipt[]>;
+	received(ref: ConversationRef, signal?: AbortSignal): Promise<readonly DeliveryReceipt[]>;
 	checkInvocation(ref: ConversationRef, scope: ToolInvocationScope): void;
-	snapshot(): Promise<CatalogSnapshot>;
-	enroll(specs: readonly CatalogEnroll[], check: () => void): Promise<readonly CatalogMember[]>;
-	update(key: string, data: JsonObject, expectedVersion: number, check: () => void): Promise<CatalogSnapshot>;
+	snapshot(signal?: AbortSignal): Promise<CatalogSnapshot>;
+	enroll(specs: readonly CatalogEnroll[], signal?: AbortSignal): Promise<readonly CatalogMember[]>;
+	update(
+		key: string,
+		data: JsonObject,
+		expectedVersion: number,
+		signal?: AbortSignal,
+	): Promise<CatalogSnapshot>;
 	updateMany(
 		changes: readonly { readonly key: string; readonly data: JsonObject }[],
 		expectedVersion: number,
-		check: () => void,
+		signal?: AbortSignal,
 	): Promise<CatalogSnapshot>;
 	/** Optional request identity retains a receipt atomically with native configuration. Never retry to recover. */
 	configure(
 		ref: ConversationRef,
 		profile: string,
-		check: () => void,
 		request?: CatalogConfigurationIdentity,
+		signal?: AbortSignal,
 	): Promise<CatalogMember>;
 	configureAgent(
 		ref: ConversationRef,
 		change: ConversationConfigurationChange,
-		check: () => void,
 		request?: CatalogConfigurationIdentity,
+		signal?: AbortSignal,
 	): Promise<CatalogMember>;
 	/** Exact original read; accepts its historical binding and never applies a configuration. */
 	configurationReceipt(
 		original: CatalogConfigurationRequest,
-		check: () => void,
+		signal?: AbortSignal,
 	): Promise<CatalogConfigurationReceipt | null>;
-	deliver(spec: CatalogDeliverySpec, check: () => void): Promise<DeliveryReceipt>;
-	receipt(id: string, check: () => void): Promise<DeliveryReceipt>;
-	wait(id: string, check: () => void, signal?: AbortSignal): Promise<DeliveryReceipt>;
-	withdraw(id: string, check: () => void): Promise<DeliveryReceipt>;
-	stop(ref: ConversationRef, check: () => void): Promise<void>;
+	deliver(spec: CatalogDeliverySpec, signal?: AbortSignal): Promise<DeliveryReceipt>;
+	receipt(id: string, signal?: AbortSignal): Promise<DeliveryReceipt>;
+	wait(id: string, signal?: AbortSignal): Promise<DeliveryReceipt>;
+	withdraw(id: string, signal?: AbortSignal): Promise<DeliveryReceipt>;
+	stop(ref: ConversationRef, signal?: AbortSignal): Promise<void>;
 	readiness(
 		ref: ConversationRef,
 	): Promise<{ readonly phase: "ready" | "failed" | "ended"; readonly reason?: string }>;
@@ -898,8 +906,9 @@ export interface RuntimeStoreSnapshot {
 }
 /** Bootstrap-only JSON coordinator state, not model authority or arbitrary native transactions. */
 export interface RuntimeStore {
-	snapshot(): Promise<RuntimeStoreSnapshot>;
-	compareAndSet(expectedVersion: number, data: JsonObject, check: () => void): Promise<RuntimeStoreSnapshot>;
+	withAuthority(authority: Authority): RuntimeStore;
+	snapshot(signal?: AbortSignal): Promise<RuntimeStoreSnapshot>;
+	compareAndSet(expectedVersion: number, data: JsonObject, signal?: AbortSignal): Promise<RuntimeStoreSnapshot>;
 }
 /** Namespace-scoped bootstrap storage. Each operation revalidates current host authority. */
 export interface RuntimeRecordsOptions {
@@ -939,12 +948,13 @@ export interface RuntimeRecordsPage {
 }
 /** Finite multi-record transactions and append-only streams in the owning Session. */
 export interface RuntimeRecords {
-	get(key: string, check: () => void): Promise<RuntimeRecord>;
-	receipt(requestId: string, check: () => void): Promise<RuntimeRecordsReceipt | null>;
-	commit(input: RuntimeRecordsCommit, check: () => void): Promise<RuntimeRecordsReceipt>;
-	page(query: RuntimeRecordsQuery, check: () => void): Promise<RuntimeRecordsPage>;
+	withAuthority(authority: Authority): RuntimeRecords;
+	get(key: string, signal?: AbortSignal): Promise<RuntimeRecord>;
+	receipt(requestId: string, signal?: AbortSignal): Promise<RuntimeRecordsReceipt | null>;
+	commit(input: RuntimeRecordsCommit, signal?: AbortSignal): Promise<RuntimeRecordsReceipt>;
+	page(query: RuntimeRecordsQuery, signal?: AbortSignal): Promise<RuntimeRecordsPage>;
 	/** Small stream revision; no item bodies are materialized. */
-	revision(stream: string, check: () => void): Promise<number>;
+	revision(stream: string, signal?: AbortSignal): Promise<number>;
 }
 /** Trusted bootstrap/control plane, not an agent-facing permission grant. */
 export interface ArtifactHistoryReference {
@@ -974,9 +984,10 @@ export interface ArtifactHistoryPage {
 	readonly cursor: string | null;
 }
 export interface ArtifactHistory {
-	head(): Promise<number>;
-	page(query?: ArtifactHistoryQuery): Promise<ArtifactHistoryPage>;
-	read(reference: ArtifactHistoryReference, maxBytes?: number): Promise<JsonValue>;
+	withAuthority(authority: Authority): ArtifactHistory;
+	head(signal?: AbortSignal): Promise<number>;
+	page(query?: ArtifactHistoryQuery, signal?: AbortSignal): Promise<ArtifactHistoryPage>;
+	read(reference: ArtifactHistoryReference, maxBytes?: number, signal?: AbortSignal): Promise<JsonValue>;
 }
 export interface HistoricalEntryInput {
 	readonly entryId: string;
@@ -992,26 +1003,27 @@ export interface HistoricalEntryContent {
 	readonly nextOffset: number | null;
 }
 export interface Runtime {
+	withAuthority(authority: Authority): Runtime;
 	root(): Host;
 	/** Exact archived messages, independent of current projection. Unrecoverable effective versions are refused. */
 	readHistoricalEntry(
 		ref: ConversationRef,
 		input: HistoricalEntryInput,
-		check: () => void,
+		signal?: AbortSignal,
 	): Promise<HistoricalEntryContent>;
 	historicalWork(
 		options: import("./historical-types.ts").HistoricalWorkOptions,
 	): import("./historical-types.ts").HistoricalWork;
 	/** Passive exact-version access to one strategy's committed Conversation artifacts. */
-	artifactHistory(ref: ConversationRef, strategyId: string, check: () => void): ArtifactHistory;
+	artifactHistory(ref: ConversationRef, strategyId: string, signal?: AbortSignal): ArtifactHistory;
 	view(): RuntimeView;
-	budgetPolicy(check: () => void): Promise<RuntimeBudgetSnapshot>;
-	changeBudget(input: RuntimeBudgetChange, check: () => void): Promise<RuntimeBudgetReceipt>;
+	budgetPolicy(signal?: AbortSignal): Promise<RuntimeBudgetSnapshot>;
+	changeBudget(input: RuntimeBudgetChange, signal?: AbortSignal): Promise<RuntimeBudgetReceipt>;
 	budgetReceipt(
 		identity: Pick<RuntimeBudgetChange, "actorId" | "requestId">,
-		check: () => void,
+		signal?: AbortSignal,
 	): Promise<RuntimeBudgetReceipt | null>;
-	budgetHistory(query: RuntimeBudgetQuery, check: () => void): Promise<RuntimeBudgetPage>;
+	budgetHistory(query: RuntimeBudgetQuery, signal?: AbortSignal): Promise<RuntimeBudgetPage>;
 	/** Host-only public metadata; contains no credentials, instructions or tool code. */
 	profileChoices(): readonly { readonly id: string; readonly model: string; readonly cwd: string }[];
 	/** Detached native catalog; never credentials, endpoints or mutable Models. */
@@ -1025,31 +1037,31 @@ export interface Runtime {
 	store(options: RuntimeStoreOptions): RuntimeStore;
 	records(options: RuntimeRecordsOptions): RuntimeRecords;
 	jobs(options: RuntimeJobOptions): RuntimeJobs;
-	/** Passive scoped snapshot. The check runs before native acquisition and again before publishing. */
+	/** Passive scoped snapshot. Authority is verified before native acquisition and again before publishing. */
 	readConversation(
 		ref: ConversationRef,
-		check: () => void,
 		options?: ConversationReadOptions,
+		signal?: AbortSignal,
 	): Promise<ConversationSnapshot>;
 	/** Cheap process-local change marker; never a durable entry version or an authorization. */
-	observationRevision(ref: ConversationRef, check: () => void): number;
+	observationRevision(ref: ConversationRef, signal?: AbortSignal): number;
 	/** Materialize a read-only complete execution frame when explicitly needed; never resumes tasks by itself. */
-	prepareExecution(ref: ConversationRef, check: () => void): Promise<void>;
+	prepareExecution(ref: ConversationRef, signal?: AbortSignal): Promise<void>;
 	/** Bounded passive display projection, independent of the execution frame and complete archive. */
 	previewConversation(
 		ref: ConversationRef,
-		check: () => void,
 		options?: ConversationPreviewOptions,
+		signal?: AbortSignal,
 	): Promise<ConversationSnapshot>;
 	/** Read the original published content range, under current authority and exact source revision. */
 	readContent(
 		ref: ConversationRef,
 		reference: ConversationContentReference,
 		range: ConversationContentRange,
-		check: () => void,
+		signal?: AbortSignal,
 	): Promise<ConversationContentChunk>;
 	/** Durable display-only record, never a model input; retries require an identical actor/request/payload. */
-	writeDisplay(ref: ConversationRef, input: DisplayWrite, check: () => void): Promise<DisplayReceipt>;
+	writeDisplay(ref: ConversationRef, input: DisplayWrite, signal?: AbortSignal): Promise<DisplayReceipt>;
 	conversation(ref: ConversationRef): Promise<Host>;
 	waitForIdle(): Promise<void>;
 	close(): Promise<void>;

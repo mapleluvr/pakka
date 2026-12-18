@@ -1,3 +1,4 @@
+import { createAuthority } from "@pakka/agent";
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -25,7 +26,7 @@ async function fixture(t: import("node:test").TestContext, provider: SourceProvi
 		memo.close();
 		await rm(dir, { recursive: true, force: true });
 	});
-	return { file, dir, memo, client: memo.connect({ id: "owner", check() {} }) };
+	return { file, dir, memo, client: memo.connect({ id: "owner", authority: createAuthority() }) };
 }
 const read: SourceProvider["read"] = async (i) => ({ ref: i.ref, text: "x", nextOffset: null });
 

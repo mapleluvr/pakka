@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { composeAuthority, isAbortSignal, isAuthorityHandle, verifyAuthority } from "@pakka/agent";
 import { Store } from "./store.ts";
 import { Sources } from "./sources.ts";
 import { browse } from "./browse.ts";
 import { search } from "./search.ts";
-import { readPublications } from "./publication.ts";
+import { readPublications, type PublicationVerifier } from "./publication.ts";
 import {
 	MemoError,
 	type MemoOptions,
@@ -65,14 +66,15 @@ export function openMemo(options: MemoOptions): MemoService {
 	const sources = new Sources(store, options.providers);
 	function connect(actor: MemoActor): MemoClient {
 		id(actor.id);
-		if (typeof actor.check !== "function") invalid("A trusted actor check is required");
+		if (!isAbortSignal(actor.authority) && !isAuthorityHandle(actor.authority))
+			invalid("A trusted actor authority is required");
 		const actorId = actor.id,
-			actorCheck = actor.check,
+			actorAuthority = actor.authority,
 			publications = readPublications();
-		function readCheck(refs: readonly MemoRef[], verify: () => void): () => void {
+		function readCheck(refs: readonly MemoRef[], verify: PublicationVerifier): PublicationVerifier {
 			const fixed = data(refs);
-			return () => {
-				verify();
+			return async () => {
+				await verify();
 				if (sources.filter(fixed, actorId, authorize).length !== fixed.length)
 					throw new MemoError("denied", "Read references are no longer authorized");
 				for (const ref of fixed) authorize(ref.libraryId);
@@ -82,7 +84,7 @@ export function openMemo(options: MemoOptions): MemoService {
 		function current() {
 			store.check();
 			try {
-				if (actorCheck() !== undefined) throw new Error("Invalid authority check");
+				verifyAuthority(actorAuthority);
 			} catch {
 				throw new MemoError("denied", "Memo authority ended");
 			}
@@ -273,7 +275,7 @@ export function openMemo(options: MemoOptions): MemoService {
 				input = data(input);
 				shape(input, ["query", "libraryId", "cursor", "limit"]);
 				string(input.query, 512);
-				let verify: (() => void) | undefined;
+				let verify: PublicationVerifier | undefined;
 				const value = await search(
 					store,
 					sources,
@@ -286,7 +288,7 @@ export function openMemo(options: MemoOptions): MemoService {
 					},
 				);
 				if (!verify) throw new MemoError("unavailable", "Search publication verifier missing");
-				return publications.bind(
+				return await publications.bind(
 					value,
 					readCheck(
 						value.items.map((item) => item.ref),
@@ -308,7 +310,7 @@ export function openMemo(options: MemoOptions): MemoService {
 				integer(offset);
 				integer(limit, 1, 16384);
 				if (target.kind === "source") {
-					let verify: (() => void) | undefined;
+					let verify: PublicationVerifier | undefined;
 					const value = await sources.read(
 						target,
 						actorId,
@@ -321,7 +323,7 @@ export function openMemo(options: MemoOptions): MemoService {
 					);
 					const refs = sources.filter(value.sources, actorId, authorize);
 					if (!verify) throw new MemoError("unavailable", "Source publication verifier missing");
-					return publications.bind(frozen({ ...value, sources: refs }), readCheck([target, ...refs], verify));
+					return await publications.bind(frozen({ ...value, sources: refs }), readCheck([target, ...refs], verify));
 				}
 				page(target.libraryId, target.pageId);
 				const r = store.get(
@@ -336,7 +338,7 @@ export function openMemo(options: MemoOptions): MemoService {
 				const next = offset + Array.from(String(r.text)).length;
 				const refs = sources.filter(persisted<MemoRef[]>(String(r.sources)), actorId, authorize);
 				page(target.libraryId, target.pageId);
-				return publications.bind(
+				return await publications.bind(
 					frozen({
 						ref: target,
 						title: String(r.title),
@@ -688,14 +690,11 @@ export function openMemo(options: MemoOptions): MemoService {
 				validateWrite(imported);
 				return save(imported);
 			},
-			withAuthority(check) {
-				if (typeof check !== "function") invalid();
+			withAuthority(authority) {
+				if (!isAbortSignal(authority) && !isAuthorityHandle(authority)) invalid();
 				return connect({
 					id: actorId,
-					check: () => {
-						current();
-						if (check() !== undefined) throw new Error("Invalid authority check");
-					},
+					authority: composeAuthority(actorAuthority, authority),
 				});
 			},
 		};

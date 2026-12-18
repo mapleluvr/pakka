@@ -1,4 +1,4 @@
-import type { ConversationRef, JsonObject, RuntimeStore } from "@pakka/agent";
+import { createAuthority, verifyAuthority, type Authority, type ConversationRef, type JsonObject, type RuntimeStore } from "@pakka/agent";
 import type { MasClient, SendSpec } from "./types.ts";
 import type {
 	BrokerOptions,
@@ -46,20 +46,8 @@ function same(a: ConversationRef, b: ConversationRef) {
 		(value, index) => value === [b.key, b.sessionId, b.conversationId, b.incarnation, b.profile][index],
 	);
 }
-function guardStore(store: RuntimeStore, check: () => void): RuntimeStore {
-	return Object.freeze({
-		snapshot: () => {
-			check();
-			return store.snapshot();
-		},
-		compareAndSet: (version: number, data: JsonObject, authority: () => void) => {
-			check();
-			return store.compareAndSet(version, data, () => {
-				check();
-				authority();
-			});
-		},
-	});
+function guardStore(store: RuntimeStore, authority: Authority): RuntimeStore {
+	return store.withAuthority(authority);
 }
 /** Bounded create-once template slots. Unknown startup never frees a slot or selects a replacement. */
 export function createApprovedSessions(options: {
@@ -125,20 +113,21 @@ export function createApprovedSessions(options: {
 	}
 	// Serialize local writes, not provisioning. CAS still protects other service instances.
 	let writes: Promise<unknown> = Promise.resolve();
-	function change(check: () => void, apply: (claims: Record<string, Claim>) => void) {
-		const next = writes.then(() => commitChange(check, apply));
+	function change(authority: Authority, apply: (claims: Record<string, Claim>) => void) {
+		const next = writes.then(() => commitChange(authority, apply));
 		writes = next.then(
 			() => undefined,
 			() => undefined,
 		);
 		return next;
 	}
-	async function commitChange(check: () => void, apply: (claims: Record<string, Claim>) => void) {
+	async function commitChange(authority: Authority, apply: (claims: Record<string, Claim>) => void) {
+		const scopedStore = store.withAuthority(authority);
 		for (let attempt = 0; attempt < 32; attempt++) {
-			check();
+			verifyAuthority(authority);
 			const current = await read();
 			apply(current.claims);
-			check();
+			verifyAuthority(authority);
 			let data: JsonObject;
 			try {
 				data = JSON.parse(JSON.stringify({ configuration, claims: current.claims }));
@@ -146,7 +135,7 @@ export function createApprovedSessions(options: {
 				throw new Error("Session reservation encoding failed", { cause: error });
 			}
 			try {
-				return await store.compareAndSet(current.version, data, check);
+				return await scopedStore.compareAndSet(current.version, data);
 			} catch (error) {
 				if (!/CAS conflict/.test(String(error))) throw error;
 			}
@@ -213,7 +202,7 @@ export function createApprovedSessions(options: {
 		const broker = await createBroker({
 			...template.broker,
 			placements,
-			store: guardStore(template.broker.store, check),
+			store: guardStore(template.broker.store, createAuthority({ signal: client.signal, verify: check })),
 		});
 		return { template, broker, check };
 	}
@@ -233,7 +222,8 @@ export function createApprovedSessions(options: {
 	return Object.freeze({
 		request: async (client: MasClient, input: Parameters<ApprovedSessions["request"]>[1]) => {
 			const template = selected(input.template),
-				check = () => client.authorize("spawn");
+				check = () => client.authorize("spawn"),
+				authority = createAuthority({ signal: client.signal, verify: check });
 			check();
 			if (
 				input.location !== template.location ||
@@ -244,7 +234,7 @@ export function createApprovedSessions(options: {
 			)
 				throw new MasRequestDenied("Unapproved creation source or location");
 			const fingerprint = digest([client.identity, input]);
-			await change(check, (claims) => {
+			await change(authority, (claims) => {
 				const old = claims[input.template];
 				if (old && (old.requestId !== input.requestId || old.fingerprint !== fingerprint))
 					throw new MasRequestDenied("Session reservation occupied/conflict");
@@ -260,13 +250,13 @@ export function createApprovedSessions(options: {
 				if (active.phase !== "active" || !ref) throw new Error("Creation identity unknown");
 				if (template.location === "new-session" && ref.sessionId === template.source.sessionId)
 					throw new Error("New Session reused source storage");
-				await change(check, (claims) => {
+				await change(authority, (claims) => {
 					claims[input.template] = { requestId: input.requestId, fingerprint, status: "created", ref };
 				});
 				return immutable({ status: "created" as const, template: input.template, ref });
 			} catch {
 				// A failed lease/storage write cannot erase the original reservation; pending is honest too.
-				await change(check, (claims) => {
+				await change(authority, (claims) => {
 					const old = claims[input.template]!;
 					if (old.status !== "created") old.status = "unknown";
 				}).catch(() => {});

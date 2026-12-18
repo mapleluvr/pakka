@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import { listenHttp } from "./http-listener.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createHash, randomUUID } from "node:crypto";
+import { createAuthority } from "@pakka/agent";
 import type { Mas, MasClient, MasGrant } from "@pakka/mas";
 import { MasRequestDenied } from "@pakka/mas";
 import { decodeRequest, decodeResponse, identity, MAX_WIRE_BYTES } from "@pakka/protocol";
@@ -294,7 +295,7 @@ export async function createMasServer(options: MasServerOptions): Promise<MasSer
 				)
 					throw new Error("Remote authority inactive");
 			};
-			const client = mas.connect(entry.config).withAuthority(check);
+			const client = mas.connect(entry.config).withAuthority(createAuthority(check));
 			const op = request.command.op;
 			const grant: MasGrant | undefined =
 				op === "hello" || op === "revoke"

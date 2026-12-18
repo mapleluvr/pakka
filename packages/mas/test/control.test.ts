@@ -1,3 +1,4 @@
+import { createAuthority } from "@pakka/agent";
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { createMas } from "../src/index.ts";
@@ -49,7 +50,7 @@ test("MAS configuration receipts: exact original survives binding changes and re
 		});
 		otherIdentity.id = "operator";
 		assert.equal(
-			await other.withAuthority(() => {}).configurationReceipt(original),
+			await other.withAuthority(createAuthority(() => {})).configurationReceipt(original),
 			null,
 			"Narrowing a lease keeps its original initiator",
 		);
@@ -76,9 +77,9 @@ test("MAS configuration receipts: exact original survives binding changes and re
 		);
 		await assert.rejects(
 			client
-				.withAuthority(() => {
+				.withAuthority(createAuthority(() => {
 					throw Error("authority ended");
-				})
+				}))
 				.configurationReceipt(original),
 			/authority ended/,
 		);
@@ -221,7 +222,7 @@ test("M2 MAS: readiness recovery removes stale diagnostic reason", async () => {
 		const catalog = m.runtime.catalog(config);
 		await catalog.enroll(
 			[{ key: "a", data: { owner: "operator", phase: "preparing", reason: "old-readiness-failure" } }],
-			() => {},
+			
 		);
 		const mas = await createMas({ runtime: m.runtime, ...config });
 		await mas.bootstrap([{ key: "a", owner: "operator" }]);

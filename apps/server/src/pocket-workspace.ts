@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { ConfigurationChangeRefusedError } from "@pakka/agent";
+import { ConfigurationChangeRefusedError, createAuthority } from "@pakka/agent";
 import {
 	decodeConversationConfigurationRequest,
 	decodeConversationConfigurationReceipt,
@@ -348,17 +348,14 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 			};
 			authorize();
 			await member(ref, authorize);
-			const receipt = await catalog.deliver(
-				{
-					requestId: data.requestId,
-					principal: actorId,
-					source: null,
-					target: ref,
-					text: data.text,
-					mode: "followUp",
-				},
-				authorize,
-			);
+			const receipt = await catalog.withAuthority(createAuthority(authorize)).deliver({
+				requestId: data.requestId,
+				principal: actorId,
+				source: null,
+				target: ref,
+				text: data.text,
+				mode: "followUp",
+			});
 			authorize();
 			return frozen({
 				id: receipt.id,
@@ -539,7 +536,7 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 					if (effectiveConfiguration?.cwd !== undefined)
 						initialDirectory = await resolveDirectory(effectiveConfiguration.cwd, roots());
 					authorize();
-					const rows = await catalog.enroll(
+					const rows = await catalog.withAuthority(createAuthority(authorize)).enroll(
 						[
 							{
 								key: id,
@@ -557,9 +554,7 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 								...(saved.inherit ? { inherit: saved.inherit } : {}),
 								...(effectiveConfiguration ? { configuration: effectiveConfiguration } : {}),
 							},
-						],
-						authorize,
-					);
+						]);
 					authorize();
 					return rows[0]!.ref;
 				});
@@ -583,9 +578,13 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 			};
 			const ownedReceipt = async (id: string, permission: PocketPermission = "read") => {
 				current();
-				const value = await catalog.receipt(id, () => {
-					current();
-				});
+				const value = await catalog
+					.withAuthority(
+						createAuthority(() => {
+							current();
+						}),
+					)
+					.receipt(id);
 				receiptCheck(value, permission);
 				return value;
 			};
@@ -670,7 +669,7 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 						archived: saved.archived,
 						version: currentState.version + 1,
 					};
-					await catalog.update(
+					await catalog.withAuthority(createAuthority(authorize)).update(
 						row.key,
 						{
 							...row.data,
@@ -685,7 +684,6 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 							},
 						},
 						snapshot.version,
-						authorize,
 					);
 					authorize();
 					return frozen({ ref, ...next });
@@ -696,7 +694,7 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 					authorize = () => check("read", ref);
 				authorize();
 				const provider = await resource(ref, authorize);
-				const snapshot = await runtime.previewConversation(ref, authorize, { limit: 1 });
+				const snapshot = await runtime.withAuthority(createAuthority(authorize)).previewConversation(ref, { limit: 1 });
 				const models = new Map<string, { id: string; model: string }>();
 				for (const { id, model } of runtime.profileChoices())
 					if (model && !models.has(model)) models.set(model, { id, model });
@@ -775,17 +773,18 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 						else {
 							const identity = { requestId: original.requestId, principal: actorId };
 							if (selection.kind === "profile")
-								await catalog.configure(ref, selection.profile, admissionCheck, identity);
-							else await catalog.configureAgent(ref, selection.change, admissionCheck, identity);
-							const saved = await catalog.configurationReceipt(
-								{ ...original, principal: actorId },
-								authorize,
-							);
+								await catalog.withAuthority(createAuthority(admissionCheck)).configure(ref, selection.profile, identity);
+							else await catalog.withAuthority(createAuthority(admissionCheck)).configureAgent(ref, selection.change, identity);
+							const saved = await catalog
+								.withAuthority(createAuthority(authorize))
+								.configurationReceipt({ ...original, principal: actorId });
 							receipt = saved && { actorId, original, ref: saved.ref, at: saved.at };
 						}
 					} else if (provider) receipt = await provider.configurationReceipt!(original, authorize);
 					else {
-						const saved = await catalog.configurationReceipt({ ...original, principal: actorId }, authorize);
+						const saved = await catalog
+							.withAuthority(createAuthority(authorize))
+							.configurationReceipt({ ...original, principal: actorId });
 						receipt = saved && { actorId, original, ref: saved.ref, at: saved.at };
 					}
 					authorize();
@@ -885,7 +884,7 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 						if (change?.cwd !== undefined) validatedCwd = await resolveDirectory(change.cwd, roots());
 						authorize();
 						if (provider) return provider.configureAgent(ref, change, authorize);
-						const result = await catalog.configureAgent(ref, change, authorize);
+						const result = await catalog.withAuthority(createAuthority(authorize)).configureAgent(ref, change);
 						authorize();
 						return result.ref;
 					}),
@@ -899,7 +898,7 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 						authorize();
 						const provider = await resource(ref, authorize);
 						if (provider) return provider.configure(ref, profile, authorize);
-						const changed = await catalog.configure(ref, profile, authorize);
+						const changed = await catalog.withAuthority(createAuthority(authorize)).configure(ref, profile);
 						authorize();
 						return changed.ref;
 					}),
@@ -907,7 +906,7 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 					const saved = structuredClone(ref),
 						authorize = () => check("read", saved);
 					authorize();
-					return publicSnapshot(await runtime.readConversation(saved, authorize, page), authorize);
+					return publicSnapshot(await runtime.withAuthority(createAuthority(authorize)).readConversation(saved, page), authorize);
 				},
 				preview: async (ref: ConversationRef, page?: ConversationPreviewOptions, extra?: () => void) => {
 					const saved = structuredClone(ref),
@@ -916,11 +915,11 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 							extra?.();
 						};
 					authorize();
-					return publicSnapshot(await runtime.previewConversation(saved, authorize, page), authorize);
+					return publicSnapshot(await runtime.withAuthority(createAuthority(authorize)).previewConversation(saved, page), authorize);
 				},
 				observationRevision: (ref: ConversationRef) => {
 					const saved = structuredClone(ref);
-					return runtime.observationRevision(saved, () => check("read", saved));
+					return runtime.withAuthority(createAuthority(() => check("read", saved))).observationRevision(saved);
 				},
 				readContent: async (
 					ref: ConversationRef,
@@ -935,7 +934,7 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 						extra?.();
 					};
 					authorize();
-					const chunk = await runtime.readContent(saved, original, range, authorize);
+					const chunk = await runtime.withAuthority(createAuthority(authorize)).readContent(saved, original, range);
 					authorize();
 					return frozen({ ...chunk, reference: publicReference(chunk.reference, saved) });
 				},
@@ -948,17 +947,13 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 					authorize();
 					if (!input || Object.keys(input).some((k) => !["requestId", "kind", "text"].includes(k)))
 						throw new Error("Invalid WebUI display input");
-					return runtime.writeDisplay(
-						saved,
-						{
-							namespace: catalogOptions.namespace,
-							actorId: current().id,
-							requestId: input.requestId,
-							kind: input.kind,
-							text: input.text,
-						},
-						authorize,
-					);
+					return runtime.withAuthority(createAuthority(authorize)).writeDisplay(saved, {
+						namespace: catalogOptions.namespace,
+						actorId: current().id,
+						requestId: input.requestId,
+						kind: input.kind,
+						text: input.text,
+					});
 				},
 				submit: async (ref: ConversationRef, input: PocketInput) => {
 					const saved = structuredClone(ref),
@@ -973,17 +968,14 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 						throw new Error("Invalid WebUI input fields");
 					if (provider) return provider.submit(saved, data, authorize);
 					return receiptCheck(
-						await catalog.deliver(
-							{
-								requestId: data.requestId,
-								principal: current().id,
-								source: null,
-								target: saved,
-								text: data.text,
-								mode: data.mode,
-							},
-							authorize,
-						),
+						await catalog.withAuthority(createAuthority(authorize)).deliver({
+							requestId: data.requestId,
+							principal: current().id,
+							source: null,
+							target: saved,
+							text: data.text,
+							mode: data.mode,
+						}),
 					);
 				},
 				inputReceipt: async (ref: ConversationRef, input: PocketInput) => {
@@ -1008,17 +1000,14 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 						authorize();
 						return value;
 					}
-					const value = await catalog.lookupRequest(
-						{
-							requestId: data.requestId,
-							principal: current().id,
-							source: null,
-							target: saved,
-							text: data.text,
-							mode: data.mode,
-						},
-						authorize,
-					);
+					const value = await catalog.withAuthority(createAuthority(authorize)).lookupRequest({
+						requestId: data.requestId,
+						principal: current().id,
+						source: null,
+						target: saved,
+						text: data.text,
+						mode: data.mode,
+					});
 					authorize();
 					return value === null ? null : receiptCheck(value);
 				},
@@ -1035,15 +1024,16 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 						return page;
 					}
 					const actorId = current().id;
-					const page = await catalog.history(
-						{ limit: 16, ...(cursor ? { cursor } : {}) },
-						authorize,
-						(spec) =>
-							spec.principal === actorId &&
-							spec.source === null &&
-							spec.target.sessionId === saved.sessionId &&
-							spec.target.conversationId === saved.conversationId,
-					);
+					const page = await catalog
+						.withAuthority(createAuthority(authorize))
+						.history(
+							{ limit: 16, ...(cursor ? { cursor } : {}) },
+							(spec) =>
+								spec.principal === actorId &&
+								spec.source === null &&
+								spec.target.sessionId === saved.sessionId &&
+								spec.target.conversationId === saved.conversationId,
+						);
 					authorize();
 					return frozen({
 						items: page.items.map((item) => ({
@@ -1069,7 +1059,7 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 						current();
 						check("read", value.target);
 					};
-					return receiptCheck(await catalog.wait(id, authorize, signal));
+					return receiptCheck(await catalog.withAuthority(createAuthority(authorize)).wait(id, signal));
 				},
 				withdraw: async (id: string, sessionId?: string) => {
 					if (sessionId !== undefined && sessionId !== runtime.view().sessionId) return denied();
@@ -1080,7 +1070,7 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 						current();
 						check("send", value.target);
 					};
-					return receiptCheck(await catalog.withdraw(id, authorize));
+					return receiptCheck(await catalog.withAuthority(createAuthority(authorize)).withdraw(id));
 				},
 				abort: async (ref: ConversationRef) => {
 					const saved = structuredClone(ref),
@@ -1088,7 +1078,7 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 					authorize();
 					const provider = await resource(saved, authorize);
 					if (provider) return provider.abort(saved, authorize);
-					await catalog.stop(saved, authorize);
+					await catalog.withAuthority(createAuthority(authorize)).stop(saved);
 				},
 			});
 		},

@@ -1,4 +1,5 @@
 import { DurableAdapter, type ManagedAdapterPort } from "./durable-adapter.ts";
+import { composeAuthority, verifyAuthority, MutationDenied, type Authority } from "./authority.ts";
 import { createHostWithAdapter } from "./host.ts";
 import type {
 	CatalogOptions,
@@ -77,90 +78,127 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 		throw error;
 	}
 	let closing: Promise<void> | undefined;
-	return Object.freeze({
-		root: () => root,
-		view: () => port.view(),
-		budgetPolicy: (check: () => void) => port.budgetPolicy(check),
-		changeBudget: (input: RuntimeBudgetChange, check: () => void) => port.changeBudget(input, check),
-		budgetReceipt: (identity: Pick<RuntimeBudgetChange, "actorId" | "requestId">, check: () => void) =>
-			port.budgetReceipt(identity, check),
-		budgetHistory: (query: RuntimeBudgetQuery, check: () => void) => port.budgetHistory(query, check),
-		profileChoices: () => port.profileChoices(),
-		modelChoices: () => port.modelChoices(),
-		modelAllowed: (selection: string) => port.modelAllowed(selection),
-		configuration: (ref: ConversationRef) => port.configuration(ref),
-		directoryRoots: (profiles?: readonly string[]) => port.directoryRoots(profiles),
-		conversation: attach,
-		store: (options: RuntimeStoreOptions) => port.store(options),
-		records: (options: RuntimeRecordsOptions) => port.records(options),
-		artifactHistory: (ref: ConversationRef, strategyId: string, check: () => void) =>
-			port.artifactHistory(ref, strategyId, check),
-		historicalWork: (options: import("./historical-types.ts").HistoricalWorkOptions) =>
-			port.historicalWork(options),
-		readHistoricalEntry: (
-			ref: ConversationRef,
-			input: import("./types.ts").HistoricalEntryInput,
-			check: () => void,
-		) => port.readHistoricalEntry(ref, input, check),
-		jobs: (options: RuntimeJobOptions) => port.jobs(options),
-		readConversation: (ref: ConversationRef, check: () => void, options?: ConversationReadOptions) =>
-			port.readConversation(ref, check, options),
-		observationRevision: (ref: ConversationRef, check: () => void) => port.observationRevision(ref, check),
-		prepareExecution: (ref: ConversationRef, check: () => void) => port.prepareExecution(ref, check),
-		previewConversation: (ref: ConversationRef, check: () => void, options?: ConversationPreviewOptions) =>
-			port.previewConversation(ref, check, options),
-		readContent: (
-			ref: ConversationRef,
-			reference: ConversationContentReference,
-			range: ConversationContentRange,
-			check: () => void,
-		) => port.readContent(ref, reference, range, check),
-		writeDisplay: (ref: ConversationRef, input: DisplayWrite, check: () => void) =>
-			port.writeDisplay(ref, input, check),
-		createConversation: async (spec: ConversationSpec) => {
-			const ref = await port.createConversation(spec);
-			await attach(ref);
-			return ref;
-		},
-		catalog: (options: CatalogOptions): RuntimeCatalog => {
-			const catalog = port.catalog(options);
-			return Object.freeze({
-				...catalog,
-				configureAgent: async (
-					ref: ConversationRef,
-					change: ConversationConfigurationChange,
-					check: () => void,
-					request?: CatalogConfigurationIdentity,
-				) => {
-					const member = await catalog.configureAgent(ref, change, check, request);
-					await attach(member.ref);
-					return member;
-				},
-				configure: async (
-					ref: ConversationRef,
-					profile: string,
-					check: () => void,
-					request?: CatalogConfigurationIdentity,
-				) => {
-					const member = await catalog.configure(ref, profile, check, request);
-					await attach(member.ref);
-					return member;
-				},
-				enroll: async (specs: readonly CatalogEnroll[], check: () => void) => {
-					const members = await catalog.enroll(specs, check);
-					for (const member of members) await attach(member.ref);
-					check();
-					return members;
-				},
-			});
-		},
-		waitForIdle: () => port.waitForIdle(),
-		close: () =>
-			(closing ??= (async () => {
-				const results = await Promise.allSettled([...hosts.values()].map(({ host }) => host.dispose()));
-				await port.close();
-				const failure = results.find((result) => result.status === "rejected");
-				if (failure?.status === "rejected") throw failure.reason;
-			})()),
-	});
+	const close = () =>
+		(closing ??= (async () => {
+			const results = await Promise.allSettled([...hosts.values()].map(({ host }) => host.dispose()));
+			await port.close();
+			const failure = results.find((result) => result.status === "rejected");
+			if (failure?.status === "rejected") throw failure.reason;
+		})());
+
+	function wrapCatalog(base: RuntimeCatalog, bound?: Authority): RuntimeCatalog {
+		const scoped = bound ? base.withAuthority(bound) : base;
+		return Object.freeze({
+			...scoped,
+			withAuthority: (next: Authority) => wrapCatalog(base, composeAuthority(bound, next)),
+			configureAgent: async (
+				ref: ConversationRef,
+				change: ConversationConfigurationChange,
+				request?: CatalogConfigurationIdentity,
+				signal?: AbortSignal,
+			) => {
+				const member = await scoped.configureAgent(ref, change, request, signal);
+				await attach(member.ref);
+				return member;
+			},
+			configure: async (
+				ref: ConversationRef,
+				profile: string,
+				request?: CatalogConfigurationIdentity,
+				signal?: AbortSignal,
+			) => {
+				const member = await scoped.configure(ref, profile, request, signal);
+				await attach(member.ref);
+				return member;
+			},
+			enroll: async (specs: readonly CatalogEnroll[], signal?: AbortSignal) => {
+				const members = await scoped.enroll(specs, signal);
+				for (const member of members) await attach(member.ref);
+				try {
+					verifyAuthority(bound, signal);
+				} catch (error) {
+					throw new MutationDenied(error instanceof Error ? error.message : String(error));
+				}
+				return members;
+			},
+		});
+	}
+
+	function createFacade(bound?: Authority): Runtime {
+		const effective = (signal?: AbortSignal) => (signal ? composeAuthority(bound, signal) : bound);
+		return Object.freeze({
+			withAuthority: (next: Authority) => createFacade(composeAuthority(bound, next)),
+			root: () => root,
+			view: () => port.view(),
+			budgetPolicy: (signal?: AbortSignal) => port.budgetPolicy(effective(signal)),
+			changeBudget: (input: RuntimeBudgetChange, signal?: AbortSignal) =>
+				port.changeBudget(input, effective(signal)),
+			budgetReceipt: (identity: Pick<RuntimeBudgetChange, "actorId" | "requestId">, signal?: AbortSignal) =>
+				port.budgetReceipt(identity, effective(signal)),
+			budgetHistory: (query: RuntimeBudgetQuery, signal?: AbortSignal) =>
+				port.budgetHistory(query, effective(signal)),
+			profileChoices: () => port.profileChoices(),
+			modelChoices: () => port.modelChoices(),
+			modelAllowed: (selection: string) => port.modelAllowed(selection),
+			configuration: (ref: ConversationRef) => port.configuration(ref),
+			directoryRoots: (profiles?: readonly string[]) => port.directoryRoots(profiles),
+			conversation: attach,
+			store: (storeOptions: RuntimeStoreOptions) => {
+				const s = port.store(storeOptions);
+				return bound ? s.withAuthority(bound) : s;
+			},
+			records: (recordsOptions: RuntimeRecordsOptions) => {
+				const r = port.records(recordsOptions);
+				return bound ? r.withAuthority(bound) : r;
+			},
+			artifactHistory: (ref: ConversationRef, strategyId: string, signal?: AbortSignal) =>
+				port.artifactHistory(ref, strategyId, effective(signal)),
+			historicalWork: (workOptions: import("./historical-types.ts").HistoricalWorkOptions) => {
+				const h = port.historicalWork(workOptions);
+				return bound ? h.withAuthority(bound) : h;
+			},
+			readHistoricalEntry: (
+				ref: ConversationRef,
+				input: import("./types.ts").HistoricalEntryInput,
+				signal?: AbortSignal,
+			) => port.readHistoricalEntry(ref, input, effective(signal)),
+			jobs: (jobOptions: RuntimeJobOptions) => {
+				const j = port.jobs(jobOptions);
+				return bound ? j.withAuthority(bound) : j;
+			},
+			readConversation: (
+				ref: ConversationRef,
+				readOptions?: ConversationReadOptions,
+				signal?: AbortSignal,
+			) => port.readConversation(ref, readOptions, effective(signal)),
+			observationRevision: (ref: ConversationRef, signal?: AbortSignal) =>
+				port.observationRevision(ref, effective(signal)),
+			prepareExecution: (ref: ConversationRef, signal?: AbortSignal) =>
+				port.prepareExecution(ref, effective(signal)),
+			previewConversation: (
+				ref: ConversationRef,
+				previewOptions?: ConversationPreviewOptions,
+				signal?: AbortSignal,
+			) => port.previewConversation(ref, previewOptions, effective(signal)),
+			readContent: (
+				ref: ConversationRef,
+				reference: ConversationContentReference,
+				range: ConversationContentRange,
+				signal?: AbortSignal,
+			) => port.readContent(ref, reference, range, effective(signal)),
+			writeDisplay: (ref: ConversationRef, input: DisplayWrite, signal?: AbortSignal) =>
+				port.writeDisplay(ref, input, effective(signal)),
+			createConversation: async (spec: ConversationSpec) => {
+				const ref = await port.createConversation(spec);
+				await attach(ref);
+				return ref;
+			},
+			catalog: (catalogOptions: CatalogOptions): RuntimeCatalog =>
+				wrapCatalog(port.catalog(catalogOptions), bound),
+			waitForIdle: () => port.waitForIdle(),
+			close,
+		});
+	}
+
+	return createFacade();
 }

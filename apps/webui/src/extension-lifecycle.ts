@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { JsonObject, Runtime, RuntimeRecordsCommit } from "@pakka/agent";
+import { createAuthority, type JsonObject, type Runtime, type RuntimeRecordsCommit } from "@pakka/agent";
 import type { PocketAuthority, PocketPeople } from "@pakka/server/pocket";
 import { extensionId, frozen, isRecord } from "@pakka/protocol/extensions";
 import type {
@@ -126,16 +126,16 @@ export async function createFacetLifecycle(options: FacetLifecycleOptions) {
 	async function commit(input: Omit<RuntimeRecordsCommit, "requestId">, check: () => void) {
 		const requestId = "facet-journal:" + randomUUID();
 		try {
-			await records.commit({ ...input, requestId }, check);
+			await records.withAuthority(createAuthority(check)).commit({ ...input, requestId });
 		} catch (error) {
 			// A lost/post-commit response must not be mistaken for a missing write. This is read-only reconciliation.
-			if (await records.receipt(requestId, owned)) return;
+			if (await records.withAuthority(createAuthority(owned)).receipt(requestId)) return;
 			throw error;
 		}
 	}
 	async function saved(entry: AcceptedFacet, check: () => void) {
 		const key = stateKey(entry.view.manifest.id, entry.view.facet),
-			row = await records.get(key, check);
+			row = await records.withAuthority(createAuthority(check)).get(key);
 		return {
 			key,
 			version: row.version,
@@ -144,7 +144,7 @@ export async function createFacetLifecycle(options: FacetLifecycleOptions) {
 	}
 	async function original(actorId: string, requestId: string, check: () => void) {
 		const key = controlKey(actorId, requestId),
-			row = await records.get(key, check);
+			row = await records.withAuthority(createAuthority(check)).get(key);
 		const value = row.data ? decodeControlReceipt(row.data) : null;
 		if (value && (value.actorId !== actorId || value.requestId !== requestId))
 			throw Error("Foreign control receipt");

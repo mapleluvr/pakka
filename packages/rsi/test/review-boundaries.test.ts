@@ -60,9 +60,9 @@ test("RSI final mutation publication preserves committed receipts as unknown aft
 		const runtime = {
 			...m.runtime,
 			records(options: Parameters<typeof m.runtime.records>[0]) {
-				const native = m.runtime.records(options);
-				return {
+				const wrap = (native: ReturnType<typeof m.runtime.records>): ReturnType<typeof m.runtime.records> => ({
 					...native,
+					withAuthority: (authority) => wrap(native.withAuthority(authority)),
 					async commit(...args: Parameters<typeof native.commit>) {
 						const result = await native.commit(...args);
 						if (armed) {
@@ -74,7 +74,8 @@ test("RSI final mutation publication preserves committed receipts as unknown aft
 						}
 						return result;
 					},
-				};
+				});
+				return wrap(m.runtime.records(options));
 			},
 		};
 		const client = (await createTicketService({ runtime, namespace: "publication-rsi" })).connect({
@@ -129,9 +130,9 @@ test("RSI receipt publication checks the ticket read right, not the former execu
 		const runtime = {
 			...m.runtime,
 			records(options: Parameters<typeof m.runtime.records>[0]) {
-				const native = m.runtime.records(options);
-				return {
+				const wrap = (native: ReturnType<typeof m.runtime.records>): ReturnType<typeof m.runtime.records> => ({
 					...native,
+					withAuthority: (authority) => wrap(native.withAuthority(authority)),
 					async commit(...args: Parameters<typeof native.commit>) {
 						const result = await native.commit(...args);
 						if (armed) {
@@ -143,7 +144,8 @@ test("RSI receipt publication checks the ticket read right, not the former execu
 						}
 						return result;
 					},
-				};
+				});
+				return wrap(m.runtime.records(options));
 			},
 		};
 		const service = await createTicketService({ runtime, namespace: "receipt-object-authority" });
@@ -325,9 +327,9 @@ test("RSI post-commit receipt cannot publish a head snapshot after assignment re
 		const runtime = {
 			...m.runtime,
 			records(options: Parameters<typeof m.runtime.records>[0]) {
-				const native = m.runtime.records(options);
-				return {
+				const wrap = (native: ReturnType<typeof m.runtime.records>): ReturnType<typeof m.runtime.records> => ({
 					...native,
+					withAuthority: (authority) => wrap(native.withAuthority(authority)),
 					async commit(...args: Parameters<typeof native.commit>) {
 						const result = await native.commit(...args);
 						if (armed && args[0].append.some((item) => item.data.kind === "state-changed")) committed = true;
@@ -342,7 +344,8 @@ test("RSI post-commit receipt cannot publish a head snapshot after assignment re
 						}
 						return result;
 					},
-				};
+				});
+				return wrap(m.runtime.records(options));
 			},
 		};
 		const namespace = "receipt-head-snapshot";
@@ -470,9 +473,9 @@ test("A-6: assignment revoked during later list item cannot publish first summar
 		const runtime = {
 			...m.runtime,
 			records: (options: Parameters<typeof m.runtime.records>[0]) => {
-				const native = m.runtime.records(options);
-				return {
+				const wrap = (native: ReturnType<typeof m.runtime.records>): ReturnType<typeof m.runtime.records> => ({
 					...native,
+					withAuthority: (authority) => wrap(native.withAuthority(authority)),
 					get: async (...args: Parameters<typeof native.get>) => {
 						if (intercept && args[0] === "ticket:" + secondId && !firstSeen) {
 							firstSeen = true;
@@ -481,7 +484,8 @@ test("A-6: assignment revoked during later list item cannot publish first summar
 						}
 						return native.get(...args);
 					},
-				};
+				});
+				return wrap(m.runtime.records(options));
 			},
 		};
 		const manager = (
@@ -543,9 +547,9 @@ test("A-2: same clock and duplicate recovery must enter admission once", { timeo
 		const runtime = {
 			...m.runtime,
 			records: (options: Parameters<typeof m.runtime.records>[0]) => {
-				const native = m.runtime.records(options);
-				return {
+				const wrap = (native: ReturnType<typeof m.runtime.records>): ReturnType<typeof m.runtime.records> => ({
 					...native,
+					withAuthority: (authority) => wrap(native.withAuthority(authority)),
 					commit: async (...args: Parameters<typeof native.commit>) => {
 						const sending = args[0].writes.some((w) => w.data.stage === "dispatching");
 						if (blockInitial && sending) {
@@ -560,7 +564,8 @@ test("A-2: same clock and duplicate recovery must enter admission once", { timeo
 						}
 						return native.commit(...args);
 					},
-				};
+				});
+				return wrap(m.runtime.records(options));
 			},
 		};
 		const mas = await createMas({ runtime: m.runtime, namespace: "review-mas", maxPending: 4 });

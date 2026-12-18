@@ -30,15 +30,15 @@ test("WebUI jobs: unapproved programs and extra authority/configuration fields a
 				payload: {},
 			};
 		await assert.rejects(
-			port.start({ ...spec, definition: "unknown" }, () => {}),
+			port.start({ ...spec, definition: "unknown" }),
 			/unapproved/i,
 		);
 		await assert.rejects(
-			port.start({ ...spec, ...{ endpoint: "PRIVATE-CONFIG-CANARY" } }, () => {}),
+			port.start({ ...spec, ...{ endpoint: "PRIVATE-CONFIG-CANARY" } }),
 			/invalid|unknown|field/i,
 		);
 		await assert.rejects(
-			port.start({ ...spec, payload: { function: () => 1 } } as never, () => {}),
+			port.start({ ...spec, payload: { function: () => 1 } } as never),
 			/JSON|clone|data/i,
 		);
 		assert.equal(executions, 0);
@@ -74,22 +74,22 @@ test("WebUI jobs: concurrent retries share one native execution and options conf
 				definition: "approved",
 				payload: {},
 			};
-		const receipts = await Promise.all(Array.from({ length: 8 }, () => port.start(spec, () => {})));
+		const receipts = await Promise.all(Array.from({ length: 8 }, () => port.start(spec)));
 		assert.equal(new Set(receipts.map((r) => r.id)).size, 1);
-		const done = await port.wait(receipts[0]!.id, () => {});
+		const done = await port.wait(receipts[0]!.id);
 		assert.equal(done.state, "done");
 		assert.equal(executions, 1);
 		await assert.rejects(
-			port.start({ ...spec, requestId: "two" }, () => {}),
+			port.start({ ...spec, requestId: "two" }),
 			/capacity/i,
 		);
 		assert.equal(executions, 1);
 		await assert.rejects(
-			m.runtime.jobs({ ...options, maxJobs: 2 }).receipt(done.id, () => {}),
+			m.runtime.jobs({ ...options, maxJobs: 2 }).receipt(done.id),
 			/conflict/i,
 		);
 		assert.equal(m.runtime.view().phase, "ready");
-		assert.equal((await port.receipt(done.id, () => {})).state, "done");
+		assert.equal((await port.receipt(done.id)).state, "done");
 		assert.equal(m.f.requests.length, 0);
 	} finally {
 		await m.close();

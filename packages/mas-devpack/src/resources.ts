@@ -1,4 +1,10 @@
-import type { ConversationRef, DeliveryReceipt, Runtime, CatalogConfigurationReceipt } from "@pakka/agent";
+import {
+	createAuthority,
+	type ConversationRef,
+	type DeliveryReceipt,
+	type Runtime,
+	type CatalogConfigurationReceipt,
+} from "@pakka/agent";
 import type { Mas } from "@pakka/mas";
 import type { PocketConversationSource, PocketInputReceipt, PocketPeople } from "@pakka/server/pocket";
 import type { createMasWorkbench } from "./workbench.ts";
@@ -67,7 +73,7 @@ export function masConversations(options: {
 					return client().canConfigure(ref);
 				},
 				async ownsReceipt(id: string) {
-					const value = await options.mas.lookupReceipt(id, current);
+					const value = await options.mas.withAuthority(createAuthority(current)).lookupReceipt(id);
 					return !!value && value.source === null && value.principal === options.people.current(actor).id;
 				},
 				async configure(ref, profile, guard) {
@@ -107,7 +113,7 @@ export function masConversations(options: {
 							source: null,
 							grants: ["send"],
 						})
-						.withAuthority(authorize)
+						.withAuthority(createAuthority(authorize))
 						.lookup(saved, original);
 					authorize();
 					return value === null ? null : inputReceipt(value);
@@ -122,15 +128,16 @@ export function masConversations(options: {
 					};
 					authorize();
 					await client(authorize).inspect(saved);
-					const page = await options.mas.history(
-						{ limit: 16, ...(cursor ? { cursor } : {}) },
-						authorize,
-						(spec) =>
-							spec.principal === personId &&
-							spec.source === null &&
-							spec.target.sessionId === saved.sessionId &&
-							spec.target.conversationId === saved.conversationId,
-					);
+					const page = await options.mas
+						.withAuthority(createAuthority(authorize))
+						.history(
+							{ limit: 16, ...(cursor ? { cursor } : {}) },
+							(spec) =>
+								spec.principal === personId &&
+								spec.source === null &&
+								spec.target.sessionId === saved.sessionId &&
+								spec.target.conversationId === saved.conversationId,
+						);
 					authorize();
 					return Object.freeze({
 						items: Object.freeze(

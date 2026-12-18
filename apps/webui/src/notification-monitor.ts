@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Runtime } from "@pakka/agent";
+import { createAuthority, type Runtime } from "@pakka/agent";
 import type { PocketNotifications } from "@pakka/server/pocket";
 
 /** Passive native completion observation. A stable committed entry supplies the event identity; no input replay. */
@@ -18,9 +18,10 @@ export async function observeNotifications(runtime: Runtime, notifications: Pock
 			if (closed) return;
 			try {
 				const key = JSON.stringify([ref.conversationId, ref.incarnation]);
-				const revision = runtime.observationRevision(ref, check);
+				const scoped = runtime.withAuthority(createAuthority(check));
+				const revision = scoped.observationRevision(ref);
 				if (!seed && revisions.get(key) === revision) continue;
-				const snapshot = await runtime.previewConversation(ref, check, { limit: 32, maxBytes: 128 * 1024 });
+				const snapshot = await scoped.previewConversation(ref, { limit: 32, maxBytes: 128 * 1024 });
 				revisions.set(key, revision);
 				for (const entry of snapshot.entries) {
 					const identity = createHash("sha256")

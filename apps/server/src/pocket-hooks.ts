@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import type { ConversationRef, JsonObject, JsonValue, Runtime } from "@pakka/agent";
+import { createAuthority, type ConversationRef, type JsonObject, type JsonValue, type Runtime } from "@pakka/agent";
 import type { PocketAuthority, PocketPeople, PocketPerson } from "./pocket-people.ts";
 import type { PocketInputReceipt, PocketWorkspace } from "./pocket-workspace.ts";
 
@@ -506,10 +506,14 @@ async function openHooks(
 		ready();
 		check();
 		try {
-			await store.compareAndSet(version, native(state), () => {
-				ready();
-				check();
-			});
+			await store
+				.withAuthority(
+					createAuthority(() => {
+						ready();
+						check();
+					}),
+				)
+				.compareAndSet(version, native(state));
 			current = state;
 		} catch (error) {
 			try {

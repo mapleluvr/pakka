@@ -1,13 +1,16 @@
 import { createHash } from "node:crypto";
-import type {
-	ConversationRef,
-	JsonObject,
-	Runtime,
-	RuntimeCatalog,
-	RuntimeContextSource,
-	RuntimeRecords,
+import {
+	createAuthority,
+	RecordsRequestRefusedError,
+	verifyAuthority,
+	type Authority,
+	type ConversationRef,
+	type JsonObject,
+	type Runtime,
+	type RuntimeCatalog,
+	type RuntimeContextSource,
+	type RuntimeRecords,
 } from "@pakka/agent";
-import { RecordsRequestRefusedError } from "@pakka/agent";
 import { MasRequestDenied } from "./errors.ts";
 import type { Admission, MasInformReceipt, MasInformSpec } from "./types.ts";
 
@@ -62,7 +65,7 @@ export interface MasInformBinding {
 		source: ConversationRef | null,
 		target: ConversationRef,
 		input: MasInformSpec,
-		check: () => void,
+		authority: Authority,
 		admit: (request: Admission) => Promise<boolean>,
 	): Promise<MasInformReceipt>;
 	lookup(
@@ -70,7 +73,7 @@ export interface MasInformBinding {
 		source: ConversationRef | null,
 		target: ConversationRef,
 		input: MasInformSpec,
-		check: () => void,
+		authority: Authority,
 	): Promise<MasInformReceipt | null>;
 }
 
@@ -222,14 +225,15 @@ async function readInformCapacity(
 	records: RuntimeRecords,
 	namespace: string,
 	maxInforms: number,
-	check: () => void,
+	authority: Authority,
 ) {
-	const record = await records.get("inform.capacity", check),
-		revision = await records.revision("inform", check),
+	const scoped = records.withAuthority(authority),
+		record = await scoped.get("inform.capacity"),
+		revision = await scoped.revision("inform"),
 		capacity = record.data
 			? decodeCapacity(record.data, namespace, maxInforms)
 			: { kind: "mas-inform-capacity" as const, version: 1 as const, namespace, maxInforms, count: 0 };
-	check();
+	verifyAuthority(authority);
 	if (revision !== capacity.count) throw new Error("MAS inform stream and durable capacity index disagree");
 	return { record, capacity };
 }
@@ -266,21 +270,25 @@ function render(state: ContextState, input: Parameters<RuntimeContextSource["ren
 		const readiness = await catalog.readiness(input.target);
 		check();
 		if (readiness.phase !== "ready") return { text: null, check };
+		const authority = createAuthority({ ...(input.signal ? { signal: input.signal } : {}), verify: check }),
+			scopedRecords = records.withAuthority(authority);
 		const { record: capacityRecord, capacity: decoded } = await readInformCapacity(
-			records,
+			scopedRecords,
 			state.namespace,
 			state.maxInforms,
-			check,
+			authority,
 		);
 		if (!capacityRecord.data && decoded.count !== 0) throw new Error("MAS inform capacity record is missing");
 		if (decoded.count === 0) return { text: null, check };
 		const selected: InformRow[] = [];
 		let cursor: string | undefined;
 		while (selected.length < state.maxContextMessages) {
-			const page = await records.page(
-				{ stream: "inform", ...(cursor ? { cursor } : {}), limit: 64, maxBytes: 1024 * 1024 },
-				check,
-			);
+			const page = await scopedRecords.page({
+				stream: "inform",
+				...(cursor ? { cursor } : {}),
+				limit: 64,
+				maxBytes: 1024 * 1024,
+			});
 			check();
 			for (const item of page.items) {
 				const id = item.data.id;
@@ -382,14 +390,14 @@ export function bindMasInformContext(
 	const { namespace, maxInforms } = state;
 	const idFor = (principal: string, source: ConversationRef | null, requestId: string) =>
 		hash(["mas-inform-v1", namespace, principal, source?.incarnation ?? null, requestId]);
-	const checkTarget = async (source: ConversationRef | null, target: ConversationRef, check: () => void) => {
-		const snapshot = await input.catalog.snapshot();
-		check();
+	const checkTarget = async (source: ConversationRef | null, target: ConversationRef, authority: Authority) => {
+		const snapshot = await input.catalog.withAuthority(authority).snapshot();
+		verifyAuthority(authority);
 		const to = snapshot.members.find((member) => sameRef(member.ref, target));
 		if (!to || to.data.phase !== "active" || !state.profiles.includes(target.profile))
 			throw new MasRequestDenied("Inform recipient is inactive or not approved for passive context");
 		const targetReadiness = await input.catalog.readiness(to.ref);
-		check();
+		verifyAuthority(authority);
 		if (targetReadiness.phase !== "ready")
 			throw new MasRequestDenied("Inform recipient native readiness is not active");
 		if (typeof to.data.owner !== "string") throw new Error("MAS inform recipient owner is invalid");
@@ -397,7 +405,7 @@ export function bindMasInformContext(
 			const from = snapshot.members.find((member) => sameRef(member.ref, source));
 			if (!from || from.data.phase !== "active") throw new MasRequestDenied("Inform source is inactive");
 			const sourceReadiness = await input.catalog.readiness(from.ref);
-			check();
+			verifyAuthority(authority);
 			if (sourceReadiness.phase !== "ready")
 				throw new MasRequestDenied("Inform source native readiness is not active");
 		}
@@ -415,18 +423,19 @@ export function bindMasInformContext(
 			source: ConversationRef | null,
 			target: ConversationRef,
 			rawInput: MasInformSpec,
-			check: () => void,
+			authority: Authority,
 			admit: (request: Admission) => Promise<boolean>,
 		) => {
 			if (!identity(principal) || !validInform(rawInput))
 				throw new MasRequestDenied("Invalid MAS inform payload");
 			const spec = freeze({ requestId: rawInput.requestId, text: rawInput.text }),
 				id = idFor(principal, source, spec.requestId),
-				key = "inform." + id;
-			check();
-			const recipient = await checkTarget(source, target, check),
-				initial = await input.records.get(key, check),
-				initialIndex = await readInformCapacity(input.records, namespace, maxInforms, check);
+				key = "inform." + id,
+				scopedRecords = input.records.withAuthority(authority);
+			verifyAuthority(authority);
+			const recipient = await checkTarget(source, target, authority),
+				initial = await scopedRecords.get(key),
+				initialIndex = await readInformCapacity(scopedRecords, namespace, maxInforms, authority);
 			if (initial.data) {
 				if (initialIndex.capacity.count === 0)
 					throw new Error("MAS inform record exists without its capacity index");
@@ -444,13 +453,13 @@ export function bindMasInformContext(
 			if (initialIndex.capacity.count >= maxInforms)
 				throw new MasRequestDenied("MAS inform capacity exhausted");
 			const accepted = await admit({ principal, source, target: recipient, intent: "inform", input: spec });
-			check();
+			verifyAuthority(authority);
 			if (!accepted) throw new MasRequestDenied("Recipient admission denied");
-			await checkTarget(source, target, check);
+			await checkTarget(source, target, authority);
 			for (let attempt = 0; attempt < 12; attempt++) {
-				check();
-				const saved = await input.records.get(key, check),
-					index = await readInformCapacity(input.records, namespace, maxInforms, check);
+				verifyAuthority(authority);
+				const saved = await scopedRecords.get(key),
+					index = await readInformCapacity(scopedRecords, namespace, maxInforms, authority);
 				if (saved.data) {
 					if (index.capacity.count === 0)
 						throw new Error("MAS inform record exists without its capacity index");
@@ -492,24 +501,21 @@ export function bindMasInformContext(
 				};
 				try {
 					input.revision.bumpInform();
-					await input.records.commit(
-						{
-							requestId: "inform-save." + id,
-							reads: [
-								{ key, version: saved.version },
-								{ key: "inform.capacity", version: capacityRecord.version },
-							],
-							writes: [
-								{ key, data: informData(committed) },
-								{
-									key: "inform.capacity",
-									data: { ...capacity, count: capacity.count + 1 },
-								},
-							],
-							append: [{ stream: "inform", data: informData(committed) }],
-						},
-						check,
-					);
+					await scopedRecords.commit({
+						requestId: "inform-save." + id,
+						reads: [
+							{ key, version: saved.version },
+							{ key: "inform.capacity", version: capacityRecord.version },
+						],
+						writes: [
+							{ key, data: informData(committed) },
+							{
+								key: "inform.capacity",
+								data: { ...capacity, count: capacity.count + 1 },
+							},
+						],
+						append: [{ stream: "inform", data: informData(committed) }],
+					});
 					return receipt(committed);
 				} catch (error) {
 					if (error instanceof RecordsRequestRefusedError && error.code === "conflict") continue;
@@ -525,16 +531,17 @@ export function bindMasInformContext(
 			source: ConversationRef | null,
 			target: ConversationRef,
 			rawInput: MasInformSpec,
-			check: () => void,
+			authority: Authority,
 		) => {
 			if (!identity(principal) || !validInform(rawInput))
 				throw new MasRequestDenied("Invalid MAS inform lookup");
-			check();
-			await checkTarget(source, target, check);
+			verifyAuthority(authority);
+			await checkTarget(source, target, authority);
 			const id = idFor(principal, source, rawInput.requestId),
-				saved = await input.records.get("inform." + id, check),
-				index = await readInformCapacity(input.records, namespace, maxInforms, check);
-			check();
+				scopedRecords = input.records.withAuthority(authority),
+				saved = await scopedRecords.get("inform." + id),
+				index = await readInformCapacity(scopedRecords, namespace, maxInforms, authority);
+			verifyAuthority(authority);
 			if (!saved.data) return null;
 			if (index.capacity.count === 0) throw new Error("MAS inform record exists without its capacity index");
 			const row = decodeInform(saved.data, id);

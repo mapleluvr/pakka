@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { createRuntime } from "../src/index.ts";
+import { createRuntime, createAuthority } from "../src/index.ts";
 import { runtimeFixture } from "./runtime-fixture.ts";
 import { readNativeDocument } from "./native-storage.ts";
 
@@ -10,9 +10,9 @@ test("delivery history: a legacy retention setting does not limit completed work
 	const m = await runtimeFixture();
 	try {
 		const catalog = m.runtime.catalog({ namespace: "long-lived", maxDeliveries: 2, maxPending: 2 });
-		const [member] = await catalog.enroll([{ key: "worker", data: { phase: "active" } }], allow);
+		const [member] = await catalog.withAuthority(createAuthority(allow)).enroll([{ key: "worker", data: { phase: "active" } }]);
 		for (let n = 0; n < 3; n++) {
-			const receipt = await catalog.deliver(
+			const receipt = await catalog.withAuthority(createAuthority(allow)).deliver(
 				{
 					requestId: `input-${n}`,
 					principal: "owner",
@@ -21,9 +21,9 @@ test("delivery history: a legacy retention setting does not limit completed work
 					text: `input ${n}`,
 					mode: "prompt",
 				},
-				allow,
+				
 			);
-			assert.equal((await catalog.wait(receipt.id, allow)).status, "done");
+			assert.equal((await catalog.withAuthority(createAuthority(allow)).wait(receipt.id)).status, "done");
 		}
 		assert.equal(m.f.requests.length, 3);
 	} finally {
@@ -43,12 +43,12 @@ test(
 		try {
 			const options = { namespace: "long-running", maxDeliveries: 512, maxPending: 2 };
 			const catalog = m.runtime.catalog(options);
-			const members = await catalog.enroll(
+			const members = await catalog.withAuthority(createAuthority(allow)).enroll(
 				[
 					{ key: "a", data: { phase: "active" } },
 					{ key: "b", data: { phase: "active" } },
 				],
-				allow,
+				
 			);
 			const firstSpec = {
 				requestId: "input-0",
@@ -66,9 +66,9 @@ test(
 					target: members[n % 2]!.ref,
 					text: `input ${n}`,
 				};
-				const receipt = await catalog.deliver(spec, allow);
+				const receipt = await catalog.withAuthority(createAuthority(allow)).deliver(spec);
 				ids.push(receipt.id);
-				assert.equal((await catalog.wait(receipt.id, allow)).status, "done");
+				assert.equal((await catalog.withAuthority(createAuthority(allow)).wait(receipt.id)).status, "done");
 			}
 			assert.equal(m.f.requests.length, 520);
 			const session = m.runtime.view();
@@ -86,9 +86,9 @@ test(
 					archived.value.record.id,
 				ids[0],
 			);
-			const scoped = await catalog.history(
+			const scoped = await catalog.withAuthority(createAuthority(allow)).history(
 				{ limit: 2 },
-				allow,
+				
 				(spec) => spec.target.conversationId === members[0]!.ref.conversationId,
 			);
 			assert.deepEqual(
@@ -96,9 +96,9 @@ test(
 				[ids[518], ids[516]],
 			);
 			await assert.rejects(
-				catalog.history(
+				catalog.withAuthority(createAuthority(allow)).history(
 					{ cursor: ids[519] },
-					allow,
+					
 					(spec) => spec.target.conversationId === members[0]!.ref.conversationId,
 				),
 				/cursor/,
@@ -108,23 +108,23 @@ test(
 			assert.equal(reopened.view().sessionId, session.sessionId);
 			// A former storage identity parameter must not strand existing histories.
 			const restored = reopened.catalog({ ...options, maxDeliveries: 1 });
-			assert.equal((await restored.deliver(firstSpec, allow)).id, ids[0]);
-			assert.equal((await restored.lookupReceipt(ids[0]!, allow))?.status, "done");
-			await assert.rejects(restored.deliver({ ...firstSpec, text: "different" }, allow), /conflict/);
+			assert.equal((await restored.withAuthority(createAuthority(allow)).deliver(firstSpec)).id, ids[0]);
+			assert.equal((await restored.withAuthority(createAuthority(allow)).lookupReceipt(ids[0]!))?.status, "done");
+			await assert.rejects(restored.withAuthority(createAuthority(allow)).deliver({ ...firstSpec, text: "different" }), /conflict/);
 			const observed: string[] = [];
 			let cursor: string | undefined;
 			do {
-				const page = await restored.history({ limit: 64, ...(cursor ? { cursor } : {}) }, allow);
+				const page = await restored.withAuthority(createAuthority(allow)).history({ limit: 64, ...(cursor ? { cursor } : {}) });
 				observed.push(...page.items.map((item) => item.receipt.id));
 				cursor = page.nextCursor;
 			} while (cursor);
 			assert.deepEqual(observed, [...ids].reverse());
 			assert.equal(m.f.requests.length, 520);
-			const last = await restored.deliver(
+			const last = await restored.withAuthority(createAuthority(allow)).deliver(
 				{ ...firstSpec, requestId: "after-reopen", text: "continue" },
-				allow,
+				
 			);
-			assert.equal((await restored.wait(last.id, allow)).status, "done");
+			assert.equal((await restored.withAuthority(createAuthority(allow)).wait(last.id)).status, "done");
 			assert.equal(m.f.requests.length, 521);
 			assert.deepEqual(
 				await readNativeDocument(session.sessionFile, "pakka.catalog-delivery", ids[0]),

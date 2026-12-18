@@ -107,7 +107,7 @@ test("M2 MAS: activation keeps unfinished and uncertain members behind the readi
 				"a",
 				{ ...before.members[0]!.data, phase },
 				before.version,
-				() => {},
+				
 			);
 			await assert.rejects(mas.activate(), /MAS readiness barrier incomplete/);
 			assert.equal((await catalog.snapshot()).version, changed.version, phase);
@@ -292,7 +292,7 @@ test("M2 MAS: stopped source is rejected on the commit line despite a stale peer
 		const sender = mas.connect({ principal: "a", source: a!.ref, grants: ["send"] });
 		const c = m.runtime.catalog({ namespace: "crew", maxDeliveries: 16, maxPending: 3 });
 		mas.setAdmission(async () => {
-			await c.update("a", { owner: "operator", phase: "retired" }, (await c.snapshot()).version, () => {});
+			await c.update("a", { owner: "operator", phase: "retired" }, (await c.snapshot()).version);
 			return true;
 		});
 		await assert.rejects(

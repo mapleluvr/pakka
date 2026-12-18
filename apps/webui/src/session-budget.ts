@@ -1,4 +1,4 @@
-import { BudgetChangeRefusedError, type Runtime } from "@pakka/agent";
+import { BudgetChangeRefusedError, createAuthority, type Runtime } from "@pakka/agent";
 import type { PocketAuthority, PocketPeople } from "@pakka/server/pocket";
 import { matchesSessionBudgetReceipt, type WebUiCommand, type WebUiResult } from "@pakka/protocol/webui";
 import { WebUiServiceRefusal } from "./service-refusal.ts";
@@ -33,6 +33,7 @@ export async function executeSessionBudget(
 		throw new WebUiServiceRefusal("UNSUPPORTED");
 	}
 	if (runtime.view().sessionId !== command.sessionId) throw new WebUiServiceRefusal("UNSUPPORTED");
+	const scoped = runtime.withAuthority(createAuthority(check));
 	let result: WebUiResult;
 	try {
 		switch (command.op) {
@@ -40,31 +41,25 @@ export async function executeSessionBudget(
 				result = {
 					kind: "session-budget",
 					sessionId: command.sessionId,
-					policy: await runtime.budgetPolicy(check),
+					policy: await scoped.budgetPolicy(),
 				};
 				break;
 			case "session-budget.history":
 				result = {
 					kind: "session-budget-history",
 					sessionId: command.sessionId,
-					page: await runtime.budgetHistory(
-						{ limit: command.limit, beforeVersion: command.beforeVersion },
-						check,
-					),
+					page: await scoped.budgetHistory({ limit: command.limit, beforeVersion: command.beforeVersion }),
 				};
 				break;
 			case "session-budget.write":
 				result = {
 					kind: "session-budget-receipt",
 					sessionId: command.sessionId,
-					receipt: await runtime.changeBudget({ ...command.change, actorId }, check),
+					receipt: await scoped.changeBudget({ ...command.change, actorId }),
 				};
 				break;
 			case "session-budget.lookup": {
-				const receipt = await runtime.budgetReceipt(
-					{ actorId, requestId: command.original.requestId },
-					check,
-				);
+				const receipt = await scoped.budgetReceipt({ actorId, requestId: command.original.requestId });
 				if (receipt && !matchesSessionBudgetReceipt(receipt, command.original, actorId))
 					throw new WebUiServiceRefusal("CONFLICT");
 				result = { kind: "session-budget-operation", sessionId: command.sessionId, receipt };

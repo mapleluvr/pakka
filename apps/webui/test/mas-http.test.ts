@@ -153,7 +153,7 @@ test(
 			release.resolve();
 			const catalog = product.runtime.catalog({ namespace: "http.team", maxDeliveries: 32, maxPending: 8 });
 			for (const id of [receiptId, ...queued])
-				assert.equal((await catalog.wait(id, () => {})).status, "done");
+				assert.equal((await catalog.wait(id)).status, "done");
 			assert.match(JSON.stringify(m.f.requests.slice(1)), /HTTP-NATIVE-STEER/);
 			assert.match(JSON.stringify(m.f.requests.slice(1)), /HTTP-NATIVE-FOLLOWUP/);
 			const beforeAbort = m.f.requests.length;
@@ -163,11 +163,11 @@ test(
 			assert.equal(m.f.requests.length, beforeAbort + 1);
 			assert.equal((await value("abort", {}, visible.ref)).phase, "active");
 			await t.waitFor(
-				async () => assert.equal((await catalog.receipt(String(abort.id), () => {})).reason, "aborted"),
+				async () => assert.equal((await catalog.receipt(String(abort.id))).reason, "aborted"),
 				{ timeout: 5000, interval: 10 },
 			);
-			assert.equal((await catalog.receipt(String(abort.id), () => {})).status, "unanswered");
-			assert.equal((await product.runtime.readConversation(visible.ref, () => {})).live.busy, false);
+			assert.equal((await catalog.receipt(String(abort.id))).status, "unanswered");
+			assert.equal((await product.runtime.readConversation(visible.ref)).live.busy, false);
 			abortRelease.resolve();
 			const pending = await value("send", { text: "HTTP-REMOVE-UI" }, visible.ref);
 			assert.equal(typeof pending.id, "string");
@@ -186,15 +186,15 @@ test(
 				})
 			).decoded;
 			assert.ok("result" in disabled && disabled.result.kind === "control");
-			assert.equal((await catalog.receipt(String(pending.id), () => {})).status, "placed");
-			assert.equal((await product.runtime.readConversation(visible.ref, () => {})).live.busy, true);
+			assert.equal((await catalog.receipt(String(pending.id))).status, "placed");
+			assert.equal((await product.runtime.readConversation(visible.ref)).live.busy, true);
 			assert.deepEqual((await mas.view()).members, members);
 			assert.equal(m.f.requests.length, count);
 			assert.ok(!JSON.stringify(await value("view", {}, undefined, viewer)).includes("PRIVATE-TEAM-CANARY"));
 			removalRelease.resolve();
-			assert.equal((await catalog.wait(String(pending.id), () => {})).status, "done");
+			assert.equal((await catalog.wait(String(pending.id))).status, "done");
 			assert.match(
-				JSON.stringify((await product.runtime.readConversation(visible.ref, () => {})).entries),
+				JSON.stringify((await product.runtime.readConversation(visible.ref)).entries),
 				/MAS-HTTP-DONE/,
 			);
 			const original = product.runtime.view();
@@ -211,7 +211,7 @@ test(
 				(
 					await app.runtime
 						.catalog({ namespace: "http.team", maxDeliveries: 32, maxPending: 8 })
-						.receipt(String(pending.id), () => {})
+						.receipt(String(pending.id))
 				).status,
 				"done",
 			);

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import type { ConversationRef, JsonObject, Runtime, StorageMaintenance } from "@pakka/agent";
+import { createAuthority, type ConversationRef, type JsonObject, type Runtime, type StorageMaintenance } from "@pakka/agent";
 import {
 	decodePeopleChange,
 	decodePeopleReceipt,
@@ -682,7 +682,7 @@ async function openPeople(
 			if (JSON.stringify(draft) !== before) {
 				decode(draft, version + 1, sessionId);
 				try {
-					const next = await store.compareAndSet(version, draft, check);
+					const next = await store.withAuthority(createAuthority(check)).compareAndSet(version, draft);
 					state = decode(next.data, next.version, sessionId);
 					version = next.version;
 					notifyAuthority();

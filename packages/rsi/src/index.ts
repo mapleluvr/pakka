@@ -1,5 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { Runtime, ConversationRef, ToolInvocationScope } from "@pakka/agent";
+import {
+	createAuthority,
+	verifyAuthority,
+	type Runtime,
+	type ConversationRef,
+	type ToolInvocationScope,
+} from "@pakka/agent";
 import { createWorkClient } from "./work-client.ts";
 import { ticketRepository, dispatchText, payloadHash, type Row, type Draft } from "./repository.ts";
 import {
@@ -302,7 +308,11 @@ export async function createTicketService(options: TicketServiceOptions): Promis
 			if (!started) return client.refresh({ id, runId });
 			let delivery: TicketDelivery | null = null;
 			try {
-				delivery = await dispatcher!.send(started.run.route, started.input, managerAuthority);
+				delivery = await dispatcher!.send(
+					started.run.route,
+					started.input,
+					createAuthority(managerAuthority),
+				);
 				identity(delivery.id);
 				if (!["queued", "placed", "done", "unanswered", "unknown"].includes(delivery.state))
 					throw Error("Invalid delivery state");
@@ -392,7 +402,8 @@ export async function createTicketService(options: TicketServiceOptions): Promis
 						? ["changes:all"]
 						: ["changes:author:" + actorId, ...(role === "handler" ? ["changes:handler:" + actorId] : [])];
 				const revisions = [];
-				for (const stream of streams) revisions.push(await repository.records.revision(stream, current));
+				const scopedRecords = repository.records.withAuthority(createAuthority(current));
+				for (const stream of streams) revisions.push(await scopedRecords.revision(stream));
 				if (role !== current()) throw new TicketError("denied", "Observation authority changed");
 				return frozen({
 					revision: fingerprint([runtime.view().sessionId, namespace, actorId, role, revisions]),
@@ -455,18 +466,16 @@ export async function createTicketService(options: TicketServiceOptions): Promis
 					}
 				}
 				const startCursor = cursor;
+				const scopedRecords = repository.records.withAuthority(createAuthority(current));
 				for (let attempt = 0; attempt < 4; attempt++) {
 					cursor = startCursor;
-					const revision = await repository.records.revision("changes:all", current);
+					const revision = await scopedRecords.revision("changes:all");
 					const items = [];
 					let bytes = 512;
 					for (let scanned = 0; scanned < 128 && items.length < limit; scanned++) {
 						current();
 						const before = cursor;
-						const page = await repository.records.page(
-							{ stream: index, limit: 1, ...(cursor ? { cursor } : {}) },
-							current,
-						);
+						const page = await scopedRecords.page({ stream: index, limit: 1, ...(cursor ? { cursor } : {}) });
 						if (!page.items.length) {
 							cursor = null;
 							break;
@@ -494,7 +503,7 @@ export async function createTicketService(options: TicketServiceOptions): Promis
 						cursor = page.cursor;
 						if (!cursor) break;
 					}
-					if (revision !== (await repository.records.revision("changes:all", current))) continue;
+					if (revision !== (await scopedRecords.revision("changes:all"))) continue;
 					if (current() !== roleNow) throw new TicketError("denied", "Ticket query authority changed");
 					return frozen({
 						items,
@@ -645,9 +654,10 @@ export async function createTicketService(options: TicketServiceOptions): Promis
 				if (!dispatcher || run.stage === "planned") return client.get(query.id);
 				let delivery: TicketDelivery | null = null;
 				try {
+					const readAuthority = createAuthority(current);
 					delivery = run.receiptId
-						? await dispatcher.observe(run.route, run.receiptId, current)
-						: await dispatcher.lookup(run.route, await repository.input(run), current);
+						? await dispatcher.observe(run.route, run.receiptId, readAuthority)
+						: await dispatcher.lookup(run.route, await repository.input(run), readAuthority);
 					if (
 						delivery &&
 						((run.receiptId && delivery.id !== run.receiptId) ||
@@ -668,13 +678,13 @@ export async function createTicketService(options: TicketServiceOptions): Promis
 					handlers: value === "manager" ? handlers : [],
 				});
 			},
-			withAuthority: (check) =>
+			withAuthority: (authority) =>
 				connect({
 					id: actorId,
 					role,
 					check: () => {
 						actorCheck();
-						check();
+						verifyAuthority(authority);
 					},
 				}),
 		};
@@ -689,7 +699,7 @@ export async function createTicketService(options: TicketServiceOptions): Promis
 				maxPending: 1,
 			});
 			const source = structuredClone(binding.source);
-			return connect(binding.actor).withAuthority(() => catalog.checkInvocation(source, scope));
+			return connect(binding.actor).withAuthority(createAuthority(() => catalog.checkInvocation(source, scope)));
 		},
 	});
 }

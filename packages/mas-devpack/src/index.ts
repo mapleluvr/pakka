@@ -1,6 +1,7 @@
 import { telegraphInstructions, type MasTelegraphOptions } from "./telegraph.ts";
 export type { MasTelegraphOptions } from "./telegraph.ts";
-import type { HostOptions, ToolInvocationScope, ConversationRef } from "@pakka/agent";
+export { createMasWorkflow, type MasWorkflow, type MasWorkflowOptions, type MasWorkflowRole } from "./workflow.ts";
+import { createAuthority, type HostOptions, type ToolInvocationScope, type ConversationRef } from "@pakka/agent";
 import {
 	MasRequestDenied,
 	type MasClient,
@@ -159,7 +160,9 @@ export function createMasDevPack(options: MasDevPackOptions): MasDevPack {
 					const operation = Promise.resolve().then(async () => {
 						const base = await resolve(invocation);
 						check();
-						const client = base.withAuthority(check).forInvocation(invocation);
+						const client = base
+							.withAuthority(createAuthority({ signal: controller.signal, verify: check }))
+							.forInvocation(invocation);
 						check();
 						attempted = true;
 						const result = await run(client, args, controller.signal);

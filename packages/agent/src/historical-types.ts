@@ -1,3 +1,4 @@
+import type { Authority } from "./authority.ts";
 import type {
 	ArtifactHistoryReference,
 	CompresserSession,
@@ -37,22 +38,18 @@ export interface HistoricalWorkSnapshot {
 	readonly result: InferenceResult | null;
 }
 export interface HistoricalWork {
-	prepare(plan: HistoricalPlan, check: () => void): Promise<HistoricalWorkSnapshot>;
-	lookup(id: string, check: () => void): Promise<HistoricalWorkSnapshot | null>;
-	run(
-		id: string,
-		check: () => void,
-		validateCall?: InferenceCallValidator,
-		signal?: AbortSignal,
-	): Promise<HistoricalWorkSnapshot>;
-	recover(id: string, check: () => void): Promise<HistoricalWorkSnapshot>;
+	withAuthority(authority: Authority): HistoricalWork;
+	prepare(plan: HistoricalPlan, signal?: AbortSignal): Promise<HistoricalWorkSnapshot>;
+	lookup(id: string, signal?: AbortSignal): Promise<HistoricalWorkSnapshot | null>;
+	run(id: string, validateCall?: InferenceCallValidator, signal?: AbortSignal): Promise<HistoricalWorkSnapshot>;
+	recover(id: string, signal?: AbortSignal): Promise<HistoricalWorkSnapshot>;
 	/** Explicit administrative disposition; does not refund attempts or erase uncertain results. */
 	retire(
 		id: string,
 		decision: { readonly reason: string; readonly acknowledgeUnknown: boolean },
 		transaction: RuntimeRecordsCommit,
-		check: () => void,
+		signal?: AbortSignal,
 	): Promise<RuntimeRecordsReceipt>;
 	/** One business transaction adopts the exact sealed result and writes the Book + intake checkpoint. */
-	publish(id: string, transaction: RuntimeRecordsCommit, check: () => void): Promise<RuntimeRecordsReceipt>;
+	publish(id: string, transaction: RuntimeRecordsCommit, signal?: AbortSignal): Promise<RuntimeRecordsReceipt>;
 }

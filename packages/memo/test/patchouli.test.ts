@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createAuthority, verifyAuthority, type Authority } from "@pakka/agent";
 import { openMemo } from "../src/index.ts";
 async function implementation() {
 	const module = await import(new URL("../src/patchouli.ts", import.meta.url).href).catch(
@@ -14,7 +15,7 @@ async function implementation() {
 	assert.equal(typeof module.openPatchouli, "function", "Persistent librarian service is missing");
 	return module;
 }
-const owner = { id: "owner", check() {} };
+const owner = { id: "owner", authority: createAuthority() };
 async function fixture(t: import("node:test").TestContext) {
 	const mod = await implementation(),
 		dir = await mkdtemp(join(tmpdir(), "memo-patchouli-")),
@@ -35,25 +36,25 @@ async function fixture(t: import("node:test").TestContext) {
 		async idle() {
 			return true;
 		},
-		async send(input: { requestId: string; text: string }, check: () => void) {
-			check();
+		async send(input: { requestId: string; text: string }, authority: Authority) {
+			verifyAuthority(authority);
 			sends++;
 			const result = { id: "delivery-" + input.requestId, state: "done" };
 			deliveries.set(input.requestId, result);
 			if (lost) throw Error("lost response");
 			return result;
 		},
-		async lookup(input: { requestId: string; text: string }, check: () => void) {
-			check();
+		async lookup(input: { requestId: string; text: string }, authority: Authority) {
+			verifyAuthority(authority);
 			lookups++;
 			return deliveries.get(input.requestId) ?? null;
 		},
-		async observe(receiptId: string, check: () => void) {
-			check();
+		async observe(receiptId: string, authority: Authority) {
+			verifyAuthority(authority);
 			return [...deliveries.values()].find((d) => d.id === receiptId)!;
 		},
-		async cancel(_requestId: string, check: () => void) {
-			check();
+		async cancel(_requestId: string, authority: Authority) {
+			verifyAuthority(authority);
 		},
 	};
 	const options = {

@@ -208,7 +208,7 @@ test("tickets: invalid authority fields cannot create records; corrupt current r
 		await a.submit(request("second"));
 		const store = m.runtime.records({ namespace: "tickets" });
 		const key = "ticket:" + first.id,
-			saved = await store.get(key, () => {});
+			saved = await store.get(key);
 		await store.commit(
 			{
 				requestId: "corrupt",
@@ -216,12 +216,12 @@ test("tickets: invalid authority fields cannot create records; corrupt current r
 				writes: [{ key, data: { schema: 999 } }],
 				append: [],
 			},
-			() => {},
+			
 		);
 		await assert.rejects(a.get(first.id), code("unknown"));
 		const reopened = (await create({ runtime: m.runtime, namespace: "tickets" })).connect(actor("a"));
 		await assert.rejects(reopened.get(first.id), code("unknown"));
-		assert.deepEqual((await store.get(key, () => {})).data, { schema: 999 });
+		assert.deepEqual((await store.get(key)).data, { schema: 999 });
 	} finally {
 		await m.close();
 	}
@@ -265,9 +265,9 @@ test("tickets: a role downgrade during the real CAS boundary prevents manager ef
 		const runtime = {
 			...m.runtime,
 			records: (options: Parameters<typeof m.runtime.records>[0]) => {
-				const native = m.runtime.records(options);
-				return {
+				const wrap = (native: ReturnType<typeof m.runtime.records>): ReturnType<typeof m.runtime.records> => ({
 					...native,
+					withAuthority: (authority) => wrap(native.withAuthority(authority)),
 					commit: async (...args: Parameters<typeof native.commit>) => {
 						if (paused) {
 							entered.resolve();
@@ -275,7 +275,8 @@ test("tickets: a role downgrade during the real CAS boundary prevents manager ef
 						}
 						return native.commit(...args);
 					},
-				};
+				});
+				return wrap(m.runtime.records(options));
 			},
 		};
 		const service = await create({
@@ -314,15 +315,16 @@ test("tickets: a committed write whose authority ends before publication stays u
 		const runtime = {
 			...m.runtime,
 			records: (options: Parameters<typeof m.runtime.records>[0]) => {
-				const native = m.runtime.records(options);
-				return {
+				const wrap = (native: ReturnType<typeof m.runtime.records>): ReturnType<typeof m.runtime.records> => ({
 					...native,
+					withAuthority: (authority) => wrap(native.withAuthority(authority)),
 					commit: async (...args: Parameters<typeof native.commit>) => {
 						const committed = await native.commit(...args);
 						if (revokeAfterCommit) allowed = false;
 						return committed;
 					},
-				};
+				});
+				return wrap(m.runtime.records(options));
 			},
 		};
 		const service = await create({ runtime, namespace: "tickets" });

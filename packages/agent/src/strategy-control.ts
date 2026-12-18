@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
+import { createAuthority, type Authority as AuthorityToken } from "./authority.ts";
 import { ArtifactJournal, copy, freeze, hash, json, type ArtifactIntent } from "./artifact-journal.ts";
 import { NativeJournal, type JournalStorage } from "./native-journal.ts";
 import { sourceWorkPlan, type StoredSourceWork, type SourceWorkMutation } from "./source-work.ts";
@@ -69,7 +70,7 @@ interface Ports {
 		cap: number,
 		signal: AbortSignal,
 		timeoutMs: number,
-		check: () => void,
+		authority: AuthorityToken,
 		strategy: { strategyId: string; maxCalls: number },
 	): Promise<Omit<InferenceResult, "attemptId">>;
 }
@@ -744,10 +745,10 @@ export class StrategyControl {
 						return journal.append(batch.expectedVersion, batch.records, {
 							transactionId,
 							companions,
-							check: () => {
+							authority: createAuthority(() => {
 								this.#scope(scope, principal, strategyId, leaseId);
 								if (job?.requireArtifactReceipt) this.#validateAdoption(job, attemptIds);
-							},
+							}),
 						});
 					}
 					const pending = journal.append(batch.expectedVersion, batch.records, { attemptIds });
@@ -1244,7 +1245,7 @@ export class StrategyControl {
 				cap,
 				signal,
 				job.policy.timeoutMs,
-				() => this.#checkJob(job),
+				createAuthority(() => this.#checkJob(job)),
 				{ strategyId: job.strategyId, maxCalls: job.policy.maxCalls },
 			);
 		} catch {

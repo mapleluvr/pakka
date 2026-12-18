@@ -1,5 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { JsonObject, Runtime, RuntimeRecord } from "@pakka/agent";
+import {
+	composeAuthority,
+	createAuthority,
+	isAbortSignal,
+	isAuthorityHandle,
+	verifyAuthority,
+	type Authority,
+	type JsonObject,
+	type Runtime,
+	type RuntimeRecord,
+} from "@pakka/agent";
 import type { TicketClient, TicketDelivery, TicketDispatcher, TicketReport, TicketRoute } from "./types.ts";
 import { TicketError } from "./types.ts";
 import { frozen, identity, integer, route, shape } from "./validation.ts";
@@ -104,21 +114,22 @@ export async function createReportNotifier(options: {
 	readonly namespace: string;
 	readonly tickets: TicketClient;
 	readonly dispatcher: TicketDispatcher;
-	readonly check: () => void;
+	readonly authority: Authority;
 }) {
 	const { runtime, dispatcher } = options;
 	identity(options.namespace);
-	if (typeof options.check !== "function")
+	if (!isAbortSignal(options.authority) && !isAuthorityHandle(options.authority))
 		throw new TicketError("invalid", "Trusted notification authority required");
 	const actorId = options.tickets.actorId,
 		sessionId = runtime.view().sessionId;
-	const records = runtime.records({ namespace: options.namespace });
 	const check = () => {
-		options.check();
+		verifyAuthority(options.authority);
 		if (runtime.view().phase !== "ready" || runtime.view().sessionId !== sessionId)
 			throw new TicketError("unknown", "Original notification Runtime is not available");
 	};
-	const tickets = options.tickets.withAuthority(check);
+	const authority = composeAuthority(options.authority, createAuthority(check));
+	const records = runtime.records({ namespace: options.namespace }).withAuthority(authority);
+	const tickets = options.tickets.withAuthority(authority);
 	const key = (requestId: string) => "report-notice:" + digest([actorId, requestId]);
 	const unknown = () =>
 		new TicketError(
@@ -127,7 +138,7 @@ export async function createReportNotifier(options: {
 		);
 	async function read(requestId: string) {
 		check();
-		const cell = await records.get(key(requestId), check);
+		const cell = await records.get(key(requestId));
 		if (!cell.data) return null;
 		try {
 			const value = decode(cell.data);
@@ -157,16 +168,13 @@ export async function createReportNotifier(options: {
 		check();
 		try {
 			const recordKey = key(value.requestId);
-			await records.commit(
-				{
-					requestId: "report-notice-attempt:" + randomUUID(),
-					reads: [{ key: recordKey, version }],
-					writes: [{ key: recordKey, data: json(value) }],
-					append: [],
-					work: [{ key: recordKey, state: value.stage === "accepted" ? null : value.stage }],
-				},
-				check,
-			);
+			await records.commit({
+				requestId: "report-notice-attempt:" + randomUUID(),
+				reads: [{ key: recordKey, version }],
+				writes: [{ key: recordKey, data: json(value) }],
+				append: [],
+				work: [{ key: recordKey, state: value.stage === "accepted" ? null : value.stage }],
+			});
 			return true;
 		} catch (error) {
 			if (recordsRefusal(error)) {
@@ -193,7 +201,7 @@ export async function createReportNotifier(options: {
 			delivery = await dispatcher.lookup(
 				saved.value.route,
 				{ requestId: "notice-" + digest([actorId, saved.value.requestId]), text: saved.value.text },
-				check,
+				authority,
 			);
 		} catch {
 			delivery = null;
@@ -257,7 +265,7 @@ export async function createReportNotifier(options: {
 				delivery = await dispatcher.send(
 					claimed.route,
 					{ requestId: "notice-" + digest([actorId, request.requestId]), text: claimed.text },
-					check,
+					authority,
 				);
 			} catch {
 				delivery = null;

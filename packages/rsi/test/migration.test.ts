@@ -107,17 +107,17 @@ for (const interrupt of [false, true])
 				],
 			};
 			const store = m.runtime.store({ namespace: "legacy", maxBytes: 4 * 1024 * 1024 });
-			await store.compareAndSet(0, legacy, () => {});
+			await store.compareAndSet(0, legacy);
 			await assert.rejects(createTicketService({ runtime: m.runtime, namespace: "legacy" }), /migrateLegacy/);
-			assert.equal((await m.runtime.records({ namespace: "legacy" }).get("layout", () => {})).data, null);
+			assert.equal((await m.runtime.records({ namespace: "legacy" }).get("layout")).data, null);
 			if (interrupt) {
 				let once = true;
 				const runtime = {
 					...m.runtime,
 					records: (options: Parameters<typeof m.runtime.records>[0]) => {
-						const records = m.runtime.records(options);
-						return {
+						const wrap = (records: ReturnType<typeof m.runtime.records>): ReturnType<typeof m.runtime.records> => ({
 							...records,
+							withAuthority: (authority) => wrap(records.withAuthority(authority)),
 							commit: async (...args: Parameters<typeof records.commit>) => {
 								const result = await records.commit(...args);
 								if (once && args[0].requestId.includes(":revision:")) {
@@ -126,7 +126,8 @@ for (const interrupt of [false, true])
 								}
 								return result;
 							},
-						};
+						});
+						return wrap(m.runtime.records(options));
 					},
 				};
 				await assert.rejects(
@@ -134,11 +135,11 @@ for (const interrupt of [false, true])
 					/lost migration/,
 				);
 				assert.equal(
-					(await m.runtime.records({ namespace: "legacy" }).get("layout", () => {})).data?.schema,
+					(await m.runtime.records({ namespace: "legacy" }).get("layout")).data?.schema,
 					1,
 				);
 				await assert.rejects(
-					store.compareAndSet(1, legacy, () => {}),
+					store.compareAndSet(1, legacy),
 					/frozen/,
 				);
 			}

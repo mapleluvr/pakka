@@ -1,3 +1,4 @@
+import { createAuthority } from "../src/index.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
@@ -20,13 +21,13 @@ test("WebUI read: revocation during native watch cleanup prevents publishing the
 		let checks = 0,
 			revoked = false;
 		await assert.rejects(
-			m.runtime.readConversation(ref, () => {
+			m.runtime.withAuthority(createAuthority(() => {
 				if (revoked) throw new Error("revoked during cleanup");
 				if (++checks === 2)
 					queueMicrotask(() => {
 						revoked = true;
 					});
-			}),
+			})).readConversation(ref),
 			/revoked during cleanup/,
 		);
 		assert.equal(m.runtime.view().phase, "ready");
@@ -41,14 +42,14 @@ test("WebUI display: concurrent retry has one committed entry; actor and namespa
 	try {
 		const ref = m.runtime.view().conversations[0]!;
 		const attempts = await Promise.all(
-			Array.from({ length: 20 }, () => m.runtime.writeDisplay(ref, record, allow)),
+			Array.from({ length: 20 }, () => m.runtime.withAuthority(createAuthority(allow)).writeDisplay(ref, record)),
 		);
 		assert.ok(attempts.every((receipt) => receipt.entryId === attempts[0]!.entryId));
-		const actor = await m.runtime.writeDisplay(ref, { ...record, actorId: "another" }, allow);
-		const namespace = await m.runtime.writeDisplay(ref, { ...record, namespace: "another" }, allow);
+		const actor = await m.runtime.withAuthority(createAuthority(allow)).writeDisplay(ref, { ...record, actorId: "another" });
+		const namespace = await m.runtime.withAuthority(createAuthority(allow)).writeDisplay(ref, { ...record, namespace: "another" });
 		assert.notEqual(actor.entryId, attempts[0]!.entryId);
 		assert.notEqual(namespace.entryId, actor.entryId);
-		assert.equal((await m.runtime.readConversation(ref, allow)).entries.length, 3);
+		assert.equal((await m.runtime.withAuthority(createAuthority(allow)).readConversation(ref)).entries.length, 3);
 		assert.equal(m.f.requests.length, 0);
 	} finally {
 		await m.close();
@@ -81,8 +82,8 @@ test("WebUI display: chat/card writes during a real native tool do not join or r
 		const sender = m.runtime.root().connect("human", ["input.submit"]);
 		const input = await sender.submit({ key: "actual", text: "ORIGINAL-REQUESTER-INPUT" });
 		await entered.promise;
-		await m.runtime.writeDisplay(ref, { ...record, kind: "chat" }, allow);
-		const during = await m.runtime.readConversation(ref, allow);
+		await m.runtime.withAuthority(createAuthority(allow)).writeDisplay(ref, { ...record, kind: "chat" });
+		const during = await m.runtime.withAuthority(createAuthority(allow)).readConversation(ref);
 		assert.equal(during.live.busy, true);
 		assert.equal(m.f.requests.length, 1);
 		release.resolve();
@@ -92,7 +93,7 @@ test("WebUI display: chat/card writes during a real native tool do not join or r
 		assert.doesNotMatch(text(m.f.requests[1]!), /DISPLAY-PRIVATE-CANARY/);
 		assert.equal(sender.receipt(input.id)?.principal, "human");
 		assert.equal(sender.receipt(input.id)?.key, "actual");
-		assert.equal((await m.runtime.readConversation(ref, allow)).live.busy, false);
+		assert.equal((await m.runtime.withAuthority(createAuthority(allow)).readConversation(ref)).live.busy, false);
 	} finally {
 		release.resolve();
 		await m.close();
@@ -109,10 +110,10 @@ test("WebUI display: invalid shapes, oversized records and expired scope are rej
 			{ ...record, actorId: "../other" },
 			Object.assign({ ...record }, { model: [{ role: "user", content: "SNEAK" }] }),
 		]) {
-			await assert.rejects(m.runtime.writeDisplay(ref, input, allow), /Invalid/);
+			await assert.rejects(m.runtime.withAuthority(createAuthority(allow)).writeDisplay(ref, input), /Invalid/);
 		}
 		await assert.rejects(
-			m.runtime.writeDisplay({ ...ref, incarnation: "old" }, record, allow),
+			m.runtime.withAuthority(createAuthority(allow)).writeDisplay({ ...ref, incarnation: "old" }, record),
 			/reference|foreign|stale/i,
 		);
 		assert.equal(await readFile(m.runtime.view().sessionFile, "utf8"), before);

@@ -1,3 +1,4 @@
+import { createAuthority } from "@pakka/agent";
 // Regressions for review finding F1: every public MemoClient operation must act on one
 // stable snapshot of its input. All inputs go through the ordinary headless client returned by
 // service.connect(); no database handle or private module is used.
@@ -57,8 +58,8 @@ async function fixture(t: import("node:test").TestContext) {
 	});
 	service.createLibrary({ id: "mine", title: "Mine", ownerId: "mallory" });
 	service.createLibrary({ id: "victim", title: "Victim", ownerId: "alice" });
-	const alice = service.connect({ id: "alice", check() {} });
-	const mallory = service.connect({ id: "mallory", check() {} });
+	const alice = service.connect({ id: "alice", authority: createAuthority() });
+	const mallory = service.connect({ id: "mallory", authority: createAuthority() });
 	const secret = await alice.write({
 		...page("victim", "secret", "secret.md", "VICTIM CANARY"),
 		summary: "VICTIM SUMMARY",

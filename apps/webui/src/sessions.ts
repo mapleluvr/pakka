@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
+	createAuthority,
 	StoredHistoryReadRefusal,
 	type Runtime,
 	type JsonObject,
@@ -461,9 +462,9 @@ export async function createManagedSessions(options: {
 					fingerprint: digest(input),
 					status: "unknown",
 				};
-				await store.compareAndSet(saved.version, registryData([...saved.rows, row]), () =>
-					checkCreate(actor),
-				);
+				await store
+					.withAuthority(createAuthority(() => checkCreate(actor)))
+					.compareAndSet(saved.version, registryData([...saved.rows, row]));
 				const opened = await options.open({ id: row.id, cwd: row.cwd, reopen: false });
 				try {
 					remember(row, opened);
@@ -474,11 +475,12 @@ export async function createManagedSessions(options: {
 				checkCreate(actor);
 				const ready = await currentRows();
 				const confirmed = { ...row, status: "ready" as const };
-				await store.compareAndSet(
-					ready.version,
-					registryData(ready.rows.map((value) => (value.id === row.id ? confirmed : value))),
-					() => checkCreate(actor),
-				);
+				await store
+					.withAuthority(createAuthority(() => checkCreate(actor)))
+					.compareAndSet(
+						ready.version,
+						registryData(ready.rows.map((value) => (value.id === row.id ? confirmed : value))),
+					);
 				entries.get(row.id)!.published = true;
 				checkCreate(actor);
 				return publicRow(confirmed);

@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createSession, type ConversationId } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { createRuntime } from "../src/index.ts";
+import { createRuntime, createAuthority } from "../src/index.ts";
 import { runtimeFixture } from "./runtime-fixture.ts";
 
 const allow = () => {};
@@ -35,11 +35,11 @@ test("Cold observation: boot and previews mark the execution frame unloaded rath
 			"cold metadata must not pretend that the unloaded history is empty",
 		);
 		assert.equal(before.leafId, null, "an unloaded active context must not claim a known execution leaf");
-		const preview = await runtime.previewConversation(ref, allow);
+		const preview = await runtime.withAuthority(createAuthority(allow)).previewConversation(ref);
 		assert.ok(preview.entries.some((row) => row.id === String(entry.id)));
 		assert.equal(runtime.root().view().historyLoaded, false);
 		assert.equal(JSON.stringify(preview).includes("FULL-ARCHIVE"), false);
-		await runtime.prepareExecution(ref, allow);
+		await runtime.withAuthority(createAuthority(allow)).prepareExecution(ref);
 		assert.equal(runtime.root().view().historyLoaded, true);
 		assert.ok(
 			runtime
@@ -63,7 +63,7 @@ test("Cold observation: submitting explicitly materializes context and retains n
 		await m.runtime.waitForIdle();
 		assert.equal(m.runtime.root().view().historyLoaded, true);
 		assert.ok(m.f.requests.length > 0);
-		const snapshot = await m.runtime.previewConversation(m.runtime.view().conversations[0]!, allow);
+		const snapshot = await m.runtime.withAuthority(createAuthority(allow)).previewConversation(m.runtime.view().conversations[0]!);
 		assert.ok(snapshot.entries.some((entry) => entry.messages.some((message) => message.role === "user")));
 		assert.equal(snapshot.live.busy, false);
 		assert.ok(

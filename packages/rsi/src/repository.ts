@@ -1,5 +1,5 @@
 import { workKey } from "./work-repository.ts";
-import type { JsonObject, Runtime, RuntimeRecord } from "@pakka/agent";
+import { createAuthority, type JsonObject, type Runtime, type RuntimeRecord } from "@pakka/agent";
 import { createHash, randomUUID } from "node:crypto";
 import {
 	TicketError,
@@ -308,11 +308,11 @@ export async function ticketRepository(
 	legacyMaxBytes: number,
 	migrateLegacy: boolean,
 ) {
-	const records = runtime.records({ namespace }),
-		sessionId = runtime.view().sessionId;
+	const sessionId = runtime.view().sessionId;
 	const check = () => {
 		if (runtime.view().phase !== "ready") throw new TicketError("unknown", "Ticket storage is unavailable");
 	};
+	const records = runtime.records({ namespace }).withAuthority(createAuthority(check));
 	let broken = false;
 	async function verified<T>(operation: () => Promise<T>): Promise<T> {
 		if (broken) throw new TicketError("unknown", "Ticket records could not be verified");
@@ -328,7 +328,7 @@ export async function ticketRepository(
 	}
 	async function head(id: string) {
 		return verified(async () => {
-			const cell = await records.get(headKey(id), check);
+			const cell = await records.get(headKey(id));
 			if (!cell.data) return { cell, value: null };
 			const value = decodeHead(cell.data);
 			if (value.id !== id) throw Error("Wrong ticket identity");
@@ -337,7 +337,7 @@ export async function ticketRepository(
 	}
 	async function run(ticketId: string, id: string): Promise<TicketRun> {
 		return verified(async () => {
-			const cell = await records.get(runKey(ticketId, id), check);
+			const cell = await records.get(runKey(ticketId, id));
 			if (!cell.data) throw new TicketError("denied", "Run not found for this ticket");
 			const value = decodeRun(cell.data);
 			if (value.id !== id || value.ticketId !== ticketId) throw Error("Wrong run identity");
@@ -346,7 +346,7 @@ export async function ticketRepository(
 	}
 	async function lookup(actorId: string, requestId: string): Promise<StoredRequest | null> {
 		return verified(async () => {
-			const cell = await records.get(requestKey(actorId, requestId), check);
+			const cell = await records.get(requestKey(actorId, requestId));
 			if (!cell.data) return null;
 			const value = decodeRequest(cell.data);
 			if (value.actorId !== actorId || value.requestId !== requestId) throw Error("Wrong request identity");
@@ -416,7 +416,7 @@ export async function ticketRepository(
 		}
 		for (const item of runs) {
 			const key = runKey(row.id, item.id),
-				current = await records.get(key, check);
+				current = await records.get(key);
 			reads.push({ key, version: current.version });
 			writes.push({ key, data: jsonValue(item) });
 			if (!current.data) {
@@ -458,20 +458,17 @@ export async function ticketRepository(
 				? assignmentWrite(runtime.root(), namespace, row.id)
 				: () => {};
 		try {
-			await records.commit(
-				{
-					// Business requests have their own durable key; each CAS attempt must earn ownership.
-					requestId: "mutation:" + randomUUID(),
-					reads,
-					writes,
-					append,
-					work: runs.map((run) => ({
-						key: runKey(row.id, run.id),
-						state: run.state === "done" || run.state === "unanswered" ? null : run.stage + ":" + run.state,
-					})),
-				},
-				verify,
-			);
+			await records.withAuthority(createAuthority(verify)).commit({
+				// Business requests have their own durable key; each CAS attempt must earn ownership.
+				requestId: "mutation:" + randomUUID(),
+				reads,
+				writes,
+				append,
+				work: runs.map((run) => ({
+					key: runKey(row.id, run.id),
+					state: run.state === "done" || run.state === "unanswered" ? null : run.stage + ":" + run.state,
+				})),
+			});
 		} catch (error) {
 			if (recordsRefusal(error) && error.code !== "conflict")
 				throw new TicketError(error.code, error.message);
@@ -489,7 +486,7 @@ export async function ticketRepository(
 						return original;
 					}
 				}
-				const now = await records.get(headKey(row.id), check);
+				const now = await records.get(headKey(row.id));
 				if (now.version !== (saved.cell?.version ?? 0))
 					throw new TicketError("conflict", "Ticket changed; reload before editing");
 			}
@@ -519,15 +516,12 @@ export async function ticketRepository(
 				events: TicketEvent[] = [],
 				runs: TicketRun[] = [];
 			for (let count = 0; count < (query.limit ?? 32); count++) {
-				const page = await records.page(
-					{
-						stream: stream(query.id, query.kind),
-						...(cursor ? { cursor } : {}),
-						limit: 1,
-						maxBytes: 192 * 1024,
-					},
-					check,
-				);
+				const page = await records.page({
+					stream: stream(query.id, query.kind),
+					...(cursor ? { cursor } : {}),
+					limit: 1,
+					maxBytes: 192 * 1024,
+				});
 				if (!page.items.length) {
 					cursor = null;
 					break;
@@ -542,7 +536,7 @@ export async function ticketRepository(
 				} else {
 					shape(item.data, ["key"]);
 					identity(item.data.key);
-					value = decodeRevision((await records.get(item.data.key, check)).data);
+					value = decodeRevision((await records.get(item.data.key)).data);
 					if (item.data.key !== `revision:${query.id}:${value.revision}`)
 						throw Error("Revision belongs to another ticket");
 				}
@@ -585,7 +579,7 @@ export async function ticketRepository(
 		}
 		throw new TicketError("conflict", "Ticket changed while reading; read again");
 	}
-	const meta = await records.get("layout", check);
+	const meta = await records.get("layout");
 	const migrate = async () => {
 		const old = await runtime.store({ namespace, maxBytes: legacyMaxBytes }).snapshot();
 		const oldData = old.data;
@@ -593,15 +587,12 @@ export async function ticketRepository(
 		if (meta.data && meta.data.schema !== 1) throw new TicketError("unknown", "Unrecognized records layout");
 		if (old.version === 0 && Object.keys(oldData).length === 0) {
 			if (meta.data) throw new TicketError("unknown", "Migration source is missing");
-			await records.commit(
-				{
-					requestId: "layout-v2-empty",
-					reads: [{ key: "layout", version: meta.version }],
-					writes: [{ key: "layout", data: { schema: 2, sessionId } }],
-					append: [],
-				},
-				check,
-			);
+			await records.commit({
+				requestId: "layout-v2-empty",
+				reads: [{ key: "layout", version: meta.version }],
+				writes: [{ key: "layout", data: { schema: 2, sessionId } }],
+				append: [],
+			});
 			return;
 		}
 		if (!migrateLegacy)
@@ -642,40 +633,34 @@ export async function ticketRepository(
 			throw new TicketError("unknown", "Duplicate legacy record identity");
 		const marker = meta.data ? { schema: 1, sessionId, sourceHash: legacyDigest } : null;
 		if (!marker)
-			await records.commit(
-				{
-					requestId: "migration-begin:" + legacyDigest,
-					reads: [{ key: "layout", version: meta.version }],
-					writes: [{ key: "layout", data: { schema: 1, sessionId, sourceHash: legacyDigest } }],
-					append: [],
-					freezeLegacy: { expectedVersion: old.version, maxBytes: legacyMaxBytes },
-				},
-				check,
-			);
+			await records.commit({
+				requestId: "migration-begin:" + legacyDigest,
+				reads: [{ key: "layout", version: meta.version }],
+				writes: [{ key: "layout", data: { schema: 1, sessionId, sourceHash: legacyDigest } }],
+				append: [],
+				freezeLegacy: { expectedVersion: old.version, maxBytes: legacyMaxBytes },
+			});
 		const commit = async (
 			part: string,
 			reads: { key: string; version: number }[],
 			writes: { key: string; data: JsonObject }[],
 			append: { stream: string; data: JsonObject }[],
 		) => {
-			await records.commit(
-				{
-					requestId: "migration:" + legacyDigest.slice(0, 24) + ":" + part,
-					reads,
-					writes,
-					append,
-					work: writes
-						.filter((row) => row.key.startsWith("run:"))
-						.map((row) => ({
-							key: row.key,
-							state:
-								row.data.state === "done" || row.data.state === "unanswered"
-									? null
-									: String(row.data.stage) + ":" + String(row.data.state),
-						})),
-				},
-				check,
-			);
+			await records.commit({
+				requestId: "migration:" + legacyDigest.slice(0, 24) + ":" + part,
+				reads,
+				writes,
+				append,
+				work: writes
+					.filter((row) => row.key.startsWith("run:"))
+					.map((row) => ({
+						key: row.key,
+						state:
+							row.data.state === "done" || row.data.state === "unanswered"
+								? null
+								: String(row.data.stage) + ":" + String(row.data.state),
+					})),
+			});
 		};
 		for (const row of rows) {
 			const headData = {
@@ -764,16 +749,13 @@ export async function ticketRepository(
 				[],
 			);
 		}
-		const published = await records.get("layout", check);
-		await records.commit(
-			{
-				requestId: "migration-complete:" + legacyDigest,
-				reads: [{ key: "layout", version: published.version }],
-				writes: [{ key: "layout", data: { schema: 2, sessionId, migratedFrom: legacyDigest } }],
-				append: [],
-			},
-			check,
-		);
+		const published = await records.get("layout");
+		await records.commit({
+			requestId: "migration-complete:" + legacyDigest,
+			reads: [{ key: "layout", version: published.version }],
+			writes: [{ key: "layout", data: { schema: 2, sessionId, migratedFrom: legacyDigest } }],
+			append: [],
+		});
 	};
 	if (meta.data?.schema === 2) {
 		if (meta.data.sessionId !== sessionId) throw new TicketError("unknown", "Wrong ticket storage layout");
@@ -781,7 +763,7 @@ export async function ticketRepository(
 	async function input(run: TicketRun) {
 		return verified(async () => {
 			const revision = decodeRevision(
-				(await records.get(`revision:${run.ticketId}:${run.contentRevision}`, check)).data,
+				(await records.get(`revision:${run.ticketId}:${run.contentRevision}`)).data,
 			);
 			if (revision.revision !== run.contentRevision) throw Error("Run content revision mismatch");
 			const text = dispatchText(run.ticketId, revision, run.workId);

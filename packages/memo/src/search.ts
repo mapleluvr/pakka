@@ -2,6 +2,7 @@ import type { Store } from "./store.ts";
 import type { Sources } from "./sources.ts";
 import { browse } from "./browse.ts";
 import { MemoError, type SearchQuery, type Page, type Entry } from "./contracts.ts";
+import type { PublicationVerifier } from "./publication.ts";
 import { decodeCursor, encodeCursor, integer, string, id, reference, frozen, data } from "./validation.ts";
 export async function search(
 	store: Store,
@@ -10,7 +11,7 @@ export async function search(
 	authorize: (libraryId: string) => unknown,
 	current: () => void,
 	query: SearchQuery,
-	publication: (verify: () => void) => void,
+	publication: (verify: PublicationVerifier) => void,
 ): Promise<Page<Entry>> {
 	publication(current);
 	current();
@@ -81,7 +82,7 @@ export async function search(
 		}
 		// Worst-case escaped strings and reference metadata fit in 192 KiB for four entries.
 		const sourceLimit = Math.min(limit, 4);
-		let page, verifyResult: () => void;
+		let page, verifyResult: () => Promise<void>;
 		try {
 			const original = await provider.search({
 				...input,
@@ -95,10 +96,10 @@ export async function search(
 			if (error instanceof MemoError) throw error;
 			throw new MemoError("unavailable", "Source search failed");
 		}
-		const verify = () => {
+		const verify: PublicationVerifier = async () => {
 			authorize(String(row.library_id));
 			sources.check(row, actorId, "read");
-			verifyResult();
+			await verifyResult();
 			if (
 				store.get("SELECT catalog_version FROM sources WHERE library_id=? AND id=?", row.library_id, row.id)
 					?.catalog_version !== row.catalog_version
@@ -106,7 +107,7 @@ export async function search(
 				throw new MemoError("conflict", "Source changed during search");
 			current();
 		};
-		verify();
+		await verify();
 		publication(verify);
 		try {
 			if (!Array.isArray(page.items) || page.items.length > sourceLimit) throw Error("Oversized source page");

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createSession, type ConversationId } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { createRuntime } from "../src/index.ts";
+import { createRuntime, createAuthority } from "../src/index.ts";
 import { runtimeFixture } from "./runtime-fixture.ts";
 
 const allow = () => {};
@@ -48,7 +48,7 @@ test("Conversation preview: large tool text and original image stay readable wit
 			"function",
 			"the runtime needs an independent bounded browser projection",
 		);
-		const page = await runtime.previewConversation(ref, allow, { limit: 64 });
+		const page = await runtime.withAuthority(createAuthority(allow)).previewConversation(ref, { limit: 64 });
 		assert.ok(Buffer.byteLength(JSON.stringify(page)) < 256 * 1024);
 		assert.equal(JSON.stringify(page).includes("NOT-FOR-PREVIEW"), false);
 		const visible = page.entries.find((row) => row.id === String(entry.id))!;
@@ -66,7 +66,7 @@ test("Conversation preview: large tool text and original image stay readable wit
 			rebuilt = "",
 			count = 0;
 		while (offset < reference.byteLength) {
-			const chunk = await runtime.readContent(ref, reference, { offset, length: 65536 }, allow);
+			const chunk = await runtime.withAuthority(createAuthority(allow)).readContent(ref, reference, { offset, length: 65536 });
 			assert.equal(chunk.reference.id, reference.id);
 			assert.ok(chunk.nextOffset > offset);
 			assert.ok(chunk.nextOffset - offset <= 65536);
@@ -80,25 +80,25 @@ test("Conversation preview: large tool text and original image stay readable wit
 		);
 		assert.ok(count > 100);
 		await assert.rejects(
-			runtime.readContent(
+			runtime.withAuthority(createAuthority(allow)).readContent(
 				ref,
 				{ ...reference, path: "/data/privateNativeField" },
 				{ offset: 0, length: 65536 },
-				allow,
+				
 			),
 		);
 		await assert.rejects(
-			runtime.readContent(
+			runtime.withAuthority(createAuthority(allow)).readContent(
 				ref,
 				{ ...reference, revision: "not-original" },
 				{ offset: 0, length: 65536 },
-				allow,
+				
 			),
 		);
 		await assert.rejects(
-			runtime.readContent(ref, reference, { offset: 0, length: 65536 }, () => {
+			runtime.withAuthority(createAuthority(() => {
 				throw Error("revoked");
-			}),
+			})).readContent(ref, reference, { offset: 0, length: 65536 }),
 		);
 		assert.equal(m.f.requests.length, 0);
 	} finally {
@@ -113,7 +113,7 @@ test("Conversation preview: a byte page advances through history rather than tur
 	try {
 		assert.equal(typeof m.runtime.previewConversation, "function", "the bounded page must exist");
 		for (let index = 0; index < 130; index++)
-			await m.runtime.writeDisplay(
+			await m.runtime.withAuthority(createAuthority(allow)).writeDisplay(
 				ref,
 				{
 					namespace: "preview-test",
@@ -122,12 +122,12 @@ test("Conversation preview: a byte page advances through history rather than tur
 					kind: "chat",
 					text: "X".repeat(16000),
 				},
-				allow,
+				
 			);
 		const ids = new Set<string>();
 		let beforeEntryId: string | undefined;
 		do {
-			const page = await m.runtime.previewConversation(ref, allow, {
+			const page = await m.runtime.withAuthority(createAuthority(allow)).previewConversation(ref, {
 				limit: 64,
 				...(beforeEntryId ? { beforeEntryId } : {}),
 			});

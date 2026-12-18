@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import type {
-	ConversationRef,
-	JsonObject,
-	Runtime,
-	RuntimeJobDefinition,
-	RuntimeJobContext,
-	RuntimeJobReceipt,
+import {
+	createAuthority,
+	type ConversationRef,
+	type JsonObject,
+	type Runtime,
+	type RuntimeJobDefinition,
+	type RuntimeJobContext,
+	type RuntimeJobReceipt,
 } from "@pakka/agent";
 import type { PocketAuthority, PocketPeople } from "./pocket-people.js";
 import type { PocketInputReceipt, PocketWorkspace } from "./pocket-workspace.js";
@@ -259,7 +260,8 @@ export function createPocketSchedules(options: {
 			if (JSON.stringify(draft) !== before) {
 				const next = await bound!.runtime
 					.store({ namespace, maxBytes: 1048576 })
-					.compareAndSet(version, encode(draft), check);
+					.withAuthority(createAuthority(check))
+					.compareAndSet(version, encode(draft));
 				state = draft;
 				version = next.version;
 			}
@@ -277,7 +279,7 @@ export function createPocketSchedules(options: {
 		const ctx = ready();
 		let receipt: RuntimeJobReceipt | undefined;
 		if (row.jobId) {
-			receipt = await ctx.runtime.jobs(jobOptions).receipt(row.jobId, check);
+			receipt = await ctx.runtime.jobs(jobOptions).withAuthority(createAuthority(check)).receipt(row.jobId);
 			if (
 				hash({
 					requestId: receipt.requestId,
@@ -417,13 +419,12 @@ export function createPocketSchedules(options: {
 				let waiting: Promise<void>;
 				waiting = context.runtime
 					.jobs(jobOptions)
-					.wait(
-						row.jobId,
-						() => {
+					.withAuthority(
+						createAuthority(() => {
 							ready();
-						},
-						controller.signal,
+						}),
 					)
+					.wait(row.jobId, controller.signal)
 					.then(
 						() => {},
 						() => {
@@ -531,7 +532,10 @@ export function createPocketSchedules(options: {
 								() => write(target),
 							);
 							if (!found.created) return view(found.row, () => read(target));
-							const admitted = await ctx.runtime.jobs(jobOptions).start(spec(found.row), () => write(target));
+							const admitted = await ctx.runtime
+								.jobs(jobOptions)
+								.withAuthority(createAuthority(() => write(target)))
+								.start(spec(found.row));
 							const row = await alter(
 								(draft) => {
 									const row = draft.rows.find((row) => row.id === id)!;
@@ -561,7 +565,7 @@ export function createPocketSchedules(options: {
 								return row;
 							}, guard);
 							pendingCancellation.delete(id);
-							if (row.jobId) await ctx.runtime.jobs(jobOptions).abort(row.jobId, guard);
+							if (row.jobId) await ctx.runtime.jobs(jobOptions).withAuthority(createAuthority(guard)).abort(row.jobId);
 							return view(row, guard);
 						},
 					});

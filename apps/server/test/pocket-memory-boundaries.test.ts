@@ -53,7 +53,7 @@ for (const field of ["state", "scope"] as const) {
 					assert.ok(record(lesson));
 					Reflect.set(lesson, "scope", ["project"]);
 				}
-				await store.compareAndSet(saved.version, data, () => {});
+				await store.compareAndSet(saved.version, data);
 				await assert.rejects(service.bind(f.owner, f.target).read(), /memory records/i);
 				assert.equal(f.m.f.requests.length, 0);
 			} finally {
@@ -114,17 +114,21 @@ test(
 		const runtime: Runtime = Object.freeze({
 			...f.m.runtime,
 			store(input: Parameters<Runtime["store"]>[0]) {
-				const port = original(input);
-				if (input.namespace !== options.namespace) return port;
-				return Object.freeze({
-					...port,
-					compareAndSet: async (...args: Parameters<typeof port.compareAndSet>) => {
-						waiting = true;
-						arrived.resolve();
-						await release.promise;
-						return port.compareAndSet(...args);
-					},
-				});
+				const base = original(input);
+				if (input.namespace !== options.namespace) return base;
+				const wrapPort = (target: ReturnType<Runtime["store"]>): ReturnType<Runtime["store"]> =>
+					Object.freeze({
+						...target,
+						withAuthority: (authority: Parameters<typeof target.withAuthority>[0]) =>
+							wrapPort(target.withAuthority(authority)),
+						compareAndSet: async (...args: Parameters<typeof target.compareAndSet>) => {
+							waiting = true;
+							arrived.resolve();
+							await release.promise;
+							return target.compareAndSet(...args);
+						},
+					});
+				return wrapPort(base);
 			},
 		});
 		try {
@@ -168,17 +172,21 @@ test(
 		const runtime: Runtime = Object.freeze({
 			...f.m.runtime,
 			store(input: Parameters<Runtime["store"]>[0]) {
-				const port = original(input);
-				if (input.namespace !== options.namespace) return port;
-				return Object.freeze({
-					...port,
-					compareAndSet: async (...args: Parameters<typeof port.compareAndSet>) => {
-						const result = await port.compareAndSet(...args);
-						commits++;
-						if (commits === 1) throw Error("TEST LOST COMMITTED MEMORY RESULT");
-						return result;
-					},
-				});
+				const base = original(input);
+				if (input.namespace !== options.namespace) return base;
+				const wrapPort = (target: ReturnType<Runtime["store"]>): ReturnType<Runtime["store"]> =>
+					Object.freeze({
+						...target,
+						withAuthority: (authority: Parameters<typeof target.withAuthority>[0]) =>
+							wrapPort(target.withAuthority(authority)),
+						compareAndSet: async (...args: Parameters<typeof target.compareAndSet>) => {
+							const result = await target.compareAndSet(...args);
+							commits++;
+							if (commits === 1) throw Error("TEST LOST COMMITTED MEMORY RESULT");
+							return result;
+						},
+					});
+				return wrapPort(base);
 			},
 		});
 		try {

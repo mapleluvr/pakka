@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { Runtime, JsonObject } from "@pakka/agent";
+import { createAuthority, type Runtime, type JsonObject } from "@pakka/agent";
 import type { PocketAuthority, PocketPeople, PocketWorkspace } from "@pakka/server/pocket";
 import { POCKET_VERSION, decodePocketRequest, decodePocketResponse } from "@pakka/protocol/pocket";
 import type {
@@ -243,10 +243,14 @@ export function createPersonalNavigation({
 				})),
 			};
 			try {
-				await store.compareAndSet(saved.version, data, () => {
-					people.current(actor);
-					if (action.kind === "assign") people.check(actor, "read", action.resourceId);
-				});
+				await store
+					.withAuthority(
+						createAuthority(() => {
+							people.current(actor);
+							if (action.kind === "assign") people.check(actor, "read", action.resourceId);
+						}),
+					)
+					.compareAndSet(saved.version, data);
 			} catch (error) {
 				if (error instanceof Error && /version conflict/i.test(error.message))
 					throw new NavigationRefusal("CONFLICT");

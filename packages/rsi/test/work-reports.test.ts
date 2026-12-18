@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { runtimeFixture } from "../../agent/test/runtime-fixture.ts";
+import { createAuthority } from "@pakka/agent";
 import { createTicketService } from "../src/index.ts";
 import type { TicketActor, TicketRole } from "../src/types.ts";
 
@@ -370,15 +371,16 @@ test("work reports: committed receipt uses original-work read authority, preserv
 		const runtime = {
 			...f.m.runtime,
 			records(options: Parameters<typeof f.m.runtime.records>[0]) {
-				const native = f.m.runtime.records(options);
-				return {
+				const wrap = (native: ReturnType<typeof f.m.runtime.records>): ReturnType<typeof f.m.runtime.records> => ({
 					...native,
+					withAuthority: (authority) => wrap(native.withAuthority(authority)),
 					async commit(...args: Parameters<typeof native.commit>) {
 						const result = await native.commit(...args);
 						if (armed) role = "reader";
 						return result;
 					},
-				};
+				});
+				return wrap(f.m.runtime.records(options));
 			},
 		};
 		const service = await createTicketService({ runtime, namespace: "work-reports", handlers });
@@ -442,18 +444,19 @@ test("work reports: report-author permission is checked at revision commit, not 
 		const runtime = {
 			...f.m.runtime,
 			records(options: Parameters<typeof f.m.runtime.records>[0]) {
-				const native = f.m.runtime.records(options);
-				return {
+				const wrap = (native: ReturnType<typeof f.m.runtime.records>): ReturnType<typeof f.m.runtime.records> => ({
 					...native,
-					commit: (
-						request: Parameters<typeof native.commit>[0],
-						check: Parameters<typeof native.commit>[1],
-					) =>
-						native.commit(request, () => {
-							if (armed) role = "handler";
-							check();
-						}),
-				};
+					withAuthority: (authority) => wrap(native.withAuthority(authority)),
+					commit: (request, signal) =>
+						native
+							.withAuthority(
+								createAuthority(() => {
+									if (armed) role = "handler";
+								}),
+							)
+							.commit(request, signal),
+				});
+				return wrap(f.m.runtime.records(options));
 			},
 		};
 		const service = await createTicketService({ runtime, namespace: "work-reports", handlers });

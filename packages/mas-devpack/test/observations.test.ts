@@ -276,16 +276,18 @@ test("Board observations: read-only history filters both endpoints before search
 		);
 		assert.equal(olderMemberPage.nextCursor, undefined);
 		let scopeRevoked = false;
+		const wrapMas = (inner: typeof mas): typeof mas => ({
+			...inner,
+			withAuthority: (auth) => wrapMas(inner.withAuthority(auth)),
+			history: async (...args) => {
+				const page = await inner.history(...args);
+				scopeRevoked = true;
+				return page;
+			},
+		});
 		const lateRevocation = createMasWorkbench({
 			runtime: m.runtime,
-			mas: {
-				...mas,
-				history: async (...args) => {
-					const page = await mas.history(...args);
-					scopeRevoked = true;
-					return page;
-				},
-			},
+			mas: wrapMas(mas),
 		}).bind({
 			...authority(reader),
 			check(permission, ref) {

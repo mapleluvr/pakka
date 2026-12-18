@@ -1,3 +1,4 @@
+import { createAuthority } from "@pakka/agent";
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -15,8 +16,8 @@ async function fixture(t: import("node:test").TestContext, provider: SourceProvi
 	memo.createLibrary({ id: "work", title: "Work", ownerId: "owner" });
 	return {
 		memo,
-		owner: memo.connect({ id: "owner", check() {} }),
-		guest: memo.connect({ id: "guest", check() {} }),
+		owner: memo.connect({ id: "owner", authority: createAuthority() }),
+		guest: memo.connect({ id: "guest", authority: createAuthority() }),
 	};
 }
 const registration = {

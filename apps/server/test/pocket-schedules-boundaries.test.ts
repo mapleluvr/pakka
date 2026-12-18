@@ -23,7 +23,7 @@ test(
 			);
 			const text = "EXACT-SCHEDULE-TEXT-LIMIT:".padEnd(8192, "x");
 			const row = await client.add(f.target, { requestId: "limit", dueAt: Date.now() + 100, text });
-			assert.equal((await f.jobs.wait(row.jobId!, () => {})).state, "done");
+			assert.equal((await f.jobs.wait(row.jobId!)).state, "done");
 			await f.m.runtime.waitForIdle();
 			assert.equal(f.m.f.requests.length, 1);
 			assert.ok(JSON.stringify(f.m.f.requests[0]).includes(text));
@@ -102,7 +102,7 @@ test("A rebound Conversation can inspect and cancel its original waiting job", a
 			intervalMs: 1000,
 			maxRuns: 2,
 		});
-		await f.jobs.wait(completed.jobId!, () => {});
+		await f.jobs.wait(completed.jobId!);
 		await f.m.runtime.waitForIdle();
 		const row = await client.add(f.target, {
 			requestId: "before-rebind",
@@ -131,7 +131,7 @@ test("A rebound Conversation can inspect and cancel its original waiting job", a
 		await assert.rejects(client.cancel(f.hidden, row.id));
 		const cancelled = await client.cancel(current, row.id);
 		assert.equal(cancelled.cancellationRequested, true);
-		assert.equal((await f.jobs.wait(row.jobId!, () => {})).nativeTerminal, "aborted");
+		assert.equal((await f.jobs.wait(row.jobId!)).nativeTerminal, "aborted");
 		assert.equal(f.m.f.requests.length, 2);
 	} finally {
 		await f.m.close();
@@ -184,13 +184,13 @@ test(
 				.bind(f.owner)
 				.add(f.target, { requestId: "handover", dueAt: Date.now() + 500, text: "NO-LATE-DRIVER-EFFECT" });
 			await t.waitFor(
-				async () => assert.equal((await f.jobs.receipt(row.jobId!, () => {})).checkpoint.waits, 1),
+				async () => assert.equal((await f.jobs.receipt(row.jobId!)).checkpoint.waits, 1),
 				{ timeout: 2000 },
 			);
 			await f.collaboration
 				.bind(f.driver)
 				.setDriver(f.target, { action: "claim", expectedVersion: 0, ttlMs: 60000 });
-			const result = await f.jobs.wait(row.jobId!, () => {});
+			const result = await f.jobs.wait(row.jobId!);
 			assert.equal(result.state, "unknown");
 			assert.equal(result.nativeTerminal, "completed");
 			assert.equal(f.m.f.requests.length, 0);
@@ -211,11 +211,11 @@ test(
 				.bind(f.driver)
 				.add(f.target, { requestId: "revocation", dueAt: Date.now() + 500, text: "NO-REVOKED-EFFECT" });
 			await t.waitFor(
-				async () => assert.equal((await f.jobs.receipt(row.jobId!, () => {})).checkpoint.waits, 1),
+				async () => assert.equal((await f.jobs.receipt(row.jobId!)).checkpoint.waits, 1),
 				{ timeout: 2000 },
 			);
 			await f.people.revokePerson(f.owner, f.driverSession.person.id);
-			assert.equal((await f.jobs.wait(row.jobId!, () => {})).state, "unknown");
+			assert.equal((await f.jobs.wait(row.jobId!)).state, "unknown");
 			assert.equal(f.m.f.requests.length, 0);
 			assert.equal(f.m.runtime.view().budget.primaryAttempts, 0);
 		} finally {
@@ -243,7 +243,7 @@ test(
 			const client = f.schedules.bind(f.owner),
 				input = { requestId: "lost-admission", dueAt: Date.now() + 200, text: "ONCE-AFTER-UNKNOWN" };
 			const row = await client.add(f.target, input);
-			const outcome = await f.jobs.wait(row.jobId!, () => {});
+			const outcome = await f.jobs.wait(row.jobId!);
 			assert.equal(outcome.state, "unknown");
 			await t.waitFor(() => assert.equal(f.m.f.requests.length, 1), { timeout: 2000 });
 			assert.equal((await client.add(f.target, input)).jobId, row.jobId);
@@ -283,7 +283,7 @@ for (const maxRuns of [1, 2]) {
 						...(maxRuns > 1 ? { intervalMs: 1000, maxRuns } : {}),
 					};
 				const row = await client.add(f.target, input);
-				const result = await f.jobs.wait(row.jobId!, () => {});
+				const result = await f.jobs.wait(row.jobId!);
 				await f.m.runtime.waitForIdle();
 				assert.equal(f.m.f.requests.length, 1);
 				assert.ok(JSON.stringify(f.m.f.requests[0]).includes(input.text));
@@ -314,7 +314,7 @@ test(
 			};
 			const client = f.schedules.bind(f.owner),
 				row = await client.add(f.target, input);
-			const native = await f.jobs.wait(row.jobId!, () => {});
+			const native = await f.jobs.wait(row.jobId!);
 			assert.equal(native.state, "done");
 			assert.equal(native.result?.completed, 2);
 			await t.waitFor(() => assert.equal(f.m.f.requests.length, 2), { timeout: 2000 });

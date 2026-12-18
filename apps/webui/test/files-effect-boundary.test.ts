@@ -28,24 +28,27 @@ for (const change of ["disable", "abort"] as const) {
 					store(options: Parameters<Runtime["store"]>[0]) {
 						const port = m.runtime.store(options);
 						if (options.namespace !== "delayed.files") return port;
-						return Object.freeze({
-							snapshot: port.snapshot,
-							compareAndSet: async (...args: Parameters<typeof port.compareAndSet>) => {
-								const saved = await port.compareAndSet(...args);
-								if (
-									!paused &&
-									Array.isArray(saved.data.rows) &&
-									saved.data.rows.some(
-										(row) => row && typeof row === "object" && !Array.isArray(row) && row.state === "running",
-									)
-								) {
-									paused = true;
-									entered.resolve();
-									await release.promise;
-								}
-								return saved;
-							},
-						});
+						const wrap = (inner: typeof port): typeof port =>
+							Object.freeze({
+								withAuthority: (authority: Parameters<typeof port.withAuthority>[0]) => wrap(inner.withAuthority(authority)),
+								snapshot: inner.snapshot,
+								compareAndSet: async (...args: Parameters<typeof inner.compareAndSet>) => {
+									const saved = await inner.compareAndSet(...args);
+									if (
+										!paused &&
+										Array.isArray(saved.data.rows) &&
+										saved.data.rows.some(
+											(row) => row && typeof row === "object" && !Array.isArray(row) && row.state === "running",
+										)
+									) {
+										paused = true;
+										entered.resolve();
+										await release.promise;
+									}
+									return saved;
+								},
+							});
+						return wrap(port);
 					},
 				});
 				const people = await createPocketPeople({ runtime, namespace: "delayed.people" });

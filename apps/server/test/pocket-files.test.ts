@@ -373,7 +373,7 @@ test("WebUI files: restored running intents stay unknown and do not replay disk 
 			assert.ok(row && typeof row === "object" && !Array.isArray(row));
 			return { ...row, state: "running" };
 		});
-		await store.compareAndSet(saved.version, { ...saved.data, rows }, () => {});
+		await store.compareAndSet(saved.version, { ...saved.data, rows });
 		await writeFile(join(f.root, "readme.txt"), "EXTERNAL-STATE-AFTER-UNKNOWN\n");
 		const reopened = await createPocketFiles({
 				runtime: f.m.runtime,

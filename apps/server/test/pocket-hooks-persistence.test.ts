@@ -29,24 +29,28 @@ test(
 				Object.freeze({
 					...runtime,
 					store(options: Parameters<Runtime["store"]>[0]) {
-						const store = runtime.store(options);
-						if (options.namespace !== hookNamespace) return store;
-						return Object.freeze({
-							...store,
-							compareAndSet: async (...args: Parameters<typeof store.compareAndSet>) => {
-								const result = await store.compareAndSet(...args);
-								if (
-									armed &&
-									Array.isArray(args[1].deliveries) &&
-									args[1].deliveries.some((row) => record(row) && row.state === "pending")
-								) {
-									armed = false;
-									committed = true;
-									await release.promise;
-								}
-								return result;
-							},
-						});
+						const base = runtime.store(options);
+						if (options.namespace !== hookNamespace) return base;
+						const wrapStore = (target: ReturnType<Runtime["store"]>): ReturnType<Runtime["store"]> =>
+							Object.freeze({
+								...target,
+								withAuthority: (authority: Parameters<typeof target.withAuthority>[0]) =>
+									wrapStore(target.withAuthority(authority)),
+								compareAndSet: async (...args: Parameters<typeof target.compareAndSet>) => {
+									const result = await target.compareAndSet(...args);
+									if (
+										armed &&
+										Array.isArray(args[1].deliveries) &&
+										args[1].deliveries.some((row) => record(row) && row.state === "pending")
+									) {
+										armed = false;
+										committed = true;
+										await release.promise;
+									}
+									return result;
+								},
+							});
+						return wrapStore(base);
 					},
 				}),
 		);
@@ -157,7 +161,7 @@ for (const corruption of ["enum", "association"] as const)
 					assert.ok(record(raw.deliveries[0].result.receipt));
 					raw.deliveries[0].result.receipt.target = f.hidden;
 				}
-				await store.compareAndSet(before.version, { ...before.data, deliveries: raw.deliveries }, () => {});
+				await store.compareAndSet(before.version, { ...before.data, deliveries: raw.deliveries });
 				await assert.rejects(client.deliveries(credentials.id), /invalid|unavailable|association/i);
 				assert.equal(f.m.f.requests.length, 1);
 				assert.equal(f.m.runtime.view().budget.primaryAttempts, 1);

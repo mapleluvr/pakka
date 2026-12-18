@@ -125,7 +125,7 @@ test("Session recovery cannot initialize an unknown registration even when its o
 			assert.ok(row && typeof row === "object" && !Array.isArray(row));
 			return { ...row, status: "unknown" };
 		});
-		await registry.compareAndSet(saved.version, { ...saved.data, registrations }, () => {});
+		await registry.compareAndSet(saved.version, { ...saved.data, registrations });
 		await app.close();
 		app = undefined;
 		const bytes = await readFile(file);

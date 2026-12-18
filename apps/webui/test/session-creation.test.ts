@@ -114,7 +114,7 @@ test("Session creation: authenticated creation makes independent native Sessions
 		const originals = await app
 			.sessions!.runtimeFor(a)
 			.catalog({ namespace: "pocket.workspace", maxDeliveries: 512, maxPending: 32 })
-			.received(a, () => {});
+			.received(a);
 		assert.equal(originals.length, 1);
 		assert.equal(sent.id, originals[0]!.id, "the browser receipt keeps the actual catalog identity");
 		assert.equal((await rpc({ op: "wait", id: sent.id, sessionId: a.sessionId })).receipt.status, "done");

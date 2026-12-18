@@ -55,12 +55,12 @@ for (const example of cases) {
 						definition: "no-progress",
 						payload: {},
 					};
-				const admitted = await port.start(spec, () => {});
+				const admitted = await port.start(spec);
 				await t.waitFor(
-					async () => assert.equal((await port.receipt(admitted.id, () => {})).state, "unknown"),
+					async () => assert.equal((await port.receipt(admitted.id)).state, "unknown"),
 					{ timeout: 1000 },
 				);
-				const settled = await port.wait(admitted.id, () => {});
+				const settled = await port.wait(admitted.id);
 				assert.equal(settled.nativeTerminal, "completed");
 				assert.equal(executions, example.executions);
 				assert.equal(await readFile(effectFile, "utf8"), "ONE-UNCONFIRMED-EFFECT\n");
@@ -70,10 +70,10 @@ for (const example of cases) {
 				assert.doesNotMatch(await readFile(file, "utf8"), /returned without durable progress/);
 				reopened = await createRuntime({ ...m.config, reopenSessionFile: file });
 				const restored = reopened.jobs(options);
-				assert.deepEqual(await restored.receipt(settled.id, () => {}), settled);
-				assert.deepEqual(await restored.start(spec, () => {}), settled);
+				assert.deepEqual(await restored.receipt(settled.id), settled);
+				assert.deepEqual(await restored.start(spec), settled);
 				await assert.rejects(
-					restored.start({ ...spec, requestId: "another" }, () => {}),
+					restored.start({ ...spec, requestId: "another" }),
 					/capacity/i,
 				);
 				assert.equal(executions, example.executions);

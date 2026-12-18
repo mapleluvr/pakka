@@ -1,7 +1,15 @@
 import { masAgentPrincipal } from "./ownership.ts";
 import type { Mas, Member, MasGrant } from "@pakka/mas";
-import { createMasDevPack } from "./index.ts";
+import { createMasDevPack, type MasDevPack } from "./index.ts";
 import { validateMasTelegraph, type MasTelegraphOptions } from "./telegraph.ts";
+export { createMasWorkflow, type MasWorkflow, type MasWorkflowOptions, type MasWorkflowRole } from "./workflow.ts";
+
+export interface MasProfilePacks extends Map<string, MasDevPack> {
+	/** Bind the MAS instance after creation, avoiding a circular `() => mas` thunk. */
+	bind(mas: Mas): void;
+	/** Revoke all DevPacks in this map. */
+	revokeAll(): void;
+}
 
 export interface MasProfilePacksOptions {
 	readonly profiles: Readonly<Record<string, readonly MasGrant[]>>;
@@ -83,13 +91,14 @@ function effectiveGrants(
 /** Explicit host-approved Agent contributions; every call rebinds to the actual native invocation and owner ancestry. */
 export function createMasProfilePacks(
 	config: MasProfilePacksOptions | undefined,
-	getMas: () => Mas | undefined,
-) {
+	getMas?: () => Mas | undefined,
+): MasProfilePacks {
 	validateMasProfileTelegraph(config?.telegraphByProfile, config?.profiles ?? {});
 	const profiles = Object.fromEntries(
 		Object.entries(config?.profiles ?? {}).map(([id, grants]) => [id, [...grants]]),
 	);
-	return new Map(
+	let boundMas: Mas | undefined;
+	const packs = new Map<string, MasDevPack>(
 		Object.keys(profiles).map(
 			(id) =>
 				[
@@ -98,7 +107,7 @@ export function createMasProfilePacks(
 						operationTimeoutMs: config?.operationTimeoutMs,
 						telegraph: config?.telegraphByProfile?.[id],
 						resolve: async (scope) => {
-							const mas = getMas();
+							const mas = boundMas ?? getMas?.();
 							if (!mas) throw new Error("DevPack service not initialized");
 							const members = (await mas.view()).members;
 							for (const member of members) {
@@ -120,5 +129,13 @@ export function createMasProfilePacks(
 					}),
 				] as const,
 		),
-	);
+	) as MasProfilePacks;
+	packs.bind = (mas: Mas) => {
+		if (boundMas && boundMas !== mas) throw new Error("DevPack packs already bound to a different MAS instance");
+		boundMas = mas;
+	};
+	packs.revokeAll = () => {
+		for (const pack of packs.values()) pack.revoke();
+	};
+	return packs;
 }

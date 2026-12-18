@@ -143,7 +143,7 @@ test("execution: changing approved cwd binds a fresh environment and retains the
 	});
 	try {
 		const catalog = runtime.catalog({ namespace: "env", maxDeliveries: 8, maxPending: 4 });
-		let ref = (await catalog.enroll([{ key: "worker", data: { phase: "active" } }], () => {}))[0]!.ref;
+		let ref = (await catalog.enroll([{ key: "worker", data: { phase: "active" } }]))[0]!.ref;
 		const deliver = async (key: string) => {
 			const sent = await catalog.deliver(
 				{
@@ -154,12 +154,12 @@ test("execution: changing approved cwd binds a fresh environment and retains the
 					text: "Write cwd",
 					mode: "prompt",
 				},
-				() => {},
+				
 			);
-			assert.equal((await catalog.wait(sent.id, () => {})).status, "done");
+			assert.equal((await catalog.wait(sent.id)).status, "done");
 		};
 		await deliver("first");
-		ref = (await catalog.configureAgent(ref, { cwd: other }, () => {})).ref;
+		ref = (await catalog.configureAgent(ref, { cwd: other })).ref;
 		await deliver("second");
 		assert.equal(await readFile(join(other, "cwd.txt"), "utf8"), "SELECTED");
 		assert.equal(await readFile(join(f.cwd, "cwd.txt"), "utf8"), "SELECTED");

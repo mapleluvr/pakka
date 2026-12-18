@@ -39,7 +39,7 @@ for (const boundary of ["host", "catalog"] as const) {
 				const catalog = m.runtime.catalog({ namespace: "usability.text", maxDeliveries: 8, maxPending: 4 });
 				const [member] = await catalog.enroll(
 					[{ key: "chat", profile: "default", data: { phase: "active" } }],
-					() => {},
+					
 				);
 				await catalog.deliver(
 					{
@@ -50,7 +50,7 @@ for (const boundary of ["host", "catalog"] as const) {
 						text: literal,
 						mode: "prompt",
 					},
-					() => {},
+					
 				);
 			}
 			await m.runtime.waitForIdle();

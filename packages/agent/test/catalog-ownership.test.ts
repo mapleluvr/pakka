@@ -30,13 +30,13 @@ for (const lifetime of ["temporary", "task-bound", "background"] as const)
 									late = invocation;
 									[child] = await catalog.enroll(
 										[{ key: "child", data: { phase: "preparing" }, lifetime, source: rootRef, invocation }],
-										() => {},
+										
 									);
 									await catalog.update(
 										child!.key,
 										{ phase: "active" },
 										(await catalog.snapshot()).version,
-										() => {},
+										
 									);
 									deliveryId = (
 										await catalog.deliver(
@@ -48,7 +48,7 @@ for (const lifetime of ["temporary", "task-bound", "background"] as const)
 												text: "CHILD-HOLD",
 												mode: "prompt",
 											},
-											() => {},
+											
 										)
 									).id;
 									return "CHILD-ENROLLED";
@@ -85,13 +85,13 @@ for (const lifetime of ["temporary", "task-bound", "background"] as const)
 				await arrived.promise;
 				assert.ok(child.ownerTaskId);
 				await assert.rejects(
-					catalog.enroll([{ key: "late", data: {}, lifetime, source: rootRef, invocation: late }], () => {}),
+					catalog.enroll([{ key: "late", data: {}, lifetime, source: rootRef, invocation: late }]),
 					/invocation|scope/i,
 				);
 				await m.runtime.root().reload();
 				const phase = (await catalog.readiness(child.ref)).phase;
 				assert.equal(phase, lifetime === "background" ? "ready" : "ended");
-				const [peer] = await catalog.enroll([{ key: "peer", data: { phase: "active" } }], () => {});
+				const [peer] = await catalog.enroll([{ key: "peer", data: { phase: "active" } }]);
 				if (lifetime !== "background")
 					await assert.rejects(
 						catalog.deliver(
@@ -103,15 +103,15 @@ for (const lifetime of ["temporary", "task-bound", "background"] as const)
 								text: "ENDED-SOURCE-MUST-NOT-SEND",
 								mode: "prompt",
 							},
-							() => {},
+							
 						),
 						/owner.*ended/,
 					);
 				if (lifetime === "background") {
 					release.resolve();
 					await (await m.runtime.conversation(child.ref)).waitForIdle();
-					assert.equal((await catalog.receipt(deliveryId, () => {})).status, "done");
-					await catalog.stop(child.ref, () => {});
+					assert.equal((await catalog.receipt(deliveryId)).status, "done");
+					await catalog.stop(child.ref);
 					assert.equal(
 						(await catalog.readiness(child.ref)).phase,
 						"ended",

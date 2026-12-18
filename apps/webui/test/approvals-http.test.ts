@@ -169,7 +169,7 @@ test(
 				assert.equal(effects, 1);
 			}
 			assert.equal(await readFile(join(m.f.cwd, "human-effect.txt"), "utf8"), "ORIGINAL-TOOL-PAYLOAD");
-			const native = await product.runtime.readConversation(target, () => {});
+			const native = await product.runtime.readConversation(target);
 			assert.ok(JSON.stringify(native).includes("APPROVAL-DENIED"));
 			await t.waitFor(async () => {
 				const stored = await product.runtime

@@ -28,9 +28,9 @@ for (const boundary of ["before-checkpoint", "after-checkpoint"] as const)
 			const runtime = {
 				...m.runtime,
 				records: (options: Parameters<Runtime["records"]>[0]) => {
-					const records = m.runtime.records(options);
-					return {
+					const wrap = (records: ReturnType<Runtime["records"]>): ReturnType<Runtime["records"]> => ({
 						...records,
+						withAuthority: (authority) => wrap(records.withAuthority(authority)),
 						commit: async (...args: Parameters<typeof records.commit>) => {
 							if (fail && args[0].writes.some((row) => row.data.stage === "dispatching")) {
 								fail = false;
@@ -39,7 +39,8 @@ for (const boundary of ["before-checkpoint", "after-checkpoint"] as const)
 							}
 							return records.commit(...args);
 						},
-					};
+					});
+					return wrap(m.runtime.records(options));
 				},
 			};
 			const client = (

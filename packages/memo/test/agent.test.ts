@@ -1,3 +1,4 @@
+import { createAuthority } from "@pakka/agent";
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -57,7 +58,7 @@ test("native Memo tools save, search and read the same page while stale or forge
 		const source = m.runtime.view().conversations[0]!;
 		resolve = (scope) =>
 			module.bindMemoInvocation(
-				{ runtime: m.runtime, source, service, actor: { id: "bot", check() {} } },
+				{ runtime: m.runtime, source, service, actor: { id: "bot", authority: createAuthority() } },
 				scope,
 			);
 		await m.runtime
@@ -67,7 +68,7 @@ test("native Memo tools save, search and read the same page while stale or forge
 		await m.runtime.waitForIdle();
 		assert.equal(m.f.requests.length, 4);
 		assert.ok(JSON.stringify(m.f.requests[3]).includes("真正保存的内容"));
-		const client = service.connect({ id: "bot", check() {} });
+		const client = service.connect({ id: "bot", authority: createAuthority() });
 		assert.equal((await client.list({ libraryId: "work" })).items.length, 1);
 		await assert.rejects(resolve(captured).list({ libraryId: "work" }), { code: "denied" });
 		await assert.rejects(resolve({ ...captured }).list({ libraryId: "work" }), { code: "denied" });
@@ -128,7 +129,7 @@ test("native Memo publication rechecks the actual source after headless read ret
 	});
 	service.createLibrary({ id: "work", title: "Work", ownerId: "bot" });
 	const ref: SourceRef = { kind: "source", libraryId: "work", sourceId: "book", version: "1" };
-	await service.connect({ id: "bot", check() {} }).registerSource({
+	await service.connect({ id: "bot", authority: createAuthority() }).registerSource({
 		libraryId: "work",
 		sourceId: "book",
 		requestId: "register",
@@ -152,7 +153,7 @@ test("native Memo publication rechecks the actual source after headless read ret
 	try {
 		const source = m.runtime.view().conversations[0]!;
 		resolve = (scope) =>
-			bindMemoInvocation({ runtime: m.runtime, source, service, actor: { id: "bot", check() {} } }, scope);
+			bindMemoInvocation({ runtime: m.runtime, source, service, actor: { id: "bot", authority: createAuthority() } }, scope);
 		await m.runtime
 			.root()
 			.connect("operator", ["input.submit"])

@@ -21,7 +21,7 @@ test("Catalog initial configuration: explicit model/cwd are committed with creat
 			data: { kind: "creation-test" },
 			configuration: { model: "alternate-creation-model", cwd: m.f.cwd },
 		};
-		const [created] = await catalog.enroll([spec], () => {});
+		const [created] = await catalog.enroll([spec]);
 		assert.ok(created);
 		assert.deepEqual(await m.runtime.configuration(created.ref), {
 			model: "alternate-creation-model",
@@ -32,7 +32,7 @@ test("Catalog initial configuration: explicit model/cwd are committed with creat
 		assert.equal(m.f.requests.length, 0);
 		const bad = { ...spec, key: "unknown-model", configuration: { model: "not-configured", cwd: m.f.cwd } };
 		await assert.rejects(
-			catalog.enroll([bad], () => {}),
+			catalog.enroll([bad]),
 			/model|configuration/i,
 		);
 		assert.equal((await catalog.snapshot()).members.length, 1);

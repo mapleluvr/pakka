@@ -44,25 +44,33 @@ test(
 			Object.freeze({
 				...runtime,
 				store: (options: Parameters<Runtime["store"]>[0]) => {
-					const store = runtime.store(options);
-					if (options.namespace !== "schedule.persistence") return store;
-					const compareAndSet: RuntimeStore["compareAndSet"] = async (...args) => {
-						const result = await store.compareAndSet(...args);
-						const rows = args[1].rows;
-						if (
-							!held &&
-							Array.isArray(rows) &&
-							rows.some(
-								(row) => row && typeof row === "object" && !Array.isArray(row) && row.cancelled === true,
-							)
-						) {
-							held = true;
-							entered.resolve();
-							await release.promise;
-						}
-						return result;
+					const base = runtime.store(options);
+					if (options.namespace !== "schedule.persistence") return base;
+					const wrapStore = (target: RuntimeStore): RuntimeStore => {
+						const compareAndSet: RuntimeStore["compareAndSet"] = async (...args) => {
+							const result = await target.compareAndSet(...args);
+							const rows = args[1].rows;
+							if (
+								!held &&
+								Array.isArray(rows) &&
+								rows.some(
+									(row) => row && typeof row === "object" && !Array.isArray(row) && row.cancelled === true,
+								)
+							) {
+								held = true;
+								entered.resolve();
+								await release.promise;
+							}
+							return result;
+						};
+						return Object.freeze({
+							...target,
+							withAuthority: (authority: Parameters<RuntimeStore["withAuthority"]>[0]) =>
+								wrapStore(target.withAuthority(authority)),
+							compareAndSet,
+						});
 					};
-					return Object.freeze({ ...store, compareAndSet });
+					return wrapStore(base);
 				},
 			}),
 		);
@@ -74,12 +82,12 @@ test(
 				text: "NEVER-AFTER-CANCEL-INTENT",
 			});
 			await t.waitFor(
-				async () => assert.equal((await f.jobs.receipt(row.jobId!, () => {})).checkpoint.waits, 1),
+				async () => assert.equal((await f.jobs.receipt(row.jobId!)).checkpoint.waits, 1),
 				{ timeout: 2000 },
 			);
 			cancelling = f.schedules.bind(f.actor).cancel(f.target, row.id);
 			await entered.promise;
-			const native = await f.jobs.wait(row.jobId!, () => {});
+			const native = await f.jobs.wait(row.jobId!);
 			await f.m.runtime.waitForIdle();
 			assert.equal(f.m.f.requests.length, 0, "native effect is fenced before acknowledgement is released");
 			assert.equal(native.state, "unknown");
@@ -103,14 +111,22 @@ test(
 			Object.freeze({
 				...runtime,
 				store: (options: Parameters<Runtime["store"]>[0]) => {
-					const store = runtime.store(options);
-					if (options.namespace !== "schedule.persistence") return store;
-					const compareAndSet: RuntimeStore["compareAndSet"] = async (...args) => {
-						await store.compareAndSet(...args);
-						writes++;
-						throw Error("TEST LOST COMMITTED INTENT ACKNOWLEDGEMENT");
+					const base = runtime.store(options);
+					if (options.namespace !== "schedule.persistence") return base;
+					const wrapStore = (target: RuntimeStore): RuntimeStore => {
+						const compareAndSet: RuntimeStore["compareAndSet"] = async (...args) => {
+							await target.compareAndSet(...args);
+							writes++;
+							throw Error("TEST LOST COMMITTED INTENT ACKNOWLEDGEMENT");
+						};
+						return Object.freeze({
+							...target,
+							withAuthority: (authority: Parameters<RuntimeStore["withAuthority"]>[0]) =>
+								wrapStore(target.withAuthority(authority)),
+							compareAndSet,
+						});
 					};
-					return Object.freeze({ ...store, compareAndSet });
+					return wrapStore(base);
 				},
 			}),
 		);

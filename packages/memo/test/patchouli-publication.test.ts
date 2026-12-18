@@ -1,3 +1,4 @@
+import { createAuthority } from "@pakka/agent";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -33,7 +34,7 @@ test("Patchouli preserves source authorization through its filtered DTO and fina
 		},
 	};
 	const memo = openMemo({ file, providers: { book: provider } }),
-		owner = { id: "owner", check() {} };
+		owner = { id: "owner", authority: createAuthority() };
 	memo.createLibrary({ id: "work", title: "Work", ownerId: "owner" });
 	const manager = memo.connect(owner),
 		ref = { kind: "source" as const, libraryId: "work", sourceId: "book", version: "1" };

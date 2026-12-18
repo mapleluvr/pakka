@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { copy, json, type ArtifactIntent } from "./artifact-journal.ts";
+import { createAuthority, verifyAuthority, type Authority } from "./authority.ts";
 import type { ArtifactReceipt, ArtifactSnapshot, JsonValue } from "./types.ts";
 import type { SourceWorkMutation, StoredSourceWork } from "./source-work.ts";
 
@@ -18,7 +19,7 @@ export interface JournalStorage {
 	transaction(key: string, version: number): string | undefined;
 	receipt(key: string, transactionId: string): Extract<ArtifactReceipt, { status: "committed" }> | undefined;
 	work(key: string): readonly StoredSourceWork[];
-	commit(mutations: readonly JournalMutation[], check: () => void): Promise<ArtifactReceipt>;
+	commit(mutations: readonly JournalMutation[], authority?: Authority): Promise<ArtifactReceipt>;
 }
 
 /** The confirmed read cache is owned by the adapter; this object owns no Pi state. */
@@ -60,7 +61,7 @@ export class NativeJournal {
 		options: {
 			readonly attemptIds?: readonly string[];
 			readonly transactionId?: string;
-			readonly check?: () => void;
+			readonly authority?: Authority;
 			readonly work?: readonly SourceWorkMutation[];
 			readonly companions?: readonly {
 				readonly journal: NativeJournal;
@@ -101,10 +102,13 @@ export class NativeJournal {
 				work: copy(companion.work ?? []),
 			});
 		}
-		return this.#storage.commit(mutations, () => {
-			this.#check(mutations);
-			options.check?.();
-		});
+		return this.#storage.commit(
+			mutations,
+			createAuthority(() => {
+				this.#check(mutations);
+				verifyAuthority(options.authority);
+			}),
+		);
 	}
 	/** Serialize only local audit commits, never model HTTP. Known CAS conflicts
 	 * have no effect and may rebase; unknown outcomes are returned without retry. */
@@ -120,7 +124,7 @@ export class NativeJournal {
 				check(snapshot);
 				const result = await this.append(snapshot.version, records, {
 					transactionId,
-					check: () => check(this.read()),
+					authority: createAuthority(() => check(this.read())),
 					work,
 				});
 				if (result.status !== "conflict") return result;

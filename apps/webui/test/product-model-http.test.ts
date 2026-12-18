@@ -198,13 +198,13 @@ test("Product model HTTP: budget changes bind the actual owner, require live per
 		assert.deepEqual(receipt.value.result.receipt, result.value.result.receipt);
 		assert.equal((await p.owner.rpc(change, { requestId: result.requestId })).status, 200);
 		assert.equal(p.app.runtime.view().limits.maxPrimaryAttempts, 0);
-		assert.equal((await p.app.runtime.budgetHistory({}, () => {})).items.length, 1);
+		assert.equal((await p.app.runtime.budgetHistory({})).items.length, 1);
 		const stale = await p.owner.rpc(change);
 		assert.equal(stale.status, 409, "a new request with an old policy version is a definite refusal");
 		assert.equal(stale.value.error.code, "CONFLICT");
 		assert.equal(stale.value.error.outcome, "denied");
 		assert.equal(p.app.runtime.view().limits.maxPrimaryAttempts, 0);
-		assert.equal((await p.app.runtime.budgetHistory({}, () => {})).items.length, 1);
+		assert.equal((await p.app.runtime.budgetHistory({})).items.length, 1);
 		const invited = await p.app.people.invite(p.owner.actor, {
 			requestId: "collaborator",
 			role: "sender",

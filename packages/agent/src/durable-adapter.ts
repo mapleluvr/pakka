@@ -1,4 +1,12 @@
 import { randomUUID, createHash } from "node:crypto";
+import {
+	combineSignals,
+	composeAuthority,
+	createAuthority,
+	MutationDenied,
+	verifyAuthority,
+	type Authority,
+} from "./authority.ts";
 import { readFileSync, realpathSync, existsSync, statSync, lstatSync } from "node:fs";
 import { mkdir, writeFile, open, readFile, unlink, mkdtemp, rm } from "node:fs/promises";
 import { DatabaseSync, backup } from "node:sqlite";
@@ -452,12 +460,13 @@ function nativeExecutionEnvironment(driver: ExecutionDriver): ExecutionEnv {
 
 function boundExecutionAccess(
 	driver: ExecutionDriver,
-	check: () => void,
+	authority: Authority,
 	admit: () => void,
 	track: <T>(work: () => Promise<T>) => Promise<T>,
 	signal: AbortSignal | undefined,
 	resources: Set<() => Promise<void>>,
 ): ExecutionAccess {
+	const check = () => verifyAuthority(authority);
 	const invoke = <T>(work: () => Promise<T>): Promise<T> => {
 		try {
 			admit();
@@ -848,7 +857,7 @@ const nativeCompresserSessions = new WeakMap<
 		retired(
 			source: GovernedConversation["source"],
 			request: InferenceRequest,
-			check: () => void,
+			authority?: Authority,
 		): Promise<void>;
 		check(jobId?: string): void;
 		run(input: GovernedConversation, model: AuxiliaryModel): Promise<InferenceResult>;
@@ -1255,7 +1264,7 @@ async function createAuxiliarySession(
 							};
 						check();
 						await api.commit(async (tx) => {
-							checkAuthority(check);
+							checkAuthority(createAuthority(check));
 							const job = await tx.doc(CompresserJobDoc, child.id);
 							job.status = result.status;
 						}, context);
@@ -1429,7 +1438,7 @@ async function createAuxiliarySession(
 				);
 				holder.conversation = child;
 				await commit(async (tx) => {
-					checkAuthority(check);
+					checkAuthority(createAuthority(check));
 					const policy = await tx.doc(CompresserPolicyDoc),
 						job = await tx.doc(CompresserJobDoc, child.id);
 					policy.conversations[key] = String(child.id);
@@ -2179,7 +2188,7 @@ export async function readStoredConversation(
 	const authorize = () => {
 		if (options.signal?.aborted) throw new StoredHistoryReadRefusal("cancelled");
 		try {
-			checkAuthority(options.check);
+			checkAuthority(options.authority);
 		} catch {
 			throw new StoredHistoryReadRefusal("denied");
 		}
@@ -2483,13 +2492,13 @@ interface ManagedState {
 /** Internal pure-command seam. Never exports a Harness, Session, registry or Tx. */
 export interface ManagedAdapterPort {
 	view(): RuntimeView;
-	budgetPolicy(check: () => void): Promise<RuntimeBudgetSnapshot>;
-	changeBudget(input: RuntimeBudgetChange, check: () => void): Promise<RuntimeBudgetReceipt>;
+	budgetPolicy(authority?: Authority): Promise<RuntimeBudgetSnapshot>;
+	changeBudget(input: RuntimeBudgetChange, authority?: Authority): Promise<RuntimeBudgetReceipt>;
 	budgetReceipt(
 		identity: Pick<RuntimeBudgetChange, "actorId" | "requestId">,
-		check: () => void,
+		authority?: Authority,
 	): Promise<RuntimeBudgetReceipt | null>;
-	budgetHistory(query: RuntimeBudgetQuery, check: () => void): Promise<RuntimeBudgetPage>;
+	budgetHistory(query: RuntimeBudgetQuery, authority?: Authority): Promise<RuntimeBudgetPage>;
 	profileChoices(): readonly { readonly id: string; readonly model: string; readonly cwd: string }[];
 	modelChoices(): Promise<readonly ModelDTO[]>;
 	modelAllowed(selection: string): boolean;
@@ -2502,33 +2511,33 @@ export interface ManagedAdapterPort {
 	catalog(options: CatalogOptions): RuntimeCatalog;
 	store(options: RuntimeStoreOptions): RuntimeStore;
 	records(options: RuntimeRecordsOptions): RuntimeRecords;
-	artifactHistory(ref: ConversationRef, strategyId: string, check: () => void): ArtifactHistory;
+	artifactHistory(ref: ConversationRef, strategyId: string, authority?: Authority): ArtifactHistory;
 	historicalWork(options: HistoricalWorkOptions): HistoricalWork;
 	readHistoricalEntry(
 		ref: ConversationRef,
 		input: HistoricalEntryInput,
-		check: () => void,
+		authority?: Authority,
 	): Promise<HistoricalEntryContent>;
 	jobs(options: RuntimeJobOptions): RuntimeJobs;
 	readConversation(
 		ref: ConversationRef,
-		check: () => void,
 		options?: ConversationReadOptions,
+		authority?: Authority,
 	): Promise<ConversationSnapshot>;
-	observationRevision(ref: ConversationRef, check: () => void): number;
-	prepareExecution(ref: ConversationRef, check: () => void): Promise<void>;
+	observationRevision(ref: ConversationRef, authority?: Authority): number;
+	prepareExecution(ref: ConversationRef, authority?: Authority): Promise<void>;
 	previewConversation(
 		ref: ConversationRef,
-		check: () => void,
 		options?: ConversationPreviewOptions,
+		authority?: Authority,
 	): Promise<ConversationSnapshot>;
 	readContent(
 		ref: ConversationRef,
 		reference: ConversationContentReference,
 		range: ConversationContentRange,
-		check: () => void,
+		authority?: Authority,
 	): Promise<ConversationContentChunk>;
-	writeDisplay(ref: ConversationRef, input: DisplayWrite, check: () => void): Promise<DisplayReceipt>;
+	writeDisplay(ref: ConversationRef, input: DisplayWrite, authority?: Authority): Promise<DisplayReceipt>;
 	attach(
 		ref: ConversationRef,
 		notify: (notice: Notice) => void,
@@ -2790,7 +2799,6 @@ async function claimWriter(storageDir: string, offline = false): Promise<() => P
 	}
 	return release;
 }
-class MutationDenied extends Error {}
 /** This configuration attempt was refused before commit. Any earlier request retains its own receipt. */
 export class ConfigurationChangeRefusedError extends MutationDenied {
 	constructor(message: string) {
@@ -3142,7 +3150,7 @@ function backendJobTask(definition: RuntimeJobDefinition, validate: (ref: Conver
 					if (transitioned) throw new Error("Job step already checkpointed");
 					if (!started) throw new Error("Job not started");
 					validate(started.spec.target);
-					checkAuthority(() => definition.authorize(started!.spec.actorId, copy(started!.spec.target)));
+					checkAuthority(createAuthority(() => definition.authorize(started!.spec.actorId, copy(started!.spec.target))));
 				};
 				const unknown = async () => {
 					await runtime.commit(async (tx) => {
@@ -3281,9 +3289,9 @@ const BackgroundAnchor = defineTask<{}, { phase: "hold"; tick: number }, null>({
 		await runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context);
 	},
 });
-function checkAuthority(check: () => void): void {
+function checkAuthority(authority?: Authority, signal?: AbortSignal): void {
 	try {
-		check();
+		verifyAuthority(authority, signal);
 	} catch (error) {
 		throw new MutationDenied(error instanceof Error ? error.message : String(error));
 	}
@@ -3942,7 +3950,14 @@ export class DurableAdapter {
 				const env = await this.#execution();
 				admit();
 				if (!env) throw new Error("Execution environment is not configured");
-				return boundExecutionAccess(env.driver, check, admit, track, context.abortSignal, resources);
+				return boundExecutionAccess(
+					env.driver,
+					createAuthority(check),
+					admit,
+					track,
+					context.abortSignal,
+					resources,
+				);
 			});
 			try {
 				return await work(invocation);
@@ -4204,26 +4219,26 @@ export class DurableAdapter {
 			cwd: approvedDirectory(agent.cwd, managed.cwdRoots),
 		};
 	}
-	async #budgetRead<T>(check: () => void, read: () => Promise<T>): Promise<T> {
+	async #budgetRead<T>(authority: Authority | undefined, read: () => Promise<T>): Promise<T> {
 		this.#managedReady();
-		checkAuthority(check);
+		checkAuthority(authority);
 		try {
 			const result = await read();
 			this.#managedReady();
-			checkAuthority(check);
+			checkAuthority(authority);
 			return copy(result);
 		} catch (error) {
 			if (!(error instanceof MutationDenied)) this.storageUnknown("Runtime budget read unavailable");
 			throw error;
 		}
 	}
-	#budgetPolicy(check: () => void): Promise<RuntimeBudgetSnapshot> {
-		return this.#budgetRead(check, () =>
+	#budgetPolicy(authority?: Authority): Promise<RuntimeBudgetSnapshot> {
+		return this.#budgetRead(authority, () =>
 			this.#persist(async (tx) => {
 				const state = await tx.doc(RuntimeDoc),
 					policy = await tx.doc(BudgetPolicyDoc);
 				budgetHead(state, policy);
-				checkAuthority(check);
+				checkAuthority(authority);
 				return {
 					version: policy.version,
 					limits: { ...state.limits },
@@ -4233,9 +4248,9 @@ export class DurableAdapter {
 			}),
 		);
 	}
-	async #changeBudget(raw: RuntimeBudgetChange, check: () => void): Promise<RuntimeBudgetReceipt> {
+	async #changeBudget(raw: RuntimeBudgetChange, authority?: Authority): Promise<RuntimeBudgetReceipt> {
 		this.#managedReady();
-		checkAuthority(check);
+		checkAuthority(authority);
 		if (
 			!raw ||
 			Object.keys(raw).sort().join(",") !== "actorId,expectedVersion,limits,reason,requestId" ||
@@ -4258,7 +4273,7 @@ export class DurableAdapter {
 				policy = await tx.doc(BudgetPolicyDoc);
 			budgetHead(state, policy);
 			const request = await tx.doc(BudgetRequestDoc, key, null);
-			checkAuthority(check);
+			checkAuthority(authority);
 			if (request.version > 0) {
 				if (request.fingerprint !== fingerprint)
 					throw new BudgetChangeRefusedError("CONFLICT", "Budget request identity conflict");
@@ -4271,7 +4286,7 @@ export class DurableAdapter {
 					row.receipt.requestId !== input.requestId
 				)
 					throw new Error("Budget receipt identity unavailable");
-				checkAuthority(check);
+				checkAuthority(authority);
 				return storedJson<RuntimeBudgetReceipt>(row.receipt);
 			}
 			if (input.expectedVersion !== policy.version)
@@ -4283,17 +4298,17 @@ export class DurableAdapter {
 			});
 			request.version = result.version;
 			request.fingerprint = fingerprint;
-			checkAuthority(check);
+			checkAuthority(authority);
 			return result;
 		});
-		checkAuthority(check);
+		checkAuthority(authority);
 		return copy(receipt);
 	}
 	#budgetReceipt(
 		raw: Pick<RuntimeBudgetChange, "actorId" | "requestId">,
-		check: () => void,
+		authority?: Authority,
 	): Promise<RuntimeBudgetReceipt | null> {
-		return this.#budgetRead(check, async () => {
+		return this.#budgetRead(authority, async () => {
 			if (
 				!raw ||
 				Object.keys(raw).sort().join(",") !== "actorId,requestId" ||
@@ -4322,8 +4337,8 @@ export class DurableAdapter {
 			return row.receipt;
 		});
 	}
-	#budgetHistory(raw: RuntimeBudgetQuery, check: () => void): Promise<RuntimeBudgetPage> {
-		return this.#budgetRead(check, async () => {
+	#budgetHistory(raw: RuntimeBudgetQuery, authority?: Authority): Promise<RuntimeBudgetPage> {
+		return this.#budgetRead(authority, async () => {
 			if (
 				!raw ||
 				Object.keys(raw).some((key) => !["limit", "beforeVersion"].includes(key)) ||
@@ -4351,11 +4366,13 @@ export class DurableAdapter {
 	}
 	#managedPort(): ManagedAdapterPort {
 		return Object.freeze({
-			budgetPolicy: (check: () => void) => this.#budgetPolicy(check),
-			changeBudget: (input: RuntimeBudgetChange, check: () => void) => this.#changeBudget(input, check),
-			budgetReceipt: (identity: Pick<RuntimeBudgetChange, "actorId" | "requestId">, check: () => void) =>
-				this.#budgetReceipt(identity, check),
-			budgetHistory: (query: RuntimeBudgetQuery, check: () => void) => this.#budgetHistory(query, check),
+			budgetPolicy: (authority?: Authority) => this.#budgetPolicy(authority),
+			changeBudget: (input: RuntimeBudgetChange, authority?: Authority) =>
+				this.#changeBudget(input, authority),
+			budgetReceipt: (identity: Pick<RuntimeBudgetChange, "actorId" | "requestId">, authority?: Authority) =>
+				this.#budgetReceipt(identity, authority),
+			budgetHistory: (query: RuntimeBudgetQuery, authority?: Authority) =>
+				this.#budgetHistory(query, authority),
 			view: () => {
 				const managed = this.#managed!;
 				return copy({
@@ -4434,43 +4451,50 @@ export class DurableAdapter {
 			catalog: (options: CatalogOptions) => this.#catalog(options),
 			store: (options: RuntimeStoreOptions) => this.#store(options),
 			records: (options: RuntimeRecordsOptions) => this.#records(options),
-			artifactHistory: (ref: ConversationRef, strategyId: string, check: () => void) =>
-				this.#artifactHistory(ref, strategyId, check),
+			artifactHistory: (ref: ConversationRef, strategyId: string, authority?: Authority) =>
+				this.#artifactHistory(ref, strategyId, authority),
 			historicalWork: (options: HistoricalWorkOptions) => this.#historicalWork(options),
-			readHistoricalEntry: (ref: ConversationRef, input: HistoricalEntryInput, check: () => void) =>
-				this.#readHistoricalEntry(ref, input, check),
+			readHistoricalEntry: (ref: ConversationRef, input: HistoricalEntryInput, authority?: Authority) =>
+				this.#readHistoricalEntry(ref, input, authority),
 			jobs: (options: RuntimeJobOptions) => this.#jobs(options),
-			readConversation: (ref: ConversationRef, check: () => void, options?: ConversationReadOptions) =>
-				this.#readConversation(ref, check, options),
-			observationRevision: (ref: ConversationRef, check: () => void) => {
-				checkAuthority(() => {
-					this.#validateReference(ref);
-					check();
-				});
+			readConversation: (ref: ConversationRef, options?: ConversationReadOptions, authority?: Authority) =>
+				this.#readConversation(ref, options, authority),
+			observationRevision: (ref: ConversationRef, authority?: Authority) => {
+				checkAuthority(
+					createAuthority(() => {
+						this.#validateReference(ref);
+						verifyAuthority(authority);
+					}),
+				);
 				return this.#previewVersion;
 			},
-			prepareExecution: async (ref: ConversationRef, check: () => void) => {
+			prepareExecution: async (ref: ConversationRef, authority?: Authority) => {
 				const authorize = () =>
-					checkAuthority(() => {
-						this.#validateReference(ref);
-						check();
-					});
+					checkAuthority(
+						createAuthority(() => {
+							this.#validateReference(ref);
+							verifyAuthority(authority);
+						}),
+					);
 				authorize();
 				const route = this.#routes.get(conversationId(ref.conversationId));
 				if (!route || route.#disposed) throw new MutationDenied("Conversation execution frame is not bound");
 				await route.refreshCache(true);
 				authorize();
 			},
-			previewConversation: (ref: ConversationRef, check: () => void, options?: ConversationPreviewOptions) =>
-				this.#previewConversation(ref, check, options),
+			previewConversation: (
+				ref: ConversationRef,
+				options?: ConversationPreviewOptions,
+				authority?: Authority,
+			) => this.#previewConversation(ref, options, authority),
 			readContent: (
 				ref: ConversationRef,
 				reference: ConversationContentReference,
 				range: ConversationContentRange,
-				check: () => void,
-			) => this.#readContent(ref, reference, range, check),
-			writeDisplay: (ref: ConversationRef, input: DisplayWrite, check: () => void) =>
-				this.#writeDisplay(ref, input, check),
+				authority?: Authority,
+			) => this.#readContent(ref, reference, range, authority),
+			writeDisplay: (ref: ConversationRef, input: DisplayWrite, authority?: Authority) =>
+				this.#writeDisplay(ref, input, authority),
 			createConversation: async (spec: ConversationSpec): Promise<ConversationRef> => {
 				const managed = this.#managedReady();
 				const profileId = spec.profile ?? "default",
@@ -4557,8 +4581,8 @@ export class DurableAdapter {
 	}
 	async #readConversation(
 		rawRef: ConversationRef,
-		check: () => void,
 		rawOptions: ConversationReadOptions = {},
+		authority?: Authority,
 	): Promise<ConversationSnapshot> {
 		const ref = copy(rawRef),
 			options = copy(rawOptions);
@@ -4577,10 +4601,12 @@ export class DurableAdapter {
 		)
 			throw new MutationDenied("Invalid bounded Conversation page options");
 		const authorize = () =>
-			checkAuthority(() => {
-				this.#validateReference(ref);
-				check();
-			});
+			checkAuthority(
+				createAuthority(() => {
+					this.#validateReference(ref);
+					verifyAuthority(authority);
+				}),
+			);
 		authorize();
 		const route = this.#routes.get(conversationId(ref.conversationId));
 		if (!route || route.#disposed) throw new MutationDenied("Conversation observation is not bound");
@@ -4706,8 +4732,8 @@ export class DurableAdapter {
 	}
 	async #previewConversation(
 		rawRef: ConversationRef,
-		check: () => void,
 		rawOptions: ConversationPreviewOptions = {},
+		authority?: Authority,
 	): Promise<ConversationSnapshot> {
 		const ref = copy(rawRef),
 			options = copy(rawOptions);
@@ -4727,10 +4753,12 @@ export class DurableAdapter {
 		)
 			throw new MutationDenied("Invalid bounded Conversation preview options");
 		const authorize = () =>
-			checkAuthority(() => {
-				this.#validateReference(ref);
-				check();
-			});
+			checkAuthority(
+				createAuthority(() => {
+					this.#validateReference(ref);
+					verifyAuthority(authority);
+				}),
+			);
 		authorize();
 		const route = this.#routes.get(conversationId(ref.conversationId));
 		if (!route || route.#disposed) throw new MutationDenied("Conversation observation is not bound");
@@ -4815,16 +4843,18 @@ export class DurableAdapter {
 		rawRef: ConversationRef,
 		rawReference: ConversationContentReference,
 		rawRange: ConversationContentRange,
-		check: () => void,
+		authority?: Authority,
 	): Promise<ConversationContentChunk> {
 		const ref = copy(rawRef),
 			reference = copy(rawReference),
 			range = copy(rawRange);
 		const authorize = () =>
-			checkAuthority(() => {
-				this.#validateReference(ref);
-				check();
-			});
+			checkAuthority(
+				createAuthority(() => {
+					this.#validateReference(ref);
+					verifyAuthority(authority);
+				}),
+			);
 		authorize();
 		if (
 			!reference ||
@@ -4874,15 +4904,17 @@ export class DurableAdapter {
 	async #writeDisplay(
 		rawRef: ConversationRef,
 		rawInput: DisplayWrite,
-		check: () => void,
+		authority?: Authority,
 	): Promise<DisplayReceipt> {
 		const ref = copy(rawRef),
 			input = copy(rawInput);
 		const authorize = () =>
-			checkAuthority(() => {
-				this.#validateReference(ref);
-				check();
-			});
+			checkAuthority(
+				createAuthority(() => {
+					this.#validateReference(ref);
+					verifyAuthority(authority);
+				}),
+			);
 		authorize();
 		if (
 			!input ||
@@ -4927,17 +4959,19 @@ export class DurableAdapter {
 	async #readHistoricalEntry(
 		rawRef: ConversationRef,
 		rawInput: HistoricalEntryInput,
-		check: () => void,
+		authority?: Authority,
 	): Promise<HistoricalEntryContent> {
 		const ref = copy(rawRef),
 			input = copy(rawInput),
 			offset = input.offset ?? 0,
 			limit = input.limit ?? 4096;
 		const authorize = () =>
-			checkAuthority(() => {
-				this.#validateReference(ref);
-				check();
-			});
+			checkAuthority(
+				createAuthority(() => {
+					this.#validateReference(ref);
+					verifyAuthority(authority);
+				}),
+			);
 		authorize();
 		if (
 			!/^[1-9][0-9]*$/u.test(input.entryId) ||
@@ -5016,11 +5050,11 @@ export class DurableAdapter {
 					native.check();
 					return native.sessionId;
 				},
-				validate: async (plan, check) => {
+				validate: async (plan, auth) => {
 					policy(plan);
-					const history = this.#artifactHistory(plan.source, plan.strategyId, check);
+					const history = this.#artifactHistory(plan.source, plan.strategyId, auth);
 					for (const ref of plan.artifacts) await history.read(ref);
-					check();
+					checkAuthority(auth);
 				},
 				run: async (plan, callbacks, validateCall, signal) => {
 					const approved = policy(plan),
@@ -5050,7 +5084,7 @@ export class DurableAdapter {
 								validateCall,
 								check: () => {
 									this.#validateReference(plan.source);
-									callbacks.check();
+									verifyAuthority(callbacks.authority);
 								},
 								begin: callbacks.begin,
 								complete: callbacks.complete,
@@ -5065,21 +5099,20 @@ export class DurableAdapter {
 				},
 				recover: (plan) => native.recover(source(plan), plan.request),
 				active: (plan) => native.active(source(plan).jobId),
-				retired: (plan, check) => native.retired(source(plan), plan.request, check),
+				retired: (plan, auth) => native.retired(source(plan), plan.request, auth),
 			},
 			{ maxPending, maxAttempts },
 		);
 	}
-	#artifactHistory(rawRef: ConversationRef, strategyId: string, check: () => void): ArtifactHistory {
+	#artifactHistory(rawRef: ConversationRef, strategyId: string, authority?: Authority): ArtifactHistory {
 		const ref = copy(rawRef);
 		if (typeof strategyId !== "string" || !strategyId || strategyId.length > 256)
 			throw new MutationDenied("Invalid artifact strategy identity");
-		const authorize = () =>
-			checkAuthority(() => {
-				this.#validateReference(ref);
-				check();
-			});
-		authorize();
+		const bound = createAuthority(() => {
+			this.#validateReference(ref);
+			verifyAuthority(authority);
+		});
+		checkAuthority(bound);
 		this.#boundedRecords = true;
 		const namespace = JSON.stringify([
 			"pakka.conversation-journal.v2",
@@ -5099,7 +5132,7 @@ export class DurableAdapter {
 		return createArtifactHistoryReader({
 			ref,
 			strategyId,
-			check: authorize,
+			authority: bound,
 			head: () =>
 				load(async () => {
 					const direct = await this.#harness.snapshot(JournalHeadDoc, key, BACKGROUND_CONTEXT);
@@ -5138,23 +5171,6 @@ export class DurableAdapter {
 		const address = (kind: string, key: string) => hash([namespace, kind, key]);
 		const name = (value: unknown): value is string =>
 			typeof value === "string" && value.length > 0 && value.length <= 256 && !/[\u0000-\u001f]/u.test(value);
-		const authority = (check: () => void) =>
-			checkAuthority(() => {
-				this.#managedReady();
-				check();
-			});
-		const read = async <T>(check: () => void, load: () => Promise<T>): Promise<T> => {
-			authority(check);
-			let value: T;
-			try {
-				value = await load();
-			} catch (error) {
-				if (!(error instanceof MutationDenied)) this.storageUnknown("Records read unknown: " + String(error));
-				throw error;
-			}
-			authority(check);
-			return copy(value);
-		};
 		const object = (value: JsonObject) => {
 			try {
 				json(value);
@@ -5169,258 +5185,281 @@ export class DurableAdapter {
 			)
 				throw new RecordsRequestRefusedError("capacity", "Record byte capacity exceeded");
 		};
-		return Object.freeze({
-			revision: async (stream: string, check: () => void) => {
-				if (!name(stream)) throw new RecordsRequestRefusedError("invalid", "Invalid stream identity");
-				return read(
-					check,
-					async () =>
-						(await this.#harness.snapshot(RecordStreamDoc, address("stream", stream), BACKGROUND_CONTEXT))
-							?.count ?? 0,
+		const make = (bound?: Authority): RuntimeRecords => {
+			const authority = (signal?: AbortSignal) =>
+				checkAuthority(
+					createAuthority(() => {
+						this.#managedReady();
+						verifyAuthority(bound, signal);
+					}),
 				);
-			},
-			get: async (key: string, check: () => void) => {
-				if (!name(key)) throw new RecordsRequestRefusedError("invalid", "Invalid record key");
-				return read(check, async () => {
-					const state = await this.#harness.snapshot(RecordCellDoc, address("key", key), BACKGROUND_CONTEXT);
-					return { key, version: state?.version ?? 0, data: state?.data ?? null };
-				});
-			},
-			receipt: async (requestId: string, check: () => void) => {
-				if (!name(requestId))
-					throw new RecordsRequestRefusedError("invalid", "Invalid records request identity");
-				return read(
-					check,
-					async () =>
-						(
-							await this.#harness.snapshot(
-								RecordReceiptDoc,
-								address("receipt", requestId),
-								BACKGROUND_CONTEXT,
-							)
-						)?.receipt ?? null,
-				);
-			},
-			commit: async (rawInput: RuntimeRecordsCommit, check: () => void) => {
-				const beforeCommit = () => {
-					try {
-						authority(check);
-					} catch {
-						throw new RecordsRequestRefusedError("denied", "Records authority refused before commit");
-					}
-				};
-				beforeCommit();
-				if (
-					!rawInput ||
-					!name(rawInput.requestId) ||
-					!Array.isArray(rawInput.reads) ||
-					!Array.isArray(rawInput.writes) ||
-					!Array.isArray(rawInput.append) ||
-					rawInput.reads.length > 128 ||
-					rawInput.writes.length > 64 ||
-					rawInput.append.length > 64
-				)
-					throw new RecordsRequestRefusedError("invalid", "Invalid bounded records transaction");
-				for (const value of rawInput.reads)
-					if (
-						!value ||
-						!name(value.key) ||
-						!Number.isSafeInteger(value.version) ||
-						value.version < 0 ||
-						value.version >= Number.MAX_SAFE_INTEGER
-					)
-						throw new RecordsRequestRefusedError("invalid", "Invalid record version");
-				if (
-					rawInput.freezeLegacy &&
-					(!Number.isSafeInteger(rawInput.freezeLegacy.expectedVersion) ||
-						rawInput.freezeLegacy.expectedVersion < 0 ||
-						!Number.isSafeInteger(rawInput.freezeLegacy.maxBytes) ||
-						rawInput.freezeLegacy.maxBytes < 1 ||
-						rawInput.freezeLegacy.maxBytes > 16 * 1024 * 1024)
-				)
-					throw new RecordsRequestRefusedError("invalid", "Invalid legacy migration boundary");
-				const expectations = new Map(rawInput.reads.map((r) => [r.key, r.version]));
-				if (
-					expectations.size !== rawInput.reads.length ||
-					new Set(rawInput.writes.map((w) => w.key)).size !== rawInput.writes.length
-				)
-					throw new RecordsRequestRefusedError("invalid", "Duplicate record key");
-				for (const value of rawInput.writes) {
-					if (!value || !name(value.key) || !expectations.has(value.key))
-						throw new RecordsRequestRefusedError("invalid", "Every write requires a read version");
-					object(value.data);
+			const read = async <T>(signal: AbortSignal | undefined, load: () => Promise<T>): Promise<T> => {
+				authority(signal);
+				let value: T;
+				try {
+					value = await load();
+				} catch (error) {
+					if (!(error instanceof MutationDenied)) this.storageUnknown("Records read unknown: " + String(error));
+					throw error;
 				}
-				for (const value of rawInput.append) {
-					if (!value || !name(value.stream))
-						throw new RecordsRequestRefusedError("invalid", "Invalid stream identity");
-					object(value.data);
-				}
-				if (rawInput.work !== undefined && (!Array.isArray(rawInput.work) || rawInput.work.length > 64))
-					throw new RecordsRequestRefusedError("invalid", "Invalid active work set");
-				for (const item of rawInput.work ?? [])
-					if (
-						!item ||
-						!name(item.key) ||
-						(item.state !== null && (!name(item.state) || item.state.length > 64)) ||
-						!rawInput.writes.some((row) => row.key === item.key)
-					)
-						throw new RecordsRequestRefusedError("invalid", "Work requires an exact record write");
-				if (new Set((rawInput.work ?? []).map((item) => item.key)).size !== (rawInput.work?.length ?? 0))
-					throw new RecordsRequestRefusedError("invalid", "Duplicate work key");
-				if (Buffer.byteLength(JSON.stringify(rawInput)) > 1024 * 1024)
-					throw new RecordsRequestRefusedError("capacity", "Transaction byte capacity exceeded");
-				const input = copy(rawInput),
-					fingerprint = hash(input);
-				const result = await this.#persist(async (tx) => {
+				authority(signal);
+				return copy(value);
+			};
+			return Object.freeze({
+				withAuthority: (next: Authority) => make(composeAuthority(bound, next)),
+				revision: async (stream: string, signal?: AbortSignal) => {
+					if (!name(stream)) throw new RecordsRequestRefusedError("invalid", "Invalid stream identity");
+					return read(
+						signal,
+						async () =>
+							(await this.#harness.snapshot(RecordStreamDoc, address("stream", stream), BACKGROUND_CONTEXT))
+								?.count ?? 0,
+					);
+				},
+				get: async (key: string, signal?: AbortSignal) => {
+					if (!name(key)) throw new RecordsRequestRefusedError("invalid", "Invalid record key");
+					return read(signal, async () => {
+						const state = await this.#harness.snapshot(RecordCellDoc, address("key", key), BACKGROUND_CONTEXT);
+						return { key, version: state?.version ?? 0, data: state?.data ?? null };
+					});
+				},
+				receipt: async (requestId: string, signal?: AbortSignal) => {
+					if (!name(requestId))
+						throw new RecordsRequestRefusedError("invalid", "Invalid records request identity");
+					return read(
+						signal,
+						async () =>
+							(
+								await this.#harness.snapshot(
+									RecordReceiptDoc,
+									address("receipt", requestId),
+									BACKGROUND_CONTEXT,
+								)
+							)?.receipt ?? null,
+					);
+				},
+				commit: async (rawInput: RuntimeRecordsCommit, signal?: AbortSignal) => {
+					const beforeCommit = () => {
+						try {
+							authority(signal);
+						} catch {
+							throw new RecordsRequestRefusedError("denied", "Records authority refused before commit");
+						}
+					};
 					beforeCommit();
-					const saved = await tx.doc(RecordReceiptDoc, address("receipt", input.requestId), null);
-					if (saved.receipt) {
-						if (saved.receipt.fingerprint !== fingerprint)
-							throw new RecordsRequestRefusedError("conflict", "Records request identity conflict");
+					if (
+						!rawInput ||
+						!name(rawInput.requestId) ||
+						!Array.isArray(rawInput.reads) ||
+						!Array.isArray(rawInput.writes) ||
+						!Array.isArray(rawInput.append) ||
+						rawInput.reads.length > 128 ||
+						rawInput.writes.length > 64 ||
+						rawInput.append.length > 64
+					)
+						throw new RecordsRequestRefusedError("invalid", "Invalid bounded records transaction");
+					for (const value of rawInput.reads)
+						if (
+							!value ||
+							!name(value.key) ||
+							!Number.isSafeInteger(value.version) ||
+							value.version < 0 ||
+							value.version >= Number.MAX_SAFE_INTEGER
+						)
+							throw new RecordsRequestRefusedError("invalid", "Invalid record version");
+					if (
+						rawInput.freezeLegacy &&
+						(!Number.isSafeInteger(rawInput.freezeLegacy.expectedVersion) ||
+							rawInput.freezeLegacy.expectedVersion < 0 ||
+							!Number.isSafeInteger(rawInput.freezeLegacy.maxBytes) ||
+							rawInput.freezeLegacy.maxBytes < 1 ||
+							rawInput.freezeLegacy.maxBytes > 16 * 1024 * 1024)
+					)
+						throw new RecordsRequestRefusedError("invalid", "Invalid legacy migration boundary");
+					const expectations = new Map(rawInput.reads.map((r) => [r.key, r.version]));
+					if (
+						expectations.size !== rawInput.reads.length ||
+						new Set(rawInput.writes.map((w) => w.key)).size !== rawInput.writes.length
+					)
+						throw new RecordsRequestRefusedError("invalid", "Duplicate record key");
+					for (const value of rawInput.writes) {
+						if (!value || !name(value.key) || !expectations.has(value.key))
+							throw new RecordsRequestRefusedError("invalid", "Every write requires a read version");
+						object(value.data);
+					}
+					for (const value of rawInput.append) {
+						if (!value || !name(value.stream))
+							throw new RecordsRequestRefusedError("invalid", "Invalid stream identity");
+						object(value.data);
+					}
+					if (rawInput.work !== undefined && (!Array.isArray(rawInput.work) || rawInput.work.length > 64))
+						throw new RecordsRequestRefusedError("invalid", "Invalid active work set");
+					for (const item of rawInput.work ?? [])
+						if (
+							!item ||
+							!name(item.key) ||
+							(item.state !== null && (!name(item.state) || item.state.length > 64)) ||
+							!rawInput.writes.some((row) => row.key === item.key)
+						)
+							throw new RecordsRequestRefusedError("invalid", "Work requires an exact record write");
+					if (new Set((rawInput.work ?? []).map((item) => item.key)).size !== (rawInput.work?.length ?? 0))
+						throw new RecordsRequestRefusedError("invalid", "Duplicate work key");
+					if (Buffer.byteLength(JSON.stringify(rawInput)) > 1024 * 1024)
+						throw new RecordsRequestRefusedError("capacity", "Transaction byte capacity exceeded");
+					const input = copy(rawInput),
+						fingerprint = hash(input);
+					const result = await this.#persist(async (tx) => {
+						beforeCommit();
+						const saved = await tx.doc(RecordReceiptDoc, address("receipt", input.requestId), null);
+						if (saved.receipt) {
+							if (saved.receipt.fingerprint !== fingerprint)
+								throw new RecordsRequestRefusedError("conflict", "Records request identity conflict");
+							beforeCommit();
+							return storedJson<RuntimeRecordsReceipt>(saved.receipt);
+						}
+						if (input.freezeLegacy) {
+							const fence = await tx.doc(RecordLegacyFenceDoc, namespace, null);
+							const old = await tx.doc(CoordinatorDoc, namespace, {
+								namespace,
+								maxBytes: input.freezeLegacy.maxBytes,
+							});
+							if (
+								old.version !== input.freezeLegacy.expectedVersion ||
+								old.options.maxBytes !== input.freezeLegacy.maxBytes ||
+								fence.frozen
+							)
+								throw new RecordsRequestRefusedError("conflict", "Legacy migration snapshot conflict");
+							fence.frozen = true;
+							fence.version = old.version;
+						}
+						for (const item of input.reads) {
+							const state = await tx.doc(RecordCellDoc, address("key", item.key), null);
+							if (state.version !== item.version)
+								throw new RecordsRequestRefusedError("conflict", "Record version conflict: " + item.key);
+						}
+						for (const item of input.writes) {
+							const state = await tx.doc(RecordCellDoc, address("key", item.key), null);
+							state.data = storedJson<JsonRepresentation<JsonObject>>(item.data);
+							state.version++;
+						}
+						for (const item of input.append) {
+							const streamKey = address("stream", item.stream);
+							const head = await tx.doc(RecordStreamDoc, streamKey, null);
+							if (!Number.isSafeInteger(head.count) || head.count >= Number.MAX_SAFE_INTEGER)
+								throw new RecordsRequestRefusedError("capacity", "Stream sequence exhausted");
+							head.count++;
+							const row = await tx.doc(RecordItemDoc, streamKey + "." + head.count, null);
+							if (row.data !== null) throw new Error("Record stream item already exists");
+							row.data = storedJson<JsonRepresentation<JsonObject>>(item.data);
+						}
+						const work = await tx.doc(RecordWorkDoc);
+						for (const item of input.writes) {
+							const id = address("key", item.key);
+							if (work.items[id]) work.items[id]!.fingerprint = hash(item.data);
+						}
+						for (const item of input.work ?? []) {
+							const id = address("key", item.key);
+							if (item.state === null) delete work.items[id];
+							else
+								work.items[id] = {
+									namespace,
+									key: item.key,
+									state: item.state,
+									fingerprint: hash(input.writes.find((row) => row.key === item.key)!.data),
+								};
+						}
+						if (Object.keys(work.items).length > 1024 || Buffer.byteLength(JSON.stringify(work)) > 1024 * 1024)
+							throw new RecordsRequestRefusedError("capacity", "Active record work capacity exceeded");
+						const head = await tx.doc(RecordSequenceDoc, namespace, null);
+						if (!Number.isSafeInteger(head.sequence) || head.sequence >= Number.MAX_SAFE_INTEGER)
+							throw new RecordsRequestRefusedError("capacity", "Records sequence exhausted");
+						head.sequence++;
+						saved.receipt = { requestId: input.requestId, sequence: head.sequence, fingerprint };
 						beforeCommit();
 						return storedJson<RuntimeRecordsReceipt>(saved.receipt);
-					}
-					if (input.freezeLegacy) {
-						const fence = await tx.doc(RecordLegacyFenceDoc, namespace, null);
-						const old = await tx.doc(CoordinatorDoc, namespace, {
-							namespace,
-							maxBytes: input.freezeLegacy.maxBytes,
-						});
-						if (
-							old.version !== input.freezeLegacy.expectedVersion ||
-							old.options.maxBytes !== input.freezeLegacy.maxBytes ||
-							fence.frozen
-						)
-							throw new RecordsRequestRefusedError("conflict", "Legacy migration snapshot conflict");
-						fence.frozen = true;
-						fence.version = old.version;
-					}
-					for (const item of input.reads) {
-						const state = await tx.doc(RecordCellDoc, address("key", item.key), null);
-						if (state.version !== item.version)
-							throw new RecordsRequestRefusedError("conflict", "Record version conflict: " + item.key);
-					}
-					for (const item of input.writes) {
-						const state = await tx.doc(RecordCellDoc, address("key", item.key), null);
-						state.data = storedJson<JsonRepresentation<JsonObject>>(item.data);
-						state.version++;
-					}
-					for (const item of input.append) {
-						const streamKey = address("stream", item.stream);
-						const head = await tx.doc(RecordStreamDoc, streamKey, null);
-						if (!Number.isSafeInteger(head.count) || head.count >= Number.MAX_SAFE_INTEGER)
-							throw new RecordsRequestRefusedError("capacity", "Stream sequence exhausted");
-						head.count++;
-						const row = await tx.doc(RecordItemDoc, streamKey + "." + head.count, null);
-						if (row.data !== null) throw new Error("Record stream item already exists");
-						row.data = storedJson<JsonRepresentation<JsonObject>>(item.data);
-					}
-					const work = await tx.doc(RecordWorkDoc);
-					for (const item of input.writes) {
-						const id = address("key", item.key);
-						if (work.items[id]) work.items[id]!.fingerprint = hash(item.data);
-					}
-					for (const item of input.work ?? []) {
-						const id = address("key", item.key);
-						if (item.state === null) delete work.items[id];
-						else
-							work.items[id] = {
-								namespace,
-								key: item.key,
-								state: item.state,
-								fingerprint: hash(input.writes.find((row) => row.key === item.key)!.data),
-							};
-					}
-					if (Object.keys(work.items).length > 1024 || Buffer.byteLength(JSON.stringify(work)) > 1024 * 1024)
-						throw new RecordsRequestRefusedError("capacity", "Active record work capacity exceeded");
-					const head = await tx.doc(RecordSequenceDoc, namespace, null);
-					if (!Number.isSafeInteger(head.sequence) || head.sequence >= Number.MAX_SAFE_INTEGER)
-						throw new RecordsRequestRefusedError("capacity", "Records sequence exhausted");
-					head.sequence++;
-					saved.receipt = { requestId: input.requestId, sequence: head.sequence, fingerprint };
-					beforeCommit();
-					return storedJson<RuntimeRecordsReceipt>(saved.receipt);
-				});
-				try {
-					authority(check);
-				} catch {
-					throw new RecordsPublicationError();
-				}
-				return copy(result);
-			},
-			page: async (rawQuery: RuntimeRecordsQuery, check: () => void) => {
-				if (!rawQuery || !name(rawQuery.stream))
-					throw new RecordsRequestRefusedError("invalid", "Invalid stream query");
-				const query = copy(rawQuery),
-					limit = query.limit ?? 32,
-					maxBytes = query.maxBytes ?? 256 * 1024;
-				if (
-					!Number.isSafeInteger(limit) ||
-					limit < 1 ||
-					limit > 128 ||
-					!Number.isSafeInteger(maxBytes) ||
-					maxBytes < 1024 ||
-					maxBytes > 1024 * 1024
-				)
-					throw new RecordsRequestRefusedError("capacity", "Invalid stream page budget");
-				const streamKey = address("stream", query.stream),
-					binding = hash([this.#sessionId, namespace, query.stream]);
-				let position: number | undefined;
-				if (query.cursor !== undefined) {
+					});
 					try {
-						if (typeof query.cursor !== "string" || query.cursor.length > 1024) throw Error();
-						const cursor = JSON.parse(Buffer.from(query.cursor, "base64url").toString("utf8"));
-						if (
-							!cursor ||
-							cursor.binding !== binding ||
-							!Number.isSafeInteger(cursor.position) ||
-							cursor.position < 1
-						)
-							throw Error();
-						position = cursor.position;
+						authority(signal);
 					} catch {
-						throw new RecordsRequestRefusedError("invalid", "Invalid stream cursor");
+						throw new RecordsPublicationError();
 					}
-				}
-				return read(check, async () => {
-					const head = await this.#harness.snapshot(RecordStreamDoc, streamKey, BACKGROUND_CONTEXT);
-					if (position === undefined) position = head?.count ?? 0;
-					if (position > (head?.count ?? 0))
-						throw new RecordsRequestRefusedError("invalid", "Stream cursor beyond history");
-					const startCursor = position
-						? Buffer.from(JSON.stringify({ binding, position })).toString("base64url")
-						: null;
-					const items: { position: number; data: JsonObject }[] = [];
-					let bytes = 768;
-					while (position > 0 && items.length < limit) {
-						authority(check);
-						const item = await this.#harness.snapshot(
-							RecordItemDoc,
-							streamKey + "." + position,
-							BACKGROUND_CONTEXT,
-						);
-						if (!item?.data) throw new Error("Record stream has a missing item");
-						const row = { position, data: item.data },
-							size = Buffer.byteLength(JSON.stringify(row)) + 1;
-						if (bytes + size > maxBytes) {
-							if (!items.length)
-								throw new RecordsRequestRefusedError("capacity", "Stream item exceeds page byte budget");
-							break;
+					return copy(result);
+				},
+				page: async (rawQuery: RuntimeRecordsQuery, signal?: AbortSignal) => {
+					if (!rawQuery || !name(rawQuery.stream))
+						throw new RecordsRequestRefusedError("invalid", "Invalid stream query");
+					const query = copy(rawQuery),
+						limit = query.limit ?? 32,
+						maxBytes = query.maxBytes ?? 256 * 1024;
+					if (
+						!Number.isSafeInteger(limit) ||
+						limit < 1 ||
+						limit > 128 ||
+						!Number.isSafeInteger(maxBytes) ||
+						maxBytes < 1024 ||
+						maxBytes > 1024 * 1024
+					)
+						throw new RecordsRequestRefusedError("capacity", "Invalid stream page budget");
+					const streamKey = address("stream", query.stream),
+						binding = hash([this.#sessionId, namespace, query.stream]);
+					let position: number | undefined;
+					if (query.cursor !== undefined) {
+						try {
+							if (typeof query.cursor !== "string" || query.cursor.length > 1024) throw Error();
+							const cursor = JSON.parse(Buffer.from(query.cursor, "base64url").toString("utf8"));
+							if (
+								!cursor ||
+								cursor.binding !== binding ||
+								!Number.isSafeInteger(cursor.position) ||
+								cursor.position < 1
+							)
+								throw Error();
+							position = cursor.position;
+						} catch {
+							throw new RecordsRequestRefusedError("invalid", "Invalid stream cursor");
 						}
-						items.push(row);
-						bytes += size;
-						position--;
 					}
-					return {
-						items,
-						startCursor,
-						cursor: position
+					return read(signal, async () => {
+						const head = await this.#harness.snapshot(RecordStreamDoc, streamKey, BACKGROUND_CONTEXT);
+						if (position === undefined) position = head?.count ?? 0;
+						if (position > (head?.count ?? 0))
+							throw new RecordsRequestRefusedError("invalid", "Stream cursor beyond history");
+						const startCursor = position
 							? Buffer.from(JSON.stringify({ binding, position })).toString("base64url")
-							: null,
-					};
-				});
-			},
-		});
+							: null;
+						const items: { position: number; data: JsonObject }[] = [];
+						let bytes = 768;
+						while (position > 0 && items.length < limit) {
+							authority(signal);
+							const item = await this.#harness.snapshot(
+								RecordItemDoc,
+								streamKey + "." + position,
+								BACKGROUND_CONTEXT,
+							);
+							if (!item?.data) throw new Error("Record stream has a missing item");
+							const row = { position, data: item.data },
+								size = Buffer.byteLength(JSON.stringify(row)) + 1;
+							if (bytes + size > maxBytes) {
+								if (!items.length)
+									throw new RecordsRequestRefusedError("capacity", "Stream item exceeds page byte budget");
+								break;
+							}
+							items.push(row);
+							bytes += size;
+							position--;
+						}
+						return {
+							items,
+							startCursor,
+							cursor: position
+								? Buffer.from(JSON.stringify({ binding, position })).toString("base64url")
+								: null,
+						};
+					});
+				},
+			});
+		};
+		return make();
 	}
 	#store(rawOptions: RuntimeStoreOptions): RuntimeStore {
 		this.#managedReady();
@@ -5435,61 +5474,66 @@ export class DurableAdapter {
 		const optionsMatch = (state: { options: RuntimeStoreOptions }) => {
 			if (hash(state.options) !== hash(options)) throw new MutationDenied("Coordinator options conflict");
 		};
-		return Object.freeze({
-			snapshot: async () => {
-				this.#managedReady();
-				try {
-					const state = await this.#harness.snapshot(CoordinatorDoc, options.namespace, BACKGROUND_CONTEXT);
-					if (!state) return copy({ version: 0, data: {} });
-					optionsMatch(state);
-					return copy({ version: state.version, data: state.data });
-				} catch (error) {
-					if (!(error instanceof MutationDenied))
-						this.storageUnknown("Coordinator snapshot unknown: " + String(error));
-					throw error;
-				}
-			},
-			compareAndSet: async (expectedVersion: number, data: JsonObject, check: () => void) => {
-				this.#managedReady();
-				if (
-					!Number.isSafeInteger(expectedVersion) ||
-					expectedVersion < 0 ||
-					expectedVersion === Number.MAX_SAFE_INTEGER
-				)
-					throw new MutationDenied("Invalid coordinator CAS version");
-				if (!data || Array.isArray(data) || typeof data !== "object")
-					throw new MutationDenied("Coordinator data must be a JSON object");
-				json(data);
-				const serialized = JSON.stringify(data);
-				if (Buffer.byteLength(serialized, "utf8") > options.maxBytes)
-					throw new MutationDenied("Coordinator capacity exhausted");
-				const input = storedJson<JsonRepresentation<JsonObject>>(data);
-				const authority = () => {
+		const make = (bound?: Authority): RuntimeStore =>
+			Object.freeze({
+				withAuthority: (next: Authority) => make(composeAuthority(bound, next)),
+				snapshot: async (signal?: AbortSignal) => {
 					this.#managedReady();
+					checkAuthority(bound, signal);
 					try {
-						check();
+						const state = await this.#harness.snapshot(CoordinatorDoc, options.namespace, BACKGROUND_CONTEXT);
+						checkAuthority(bound, signal);
+						if (!state) return copy({ version: 0, data: {} });
+						optionsMatch(state);
+						return copy({ version: state.version, data: state.data });
 					} catch (error) {
-						throw new MutationDenied("Coordinator authority denied: " + String(error));
+						if (!(error instanceof MutationDenied))
+							this.storageUnknown("Coordinator snapshot unknown: " + String(error));
+						throw error;
 					}
-				};
-				authority();
-				const result = await this.#persist(async (tx) => {
-					const fence = await tx.doc(RecordLegacyFenceDoc, options.namespace, null);
-					if (fence.frozen) throw new MutationDenied("Legacy coordinator is frozen for records migration");
-					const state = await tx.doc(CoordinatorDoc, options.namespace, options);
-					optionsMatch(state);
-					if (state.version !== expectedVersion) throw new MutationDenied("Coordinator CAS conflict");
+				},
+				compareAndSet: async (expectedVersion: number, data: JsonObject, signal?: AbortSignal) => {
+					this.#managedReady();
+					if (
+						!Number.isSafeInteger(expectedVersion) ||
+						expectedVersion < 0 ||
+						expectedVersion === Number.MAX_SAFE_INTEGER
+					)
+						throw new MutationDenied("Invalid coordinator CAS version");
+					if (!data || Array.isArray(data) || typeof data !== "object")
+						throw new MutationDenied("Coordinator data must be a JSON object");
+					json(data);
+					const serialized = JSON.stringify(data);
+					if (Buffer.byteLength(serialized, "utf8") > options.maxBytes)
+						throw new MutationDenied("Coordinator capacity exhausted");
+					const input = storedJson<JsonRepresentation<JsonObject>>(data);
+					const authority = () => {
+						this.#managedReady();
+						try {
+							verifyAuthority(bound, signal);
+						} catch (error) {
+							throw new MutationDenied("Coordinator authority denied: " + String(error));
+						}
+					};
 					authority();
-					state.data = input;
-					state.version++;
-					return storedJson<{ version: number; data: JsonObject }>({
-						version: state.version,
-						data: state.data,
+					const result = await this.#persist(async (tx) => {
+						const fence = await tx.doc(RecordLegacyFenceDoc, options.namespace, null);
+						if (fence.frozen) throw new MutationDenied("Legacy coordinator is frozen for records migration");
+						const state = await tx.doc(CoordinatorDoc, options.namespace, options);
+						optionsMatch(state);
+						if (state.version !== expectedVersion) throw new MutationDenied("Coordinator CAS conflict");
+						authority();
+						state.data = input;
+						state.version++;
+						return storedJson<{ version: number; data: JsonObject }>({
+							version: state.version,
+							data: state.data,
+						});
 					});
-				});
-				return copy(result);
-			},
-		});
+					return copy(result);
+				},
+			});
+		return make();
 	}
 	#invocation(ref: ConversationRef, scope: ToolInvocationScope): TaskId {
 		this.#validateReference(ref);
@@ -5519,106 +5563,111 @@ export class DurableAdapter {
 		)
 			throw new Error("Invalid finite backend job options");
 		const options = copy({ namespace: raw.namespace, maxJobs: raw.maxJobs, maxBytes: raw.maxBytes });
-		const find = async (id: string, check: () => void) => {
-			checkAuthority(check);
-			this.#managedReady();
-			if (!validKey(id)) throw new MutationDenied("Invalid job receipt identity");
-			const state = await this.#harness.snapshot(BackendJobsDoc, options.namespace, BACKGROUND_CONTEXT);
-			if (!state) throw new MutationDenied("Unknown backend job receipt");
-			if (hash(state.options) !== hash(options)) throw new MutationDenied("Backend job options conflict");
-			let record: BackendJob;
-			try {
-				record = jobRecord(state, options, id);
-			} catch (error) {
-				if (!(error instanceof MutationDenied)) this.storageUnknown("Backend job provenance unknown");
-				throw error;
-			}
-			checkAuthority(check);
-			this.#managedReady();
-			return copy(record);
-		};
-		const receipt = async (id: string, check: () => void) => jobReceipt(await find(id, check), id);
-		return Object.freeze({
-			start: async (original: RuntimeJobSpec, check: () => void) => {
-				checkAuthority(check);
-				if (
-					!original ||
-					typeof original !== "object" ||
-					Object.keys(original).some(
-						(key) => !["requestId", "actorId", "target", "definition", "payload"].includes(key),
-					)
-				)
-					throw new MutationDenied("Invalid backend job input fields");
-				const spec = copy({ ...original, payload: boundedJobData(original.payload) }),
-					managed = this.#managedReady();
-				if (!validKey(spec.requestId) || !validKey(spec.actorId) || !validKey(spec.definition))
-					throw new MutationDenied("Invalid backend job input");
-				const approved = managed.jobTasks.get(spec.definition);
-				if (!approved) throw new MutationDenied("Unapproved backend job definition");
-				this.#validateReference(spec.target);
-				const id = "job-" + hash([options.namespace, spec.actorId, spec.requestId]),
-					fingerprint = hash(spec);
-				await this.#persist(async (tx) => {
-					const state = await tx.doc(BackendJobsDoc, options.namespace, options);
-					if (hash(state.options) !== hash(options)) throw new MutationDenied("Backend job options conflict");
-					const old = state.jobs[id];
-					if (old) {
-						if (old.fingerprint !== fingerprint || old.version !== approved.definition.version)
-							throw new MutationDenied("Backend job request conflict");
-						jobRecord(state, options, id);
-						checkAuthority(check);
-						return;
-					}
-					this.#validateReference(spec.target);
-					const native = await tx.conversation(conversationId(spec.target.conversationId));
-					if (!native) throw new MutationDenied("Job Conversation missing");
-					if (native.owner !== undefined) {
-						const owner = await tx.task(native.owner.taskId);
-						if (!owner || owner.abortRequested || owner.state.status === "terminal")
-							throw new MutationDenied("Job owner task ended");
-					}
-					checkAuthority(check);
-					checkAuthority(() => approved.definition.authorize(spec.actorId, spec.target));
-					this.#managedReady();
-					const taskId = await tx.createTask(
-						approved.task,
-						{ options, id },
-						{ ownership: { kind: "conversation" }, conversationId: native.id, background: true },
-					);
-					state.jobs[id] = {
-						spec: storedJson<BackendJob["spec"]>(spec),
-						version: approved.definition.version,
-						fingerprint,
-						taskId: String(taskId),
-						state: "queued",
-						checkpoint: {},
-					};
-					checkJobCapacity(state);
-					checkAuthority(check);
-					checkAuthority(() => approved.definition.authorize(spec.actorId, spec.target));
-				});
-				this.#harness.resume();
-				return receipt(id, check);
-			},
-			receipt,
-			wait: async (id: string, check: () => void, signal?: AbortSignal) => {
-				const saved = await find(id, check);
-				if (saved.state === "queued" || saved.state === "running")
-					await this.#harness.waitForTask(
-						Number(saved.taskId) as TaskId,
-						signal ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT,
-					);
-				return receipt(id, check);
-			},
-			abort: async (id: string, check: () => void) => {
-				const saved = await find(id, check);
-				if (saved.state === "queued" || saved.state === "running") {
-					checkAuthority(check);
-					await this.#harness.abortTask(Number(saved.taskId) as TaskId, BACKGROUND_CONTEXT);
+		const make = (bound?: Authority): RuntimeJobs => {
+			const find = async (id: string, signal?: AbortSignal) => {
+				checkAuthority(bound, signal);
+				this.#managedReady();
+				if (!validKey(id)) throw new MutationDenied("Invalid job receipt identity");
+				const state = await this.#harness.snapshot(BackendJobsDoc, options.namespace, BACKGROUND_CONTEXT);
+				if (!state) throw new MutationDenied("Unknown backend job receipt");
+				if (hash(state.options) !== hash(options)) throw new MutationDenied("Backend job options conflict");
+				let record: BackendJob;
+				try {
+					record = jobRecord(state, options, id);
+				} catch (error) {
+					if (!(error instanceof MutationDenied)) this.storageUnknown("Backend job provenance unknown");
+					throw error;
 				}
-				return receipt(id, check);
-			},
-		});
+				checkAuthority(bound, signal);
+				this.#managedReady();
+				return copy(record);
+			};
+			const receipt = async (id: string, signal?: AbortSignal) => jobReceipt(await find(id, signal), id);
+			return Object.freeze({
+				withAuthority: (next: Authority) => make(composeAuthority(bound, next)),
+				start: async (original: RuntimeJobSpec, signal?: AbortSignal) => {
+					checkAuthority(bound, signal);
+					if (
+						!original ||
+						typeof original !== "object" ||
+						Object.keys(original).some(
+							(key) => !["requestId", "actorId", "target", "definition", "payload"].includes(key),
+						)
+					)
+						throw new MutationDenied("Invalid backend job input fields");
+					const spec = copy({ ...original, payload: boundedJobData(original.payload) }),
+						managed = this.#managedReady();
+					if (!validKey(spec.requestId) || !validKey(spec.actorId) || !validKey(spec.definition))
+						throw new MutationDenied("Invalid backend job input");
+					const approved = managed.jobTasks.get(spec.definition);
+					if (!approved) throw new MutationDenied("Unapproved backend job definition");
+					this.#validateReference(spec.target);
+					const id = "job-" + hash([options.namespace, spec.actorId, spec.requestId]),
+						fingerprint = hash(spec);
+					await this.#persist(async (tx) => {
+						const state = await tx.doc(BackendJobsDoc, options.namespace, options);
+						if (hash(state.options) !== hash(options)) throw new MutationDenied("Backend job options conflict");
+						const old = state.jobs[id];
+						if (old) {
+							if (old.fingerprint !== fingerprint || old.version !== approved.definition.version)
+								throw new MutationDenied("Backend job request conflict");
+							jobRecord(state, options, id);
+							checkAuthority(bound, signal);
+							return;
+						}
+						this.#validateReference(spec.target);
+						const native = await tx.conversation(conversationId(spec.target.conversationId));
+						if (!native) throw new MutationDenied("Job Conversation missing");
+						if (native.owner !== undefined) {
+							const owner = await tx.task(native.owner.taskId);
+							if (!owner || owner.abortRequested || owner.state.status === "terminal")
+								throw new MutationDenied("Job owner task ended");
+						}
+						checkAuthority(bound, signal);
+						checkAuthority(createAuthority(() => approved.definition.authorize(spec.actorId, spec.target)));
+						this.#managedReady();
+						const taskId = await tx.createTask(
+							approved.task,
+							{ options, id },
+							{ ownership: { kind: "conversation" }, conversationId: native.id, background: true },
+						);
+						state.jobs[id] = {
+							spec: storedJson<BackendJob["spec"]>(spec),
+							version: approved.definition.version,
+							fingerprint,
+							taskId: String(taskId),
+							state: "queued",
+							checkpoint: {},
+						};
+						checkJobCapacity(state);
+						checkAuthority(bound, signal);
+						checkAuthority(createAuthority(() => approved.definition.authorize(spec.actorId, spec.target)));
+					});
+					this.#harness.resume();
+					return receipt(id, signal);
+				},
+				receipt,
+				wait: async (id: string, signal?: AbortSignal) => {
+					const saved = await find(id, signal);
+					const merged = combineSignals(bound && "signal" in bound ? bound.signal : undefined, signal);
+					if (saved.state === "queued" || saved.state === "running")
+						await this.#harness.waitForTask(
+							Number(saved.taskId) as TaskId,
+							merged ? withAbortSignal(merged, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT,
+						);
+					return receipt(id, signal);
+				},
+				abort: async (id: string, signal?: AbortSignal) => {
+					const saved = await find(id, signal);
+					if (saved.state === "queued" || saved.state === "running") {
+						checkAuthority(bound, signal);
+						await this.#harness.abortTask(Number(saved.taskId) as TaskId, BACKGROUND_CONTEXT);
+					}
+					return receipt(id, signal);
+				},
+			});
+		};
+		return make();
 	}
 	#catalog(rawOptions: CatalogOptions): RuntimeCatalog {
 		this.#managedReady();
@@ -5680,14 +5729,14 @@ export class DurableAdapter {
 			index.latest = record.id;
 			index.recipients[to] = record.id;
 		};
-		const mutableState = async (tx: Tx, check: () => void) => {
-			checkAuthority(check);
+		const mutableState = async (tx: Tx, bound?: Authority, signal?: AbortSignal) => {
+			checkAuthority(bound, signal);
 			const state = await tx.doc(CatalogDoc, options.namespace, seed);
 			optionsMatch(state);
 			if (!state.index) {
 				const index: CatalogIndex = { order: 0, latest: null, recipients: {}, pending: {} };
 				for (const [id, record] of Object.entries(state.deliveries!)) {
-					checkAuthority(check);
+					checkAuthority(bound, signal);
 					validateDelivery(id, record);
 					const native = await tx.submissionByRequest(
 						conversationId(record.spec.target.conversationId),
@@ -5703,7 +5752,7 @@ export class DurableAdapter {
 				delete state.deliveries;
 				delete state.options.maxDeliveries;
 			}
-			checkAuthority(check);
+			checkAuthority(bound, signal);
 			return state;
 		};
 		const view = async () => {
@@ -5785,23 +5834,6 @@ export class DurableAdapter {
 			doc.namespace = options.namespace;
 			doc.receipt = storedJson<CatalogConfigurationReceipt>({ original, ref, at: Date.now() });
 		};
-		const configurationReceipt = async (raw: CatalogConfigurationRequest, check: () => void) => {
-			this.#managedReady();
-			checkAuthority(check);
-			const original = configurationOriginal(raw);
-			const doc = await this.#harness.snapshot(
-				CatalogConfigurationDoc,
-				configurationKey(original),
-				BACKGROUND_CONTEXT,
-			);
-			checkAuthority(check);
-			if (!doc) return null;
-			if (doc.namespace !== options.namespace || !doc.receipt)
-				throw new Error("Configuration receipt unavailable");
-			if (!isDeepStrictEqual(doc.receipt.original, original))
-				throw new MutationDenied("Original configuration conflict");
-			return copy(doc.receipt);
-		};
 		const status = async (stored: StoredDelivery): Promise<DeliveryReceipt> => {
 			const native = await this.#harness.submission(stored.submissionId as SubmissionId, BACKGROUND_CONTEXT);
 			if (!native) {
@@ -5820,822 +5852,849 @@ export class DurableAdapter {
 				...(record.status === "unanswered" ? { reason: record.reason } : {}),
 			});
 		};
-		const find = async (id: string, check: () => void) => {
-			checkAuthority(check);
-			if (!validKey(id)) throw new MutationDenied("Invalid delivery receipt identity");
-			const stored = (await readDelivery(id, await read()))?.record;
-			if (!stored) throw new Error("Unknown delivery receipt");
-			checkAuthority(check);
-			return stored;
-		};
-		const updateMany: RuntimeCatalog["updateMany"] = async (changes, expectedVersion, check) => {
-			checkAuthority(check);
-			if (!changes.length || new Set(changes.map((change) => change.key)).size !== changes.length)
-				throw new MutationDenied("Invalid catalog update batch");
-			const batch = changes.map(({ key, data }) => {
-				json(data);
-				return { key, data: storedJson<StoredMember["data"]>(data) };
-			});
-			await this.#persist(async (tx) => {
-				const state = await mutableState(tx, check);
-				optionsMatch(state);
-				if (state.version !== expectedVersion) throw new MutationDenied("Catalog revision conflict");
-				for (const change of batch) {
-					const member = state.members[change.key];
-					if (!member) throw new MutationDenied("Member missing");
-					if (change.data.phase === "active") {
-						validateRef(member.ref);
-
-						const route = this.#routes.get(conversationId(member.ref.conversationId));
-						if (!route || route.#disposed || route.#failedReason)
-							throw new MutationDenied("Member not ready");
-						if (member.ownerTaskId !== undefined) {
-							const owner = await tx.task(Number(member.ownerTaskId) as TaskId);
-							if (!owner || owner.abortRequested || owner.state.status === "terminal")
-								throw new MutationDenied("Member owner task ended");
-						}
-					}
-				}
-				checkAuthority(check);
+		const make = (bound?: Authority): RuntimeCatalog => {
+			const configurationReceipt = async (raw: CatalogConfigurationRequest, signal?: AbortSignal) => {
 				this.#managedReady();
-				for (const change of batch) state.members[change.key]!.data = change.data;
-				state.version++;
-			});
-			return view();
-		};
-		return Object.freeze({
-			configurationReceipt,
-			snapshot: view,
-			lookupRequest: async (original: CatalogDeliverySpec, check: () => void) => {
-				checkAuthority(check);
-				if (
-					!original ||
-					!validKey(original.requestId) ||
-					!validKey(original.principal) ||
-					typeof original.text !== "string" ||
-					!original.text.trim() ||
-					original.text.length > 65536 ||
-					!["prompt", "steer", "followUp"].includes(original.mode)
-				)
-					throw new MutationDenied("Invalid original request");
-				const spec = copy(original),
-					state = await read();
-				if (!state) throw new MutationDenied("Original catalog missing");
-				// A retained delivery keeps its original target. Authorize the current member,
-				// then compare the full original route to the stored request below.
-				const current = Object.values(state.members).find(
-					({ ref }) =>
-						ref.key === spec.target.key &&
-						ref.sessionId === spec.target.sessionId &&
-						ref.conversationId === spec.target.conversationId,
-				)?.ref;
-				if (!current) throw new MutationDenied("Foreign catalog member reference");
-				requireMember(state, current);
-				if (spec.source) requireMember(state, spec.source);
-				const stored = (await readDelivery(deliveryId(spec), state))?.record;
-				checkAuthority(check);
-				if (!stored) return null;
-				const identity = (value: CatalogDeliverySpec) => ({
-					requestId: value.requestId,
-					principal: value.principal,
-					source: value.source,
-					target: value.target,
-					text: value.text,
-					mode: value.mode,
-					replyTo: value.replyTo ?? null,
-				});
-				if (hash(identity(stored.spec)) !== hash(identity(spec)))
-					throw new MutationDenied("Original delivery payload/route identity conflict");
-				const value = await status(stored);
-				checkAuthority(check);
-				return value;
-			},
-			lookupReceipt: async (id: string, check: () => void) => {
-				checkAuthority(check);
-				if (!validKey(id)) throw new MutationDenied("Invalid delivery receipt identity");
-				const stored = (await readDelivery(id, await read()))?.record;
-				checkAuthority(check);
-				if (!stored) return null;
-				const value = await status(stored);
-				checkAuthority(check);
-				return value;
-			},
-			history: async (
-				query: import("./types.ts").CatalogHistoryQuery,
-				check: () => void,
-				accepts?: (spec: CatalogDeliverySpec) => boolean,
-			) => {
-				checkAuthority(check);
-				if (
-					!query ||
-					Object.keys(query).some((key) => !["limit", "cursor"].includes(key)) ||
-					!Number.isSafeInteger(query.limit ?? 32) ||
-					(query.limit ?? 32) < 1 ||
-					(query.limit ?? 32) > 64 ||
-					(query.cursor !== undefined && !validKey(query.cursor))
-				)
-					throw new MutationDenied("Invalid bounded history query/limit");
-				const state = await read();
-				checkAuthority(check);
-				const allowed = (row: StoredDelivery) => {
-					checkAuthority(check);
-					const result = accepts ? accepts(copy(row.spec)) : true;
-					if (typeof result !== "boolean") throw new MutationDenied("History scope must be synchronous");
-					return result;
-				};
-				const limit = query.limit ?? 32;
-				let rows: StoredDelivery[] = [];
-				if (!state?.index) {
-					rows = Object.values(state?.deliveries ?? {})
-						.reverse()
-						.filter(allowed);
-					const boundary = query.cursor === undefined ? -1 : rows.findIndex((row) => row.id === query.cursor);
-					if (query.cursor !== undefined && boundary < 0)
-						throw new MutationDenied("Invalid history cursor for current scope");
-					rows = rows.slice(boundary + 1, boundary + limit + 2);
-				} else {
-					let next = state.index.latest,
-						order = state.index.order + 1;
-					if (query.cursor !== undefined) {
-						const cursor = await readDelivery(query.cursor, state);
-						if (!cursor?.record || !allowed(cursor.record))
-							throw new MutationDenied("Invalid history cursor for current scope");
-						next = cursor.previous;
-						order = cursor.order;
-					}
-					while (next && rows.length <= limit) {
-						checkAuthority(check);
-						const doc = await readDelivery(next, state);
-						if (!doc?.record || doc.order >= order)
-							throw new Error("Catalog history index missing or invalid");
-						if (allowed(doc.record)) rows.push(doc.record);
-						next = doc.previous;
-						order = doc.order;
-					}
-				}
-				const selected = rows.slice(0, limit);
-				const items: import("./types.ts").CatalogDeliveryObservation[] = [];
-				for (const row of selected) {
-					checkAuthority(check);
-					if (row.at !== undefined && (!Number.isSafeInteger(row.at) || row.at < 0))
-						throw new Error("Invalid persisted delivery observation time");
-					const receipt = await status(row);
-					checkAuthority(check);
-					items.push({
-						receipt,
-						text: row.spec.text,
-						mode: row.spec.mode,
-						...(row.at !== undefined ? { at: row.at } : {}),
-						...(row.spec.initiator ? { initiator: row.spec.initiator } : {}),
-						...(row.spec.replyTo ? { replyTo: row.spec.replyTo } : {}),
-					});
-				}
-				checkAuthority(check);
-				return copy({
-					items,
-					...(rows.length > limit && selected.length ? { nextCursor: selected.at(-1)!.id } : {}),
-				});
-			},
-			received: async (ref: ConversationRef, check: () => void) => {
-				checkAuthority(check);
-				const state = await read();
-				if (!state) throw new MutationDenied("Catalog member missing");
-				requireMember(state, ref);
-				const incoming: DeliveryReceipt[] = [];
-				if (!state.index) {
-					for (const stored of Object.values(state.deliveries!)) {
-						if (hash(stored.spec.target) !== hash(ref)) continue;
-						checkAuthority(check);
-						incoming.push(await status(stored));
-					}
-				} else {
-					let next: string | null = state.index.recipients[ref.conversationId] ?? null,
-						order = state.index.order + 1;
-					while (next) {
-						checkAuthority(check);
-						const doc = await readDelivery(next, state);
-						if (
-							!doc?.record ||
-							doc.order >= order ||
-							doc.record.spec.target.conversationId !== ref.conversationId
-						)
-							throw new Error("Catalog recipient index missing or invalid");
-						if (hash(doc.record.spec.target) === hash(ref)) incoming.push(await status(doc.record));
-						next = doc.previousTarget;
-						order = doc.order;
-					}
-					incoming.reverse();
-				}
-				checkAuthority(check);
-				return copy(incoming);
-			},
-			updateMany,
-			checkInvocation: (ref: ConversationRef, scope: ToolInvocationScope) => {
-				this.#invocation(ref, scope);
-			},
-			enroll: async (rawSpecs: readonly CatalogEnroll[], check: () => void) => {
-				checkAuthority(check);
-				if (
-					!Array.isArray(rawSpecs) ||
-					rawSpecs.length === 0 ||
-					new Set(rawSpecs.map((s) => s.key)).size !== rawSpecs.length
-				)
-					throw new Error("Invalid member batch");
-				const specs = rawSpecs.map((s) => {
-					if (!validKey(s.key)) throw new Error("Invalid member key");
-					const profile = s.profile ?? "default";
-					const configuredProfile = this.#managedReady().profiles.get(profile);
-					if (!configuredProfile) throw new Error("Unapproved runtime profile");
-					const lifetime = s.lifetime ?? "persistent";
-					if (!["persistent", "temporary", "task-bound", "background"].includes(lifetime))
-						throw new Error("Invalid member lifetime");
-					const taskId =
-						lifetime === "persistent"
-							? undefined
-							: s.invocation && s.source
-								? this.#invocation(s.source, s.invocation)
-								: undefined;
-					if (lifetime !== "persistent" && taskId === undefined)
-						throw new Error("Native task invocation required");
-					json(s.data);
-					const configuration = s.configuration === undefined ? undefined : copy(s.configuration);
-					if (configuration !== undefined) {
-						if (
-							!configuration ||
-							typeof configuration !== "object" ||
-							Array.isArray(configuration) ||
-							!Object.keys(configuration).length ||
-							Object.keys(configuration).some((key) => !["model", "cwd", "thinkingLevel"].includes(key))
-						)
-							throw new Error("Invalid initial configuration");
-						if (configuration.model !== undefined && !this.#approvedModel(configuration.model))
-							throw new Error("Unconfigured initial model");
-						if (configuration.cwd !== undefined)
-							approvedDirectory(configuration.cwd, this.#managedReady().cwdRoots);
-						if (
-							configuration.thinkingLevel !== undefined &&
-							!this.#approvedThinking(
-								configuration.model ?? configuredProfile.model,
-								configuration.thinkingLevel,
-							)
-						)
-							throw new Error("Unsupported initial thinking level");
-					}
-					return {
-						key: s.key,
-						profile,
-						data: storedJson<JsonObject>(s.data),
-						lifetime,
-						taskId,
-						source: s.source ? copy(s.source) : undefined,
-						invocation: s.invocation,
-						fork: s.fork ? copy(s.fork) : undefined,
-						inherit: s.inherit ? copy(s.inherit) : undefined,
-						configuration,
-					};
-				});
-				const committed = await this.#persist(async (tx) => {
-					const state = await mutableState(tx, check),
-						runtime = await tx.doc(RuntimeDoc);
-					optionsMatch(state);
-					if (specs.some((s) => Object.hasOwn(state.members, s.key)))
-						throw new MutationDenied("Member already exists");
-					if (exceedsSessionLimit(runtime.conversationCount, runtime.limits.maxConversations, specs.length))
-						throw new MutationDenied("Session Conversation limit exhausted");
-					for (const spec of specs) if (spec.source) validateRef(spec.source);
-
-					for (const spec of specs)
-						if (spec.taskId !== undefined) {
-							const native = await tx.task(spec.taskId);
-							if (!native || native.abortRequested || native.state.status !== "running")
-								throw new MutationDenied("Native owner task ended");
-							if (this.#invocation(spec.source!, spec.invocation!) !== spec.taskId)
-								throw new MutationDenied("Native owner changed");
-						}
-					const inherited = new Map<
-						string,
-						{
-							model?: { provider: string; modelId: string };
-							cwd?: string;
-							thinkingLevel?: ModelThinkingLevel;
-						}
-					>();
-					for (const spec of specs) {
-						const inheritedRef =
-							spec.inherit ??
-							(spec.fork && spec.fork.source.profile === spec.profile ? spec.fork.source : undefined);
-						if (inheritedRef) {
-							validateRef(inheritedRef);
-							const source = requireMember(state, inheritedRef);
-							if (source.data.phase !== "active") throw new MutationDenied("Inheritance source inactive");
-							const agent = await tx.doc(AgentDoc, conversationId(inheritedRef.conversationId));
-							const selection = agent.model
-								? this.#options.models
-									? modelKey({ provider: agent.model.provider, id: agent.model.modelId })
-									: agent.model.modelId
-								: "";
-							if (agent.model ? !this.#approvedModel(selection) : !this.#options.models)
-								throw new MutationDenied("Unapproved inherited model");
-							inherited.set(spec.key, {
-								model: agent.model
-									? { provider: agent.model.provider, modelId: agent.model.modelId }
-									: undefined,
-								cwd: approvedDirectory(agent.cwd, this.#managedReady().cwdRoots),
-								thinkingLevel: agent.thinkingLevel,
-							});
-						}
-					}
-					for (const spec of specs)
-						if (spec.fork) {
-							validateRef(spec.fork.source);
-							const source = requireMember(state, spec.fork.source);
-							if (source.data.phase !== "active" || spec.lifetime !== "persistent")
-								throw new MutationDenied("Fork source inactive or lifetime unsupported");
-							const native = await tx.conversation(conversationId(spec.fork.source.conversationId));
-							if (!native || native.owner)
-								throw new MutationDenied("Task-owned fork requires explicit new ownership");
-							const entry = await tx.entry(Number(spec.fork.entryId) as EntryId);
-							if (
-								!entry ||
-								!(
-									await tx.scanEntries(
-										{ conversationId: native.id, minEntryId: entry.id, maxEntryId: entry.id },
-										1,
-									)
-								).items.length
-							)
-								throw new MutationDenied("Invalid fork cutoff");
-							if ((await tx.doc(LiveDoc, native.id)).run) throw new MutationDenied("Fork source busy");
-						}
-					checkAuthority(check);
-					this.#managedReady();
-					const members: StoredMember[] = [];
-					for (const spec of specs) {
-						const resourceKey = "catalog-" + hash([options.namespace, spec.key]).slice(0, 40);
-						if (Object.hasOwn(runtime.resources, resourceKey))
-							throw new MutationDenied("Runtime member key conflict");
-						let ownerTaskId = spec.taskId;
-						if (spec.lifetime === "background")
-							ownerTaskId = await tx.createTask(
-								BackgroundAnchor,
-								{},
-								{
-									ownership: { kind: "conversation" },
-									conversationId: conversationId(spec.source!.conversationId),
-									background: true,
-								},
-							);
-						const ownership: ConversationOwnership =
-							ownerTaskId === undefined ? { kind: "ownerless" } : { kind: "task", taskId: ownerTaskId };
-						const created = spec.fork
-							? await tx.forkConversation(
-									conversationId(spec.fork.source.conversationId),
-									Number(spec.fork.entryId) as EntryId,
-									{ ownership },
-								)
-							: await tx.createConversation({ ownership });
-						const profile = this.#managedReady().profiles.get(spec.profile)!;
-						const extension = this.#registry!.snapshot().extension(
-							spec.profile === "default" ? "pakka-core-extension" : "pakka-profile-" + spec.profile,
-						)!;
-						await configure(tx, created.id, {
-							model: modelReference(profile, profile.model),
-							extensions: [extension],
-							instructions: profile.systemPrompt,
-							thinkingLevel: profile.thinkingLevel,
-							cwd: profile.cwd,
-							...(inherited.get(spec.key) ?? {}),
-							...(spec.configuration?.model === undefined
-								? {}
-								: {
-										model: modelReference(profile, spec.configuration.model),
-									}),
-							...(spec.configuration?.thinkingLevel === undefined
-								? {}
-								: { thinkingLevel: spec.configuration.thinkingLevel }),
-							...(spec.configuration?.cwd === undefined
-								? {}
-								: { cwd: approvedDirectory(spec.configuration.cwd, this.#managedReady().cwdRoots) }),
-						});
-						const ref = {
-							key: resourceKey,
-							sessionId: this.#sessionId,
-							conversationId: String(created.id),
-							incarnation: randomUUID(),
-							profile: spec.profile,
-						};
-						runtime.resources[resourceKey] = ref;
-						runtime.conversationCount++;
-						const member: StoredMember = {
-							creation: storedJson({
-								source: spec.source ?? null,
-								kind: spec.fork ? "fork" : "create",
-								at: Date.now(),
-								...(spec.fork ? { fork: spec.fork } : {}),
-							}),
-							key: spec.key,
-							ref,
-							lifetime: spec.lifetime,
-							...(ownerTaskId !== undefined ? { ownerTaskId: String(ownerTaskId) } : {}),
-							data: spec.data as StoredMember["data"],
-						};
-						state.members[spec.key] = member;
-						members.push(member);
-					}
-					checkAuthority(check);
-					state.version++;
-					return copy(members);
-				});
-				return committed;
-			},
-			update: (key: string, data: JsonObject, expectedVersion: number, check: () => void) =>
-				updateMany([{ key, data }], expectedVersion, check),
-			configureAgent: async (
-				ref: ConversationRef,
-				raw: ConversationConfigurationChange,
-				check: () => void,
-				request?: CatalogConfigurationIdentity,
-			) => {
-				let committed = false;
-				try {
-					const original =
-						request &&
-						configurationOriginal({
-							requestId: request.requestId,
-							principal: request.principal,
-							target: ref,
-							selection: { kind: "agent", change: raw },
-						});
-					checkAuthority(check);
-					validateRef(ref);
-					const change = copy(raw),
-						managed = this.#managedReady();
-					const route = this.#routes.get(conversationId(ref.conversationId));
-					if (!route || route.#disposed || route.#failedReason) throw new MutationDenied("Member not ready");
-					if (
-						!change ||
-						typeof change !== "object" ||
-						Array.isArray(change) ||
-						!Object.keys(change).length ||
-						Object.keys(change).some((key) => !["model", "cwd", "thinkingLevel"].includes(key)) ||
-						(Object.hasOwn(change, "thinkingLevel") &&
-							!this.#approvedThinking(change.model ?? route.#options.model, change.thinkingLevel)) ||
-						(Object.hasOwn(change, "model") &&
-							(typeof change.model !== "string" || !this.#approvedModel(change.model)))
-					)
-						throw new MutationDenied("Unapproved configuration change");
-					const cwd = Object.hasOwn(change, "cwd")
-						? approvedDirectory(change.cwd, managed.cwdRoots)
-						: undefined;
-					const configured = await this.#persist(async (tx) => {
-						const state = await mutableState(tx, check),
-							runtime = await tx.doc(RuntimeDoc);
-						optionsMatch(state);
-
-						const found = requireMember(state, ref),
-							to = conversationId(ref.conversationId);
-						if (
-							found.data.phase !== "active" ||
-							(await tx.doc(LiveDoc, to)).run ||
-							(await tx.doc(InboxDoc, to)).items.length
-						)
-							throw new MutationDenied("Configure requires active idle member");
-						checkAuthority(check);
-						if (cwd !== undefined && approvedDirectory(cwd, managed.cwdRoots) !== cwd)
-							throw new MutationDenied("Directory changed");
-						await configure(tx, to, {
-							...(change.model !== undefined
-								? {
-										model: modelReference(route.#options, change.model),
-									}
-								: {}),
-							...(cwd !== undefined ? { cwd } : {}),
-							...(change.thinkingLevel !== undefined ? { thinkingLevel: change.thinkingLevel } : {}),
-						});
-						checkAuthority(check);
-						const next = { ...ref, incarnation: randomUUID() };
-						await retainConfiguration(tx, original, next);
-						checkAuthority(check);
-						runtime.resources[ref.key] = next;
-						state.members[found.key]!.ref = next;
-						state.version++;
-						return storedJson<StoredMember>(state.members[found.key]);
-					});
-					committed = true;
-					route.#options = {
-						...route.#options,
-						...(change.model !== undefined ? { model: change.model } : {}),
-						...(cwd !== undefined ? { cwd } : {}),
-						...(change.thinkingLevel !== undefined ? { thinkingLevel: change.thinkingLevel } : {}),
-					};
-					route.#control.configurationChanged();
-					await route.refreshCache();
-					return configured;
-				} catch (error) {
-					if (!committed && error instanceof MutationDenied)
-						throw new ConfigurationChangeRefusedError(error.message);
-					throw error;
-				}
-			},
-			configure: async (
-				ref: ConversationRef,
-				profileId: string,
-				check: () => void,
-				request?: CatalogConfigurationIdentity,
-			) => {
-				let committed = false;
-				try {
-					const original =
-						request &&
-						configurationOriginal({
-							requestId: request.requestId,
-							principal: request.principal,
-							target: ref,
-							selection: { kind: "profile", profile: profileId },
-						});
-					checkAuthority(check);
-					validateRef(ref);
-					const profile = this.#managedReady().profiles.get(profileId);
-					if (!profile) throw new MutationDenied("Unapproved runtime profile");
-					const route = this.#routes.get(conversationId(ref.conversationId));
-					if (!route || route.#disposed || route.#failedReason) throw new MutationDenied("Member not ready");
-					const configured = await this.#persist(async (tx) => {
-						const state = await mutableState(tx, check),
-							runtime = await tx.doc(RuntimeDoc);
-						optionsMatch(state);
-
-						const found = requireMember(state, ref),
-							to = conversationId(ref.conversationId);
-						if (
-							found.data.phase !== "active" ||
-							(await tx.doc(LiveDoc, to)).run ||
-							(await tx.doc(InboxDoc, to)).items.length
-						)
-							throw new MutationDenied("Configure requires active idle member");
-						checkAuthority(check);
-						const extension = this.#registry!.snapshot().extension(
-							profileId === "default" ? "pakka-core-extension" : "pakka-profile-" + profileId,
-						)!;
-						await configure(tx, to, {
-							model: modelReference(profile, profile.model),
-							extensions: [extension],
-							instructions: profile.systemPrompt,
-							thinkingLevel: profile.thinkingLevel,
-							cwd: profile.cwd,
-						});
-						checkAuthority(check);
-						const next = { ...ref, incarnation: randomUUID(), profile: profileId };
-						await retainConfiguration(tx, original, next);
-						checkAuthority(check);
-						runtime.resources[ref.key] = next;
-						state.members[found.key]!.ref = next;
-						state.version++;
-						return storedJson<StoredMember>(state.members[found.key]);
-					});
-					committed = true;
-					route.#options = profile;
-					route.#control.configurationChanged();
-					await route.refreshCache();
-					return configured;
-				} catch (error) {
-					if (!committed && error instanceof MutationDenied)
-						throw new ConfigurationChangeRefusedError(error.message);
-					throw error;
-				}
-			},
-			deliver: async (original: CatalogDeliverySpec, check: () => void) => {
-				checkAuthority(check);
-				if (
-					!validKey(original.requestId) ||
-					!validKey(original.principal) ||
-					(original.replyTo !== undefined && !validKey(original.replyTo)) ||
-					(original.initiator !== undefined &&
-						(!original.initiator ||
-							Object.keys(original.initiator).some((k) => !["kind", "id"].includes(k)) ||
-							!["agent", "human", "service"].includes(original.initiator.kind) ||
-							!validKey(original.initiator.id))) ||
-					typeof original.text !== "string" ||
-					!original.text.trim() ||
-					original.text.length > 65536 ||
-					!["prompt", "steer", "followUp"].includes(original.mode)
-				)
-					throw new Error("Invalid delivery input");
-				const spec = storedJson<StoredDelivery["spec"]>(original);
-				const id =
-					"catalog-" +
-					hash([options.namespace, spec.principal, spec.source?.incarnation ?? null, spec.requestId]);
-				const requestId = "pakka.catalog." + id,
-					fingerprint = hash(spec);
-				let committed: StoredDelivery;
-				try {
-					committed = await this.#persist(async (tx) => {
-						const state = await mutableState(tx, check);
-						optionsMatch(state);
-						const target = requireMember(state, spec.target);
-						if (spec.source) {
-							const source = requireMember(state, spec.source);
-							if (source.data.phase !== "active") throw new MutationDenied("Source admission inactive");
-							if (source.ownerTaskId !== undefined) {
-								const owner = await tx.task(Number(source.ownerTaskId) as TaskId);
-
-								if (!owner || owner.abortRequested || owner.state.status === "terminal")
-									throw new MutationDenied("Source owner task ended");
-							}
-							const from = this.#routes.get(conversationId(spec.source.conversationId));
-							if (!from || from.#disposed || from.#failedReason)
-								throw new MutationDenied("Source Conversation not ready");
-						}
-						const saved = await tx.doc(CatalogDeliveryDoc, id, null);
-						const old = saved.namespace === options.namespace ? saved.record : null;
-						if (old) {
-							validateDelivery(id, old);
-							const admission = (value: CatalogDeliverySpec) => {
-								const payload = { ...value };
-								delete payload.initiator;
-								if (old.at === undefined && old.spec.replyTo === undefined) delete payload.replyTo;
-								return payload;
-							};
-							if (hash(admission(old.spec)) !== hash(admission(spec)))
-								throw new MutationDenied("Delivery payload/mode/target conflict");
-							checkAuthority(check);
-							return storedJson<StoredDelivery>(old);
-						}
-						if (spec.replyTo) {
-							const reply = await tx.doc(CatalogDeliveryDoc, spec.replyTo, null);
-							const original =
-								reply.namespace === options.namespace && reply.record
-									? validateDelivery(spec.replyTo, reply.record).spec
-									: undefined;
-							const logical = (a: ConversationRef, b: ConversationRef) =>
-								a.sessionId === b.sessionId && a.conversationId === b.conversationId;
-							if (
-								!original?.source ||
-								!spec.source ||
-								!logical(original.target, spec.source) ||
-								!logical(original.source, spec.target)
-							)
-								throw new MutationDenied("Reply association does not match original endpoints");
-						}
-						if (target.data.phase !== "active") throw new MutationDenied("Recipient admission inactive");
-						if (target.ownerTaskId !== undefined) {
-							const owner = await tx.task(Number(target.ownerTaskId) as TaskId);
-							if (
-								!owner ||
-								owner.abortRequested ||
-								owner.state.status === "terminal" ||
-								(owner.state.status === "completing" && owner.state.outcome.status !== "completed")
-							)
-								throw new MutationDenied("Recipient owner task ended");
-						}
-						const to = conversationId(target.ref.conversationId),
-							live = await tx.doc(LiveDoc, to),
-							inbox = await tx.doc(InboxDoc, to);
-						if (live.run && spec.mode === "prompt")
-							throw new MutationDenied("Recipient busy; explicit steer/followUp required");
-						if (!live.run && inbox.items.length)
-							throw new MutationDenied("Recipient has unresolved inbox boundary");
-						const pending: string[] = [];
-						for (const retainedId of state.index!.pending[String(to)] ?? []) {
-							checkAuthority(check);
-							const existing = await tx.submissionByRequest(to, "pakka.catalog." + retainedId);
-							if (!existing) throw new Error("Catalog admission provenance missing");
-							if (existing.status === "placed" || existing.status === "queued") pending.push(retainedId);
-						}
-						if (pending.length >= options.maxPending)
-							throw new MutationDenied("Recipient pending delivery limit exhausted");
-						const existing = await tx.submissionByRequest(to, requestId);
-						if (existing) throw new Error("Native admission exists without catalog fingerprint");
-						const route = this.#routes.get(to);
-						if (!route || route.#disposed || route.#failedReason) throw new ConversationUnavailableError();
-						checkAuthority(check);
-						this.#managedReady();
-						let submissionId: SubmissionId;
-						if (live.run) {
-							const sub = await tx.createSubmission({
-								conversationId: to,
-								requestId,
-								type: "input",
-								status: "queued",
-							});
-							submissionId = sub.id;
-							inbox.items.push({
-								id: sub.id,
-								mode: spec.mode === "steer" ? "steer" : "followUp",
-								content: spec.text,
-							});
-						} else {
-							const entry = await tx.appendEntry(UserEntry, to, {
-								model: [{ role: "user", content: spec.text, timestamp: Date.now() }],
-							});
-							const sub = await tx.createSubmission({
-								conversationId: to,
-								requestId,
-								type: "input",
-								status: "placed",
-								entry: entry.id,
-							});
-							submissionId = sub.id;
-							const taskId = await tx.createTask(
-								GenerationTask,
-								{},
-								{ ownership: { kind: "conversation" }, conversationId: to },
-							);
-							live.run = { taskId, inputs: [sub.id] };
-						}
-						checkAuthority(check);
-						const record: StoredDelivery = { id, spec, fingerprint, submissionId, at: Date.now() };
-						await appendDelivery(tx, state.index!, record);
-						state.index!.pending[String(to)] = [...pending, id];
-						state.version++;
-						return copy(record);
-					});
-				} catch (error) {
-					if (!this.#managed?.failure) throw error;
-					return copy({
-						id,
-						requestId: spec.requestId,
-						principal: spec.principal,
-						source: spec.source,
-						target: spec.target,
-						status: "unknown" as const,
-						reason: String(error),
-					});
-				}
-				this.#harness.resume();
-				return status(committed);
-			},
-			receipt: async (id: string, check: () => void) => {
-				const stored = await find(id, check);
-				const value = await status(stored);
-				checkAuthority(check);
-				return value;
-			},
-			wait: async (id: string, check: () => void, signal?: AbortSignal) => {
-				const stored = await find(id, check);
-				const native = await this.#harness.submission(
-					stored.submissionId as SubmissionId,
+				checkAuthority(bound, signal);
+				const original = configurationOriginal(raw);
+				const doc = await this.#harness.snapshot(
+					CatalogConfigurationDoc,
+					configurationKey(original),
 					BACKGROUND_CONTEXT,
 				);
-				if (!native) throw new Error("Native admission missing");
-				await native.wait(signal ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT);
-				checkAuthority(check);
-				await this.#routes.get(conversationId(stored.spec.target.conversationId))?.refreshCache();
-				return status(stored);
-			},
-			withdraw: async (id: string, check: () => void) => {
-				const stored = await find(id, check);
+				checkAuthority(bound, signal);
+				if (!doc) return null;
+				if (doc.namespace !== options.namespace || !doc.receipt)
+					throw new Error("Configuration receipt unavailable");
+				if (!isDeepStrictEqual(doc.receipt.original, original))
+					throw new MutationDenied("Original configuration conflict");
+				return copy(doc.receipt);
+			};
+			const find = async (id: string, signal?: AbortSignal) => {
+				checkAuthority(bound, signal);
+				if (!validKey(id)) throw new MutationDenied("Invalid delivery receipt identity");
+				const stored = (await readDelivery(id, await read()))?.record;
+				if (!stored) throw new Error("Unknown delivery receipt");
+				checkAuthority(bound, signal);
+				return stored;
+			};
+			const updateMany: RuntimeCatalog["updateMany"] = async (changes, expectedVersion, signal) => {
+				checkAuthority(bound, signal);
+				if (!changes.length || new Set(changes.map((change) => change.key)).size !== changes.length)
+					throw new MutationDenied("Invalid catalog update batch");
+				const batch = changes.map(({ key, data }) => {
+					json(data);
+					return { key, data: storedJson<StoredMember["data"]>(data) };
+				});
 				await this.#persist(async (tx) => {
-					const to = conversationId(stored.spec.target.conversationId),
-						inbox = await tx.doc(InboxDoc, to),
-						record = await tx.submissionByRequest(to, "pakka.catalog." + stored.id);
-					if (!record) throw new Error("Native admission missing");
-					checkAuthority(check);
-					if (record.status === "queued") {
-						tx.settleSubmission(record.id, { status: "unanswered", reason: "aborted" });
-						inbox.items = inbox.items.filter((item) => item.id !== record.id);
+					const state = await mutableState(tx, bound, signal);
+					optionsMatch(state);
+					if (state.version !== expectedVersion) throw new MutationDenied("Catalog revision conflict");
+					for (const change of batch) {
+						const member = state.members[change.key];
+						if (!member) throw new MutationDenied("Member missing");
+						if (change.data.phase === "active") {
+							validateRef(member.ref);
+
+							const route = this.#routes.get(conversationId(member.ref.conversationId));
+							if (!route || route.#disposed || route.#failedReason)
+								throw new MutationDenied("Member not ready");
+							if (member.ownerTaskId !== undefined) {
+								const owner = await tx.task(Number(member.ownerTaskId) as TaskId);
+								if (!owner || owner.abortRequested || owner.state.status === "terminal")
+									throw new MutationDenied("Member owner task ended");
+							}
+						}
 					}
+					checkAuthority(bound, signal);
+					this.#managedReady();
+					for (const change of batch) state.members[change.key]!.data = change.data;
+					state.version++;
 				});
-				return status(stored);
-			},
-			stop: async (ref: ConversationRef, check: () => void) => {
-				validateRef(ref);
-				checkAuthority(check);
-				const route = this.#routes.get(conversationId(ref.conversationId));
-				if (!route) throw new Error("Recipient not attached");
-				const state = await read(),
-					member = state && requireMember(state, ref);
-				checkAuthority(check);
-				if (member?.lifetime === "background" && member.ownerTaskId !== undefined) {
-					const id = Number(member.ownerTaskId) as TaskId;
-					await this.#harness.abortTask(id, BACKGROUND_CONTEXT);
-					await this.#harness.waitForTask(id, BACKGROUND_CONTEXT);
-				}
-				await route.#conversation.abort(BACKGROUND_CONTEXT, { background: true });
-				checkAuthority(check);
-				await route.refreshCache();
-			},
-			readiness: async (ref: ConversationRef) => {
-				validateRef(ref);
-				const route = this.#routes.get(conversationId(ref.conversationId));
-				if (!route || route.#disposed || route.#failedReason)
-					return copy({
-						phase: "failed" as const,
-						reason: (route ? route.#failedReason : undefined) ?? "Recipient not attached",
+				return view();
+			};
+			return Object.freeze({
+				withAuthority: (next: Authority) => make(composeAuthority(bound, next)),
+				configurationReceipt,
+				snapshot: async (signal?: AbortSignal) => {
+					checkAuthority(bound, signal);
+					const snap = await view();
+					checkAuthority(bound, signal);
+					return snap;
+				},
+				lookupRequest: async (original: CatalogDeliverySpec, signal?: AbortSignal) => {
+					checkAuthority(bound, signal);
+					if (
+						!original ||
+						!validKey(original.requestId) ||
+						!validKey(original.principal) ||
+						typeof original.text !== "string" ||
+						!original.text.trim() ||
+						original.text.length > 65536 ||
+						!["prompt", "steer", "followUp"].includes(original.mode)
+					)
+						throw new MutationDenied("Invalid original request");
+					const spec = copy(original),
+						state = await read();
+					if (!state) throw new MutationDenied("Original catalog missing");
+					// A retained delivery keeps its original target. Authorize the current member,
+					// then compare the full original route to the stored request below.
+					const current = Object.values(state.members).find(
+						({ ref }) =>
+							ref.key === spec.target.key &&
+							ref.sessionId === spec.target.sessionId &&
+							ref.conversationId === spec.target.conversationId,
+					)?.ref;
+					if (!current) throw new MutationDenied("Foreign catalog member reference");
+					requireMember(state, current);
+					if (spec.source) requireMember(state, spec.source);
+					const stored = (await readDelivery(deliveryId(spec), state))?.record;
+					checkAuthority(bound, signal);
+					if (!stored) return null;
+					const identity = (value: CatalogDeliverySpec) => ({
+						requestId: value.requestId,
+						principal: value.principal,
+						source: value.source,
+						target: value.target,
+						text: value.text,
+						mode: value.mode,
+						replyTo: value.replyTo ?? null,
 					});
-				const state = await read(),
-					member = state && requireMember(state, ref);
-				if (member?.ownerTaskId !== undefined) {
-					const task = await this.#harness.getTask(Number(member.ownerTaskId) as TaskId, BACKGROUND_CONTEXT);
-					if (!task || task.abortRequested || task.state.status === "terminal")
-						return copy({ phase: "ended" as const });
-				}
-				await route.refreshCache();
-				return copy({
-					phase: route.#failedReason ? ("failed" as const) : ("ready" as const),
-					...(route.#failedReason ? { reason: route.#failedReason } : {}),
-				});
-			},
-		});
+					if (hash(identity(stored.spec)) !== hash(identity(spec)))
+						throw new MutationDenied("Original delivery payload/route identity conflict");
+					const value = await status(stored);
+					checkAuthority(bound, signal);
+					return value;
+				},
+				lookupReceipt: async (id: string, signal?: AbortSignal) => {
+					checkAuthority(bound, signal);
+					if (!validKey(id)) throw new MutationDenied("Invalid delivery receipt identity");
+					const stored = (await readDelivery(id, await read()))?.record;
+					checkAuthority(bound, signal);
+					if (!stored) return null;
+					const value = await status(stored);
+					checkAuthority(bound, signal);
+					return value;
+				},
+				history: async (
+					query: import("./types.ts").CatalogHistoryQuery,
+					accepts?: (spec: CatalogDeliverySpec) => boolean,
+					signal?: AbortSignal,
+				) => {
+					checkAuthority(bound, signal);
+					if (
+						!query ||
+						Object.keys(query).some((key) => !["limit", "cursor"].includes(key)) ||
+						!Number.isSafeInteger(query.limit ?? 32) ||
+						(query.limit ?? 32) < 1 ||
+						(query.limit ?? 32) > 64 ||
+						(query.cursor !== undefined && !validKey(query.cursor))
+					)
+						throw new MutationDenied("Invalid bounded history query/limit");
+					const state = await read();
+					checkAuthority(bound, signal);
+					const allowed = (row: StoredDelivery) => {
+						checkAuthority(bound, signal);
+						const result = accepts ? accepts(copy(row.spec)) : true;
+						if (typeof result !== "boolean") throw new MutationDenied("History scope must be synchronous");
+						return result;
+					};
+					const limit = query.limit ?? 32;
+					let rows: StoredDelivery[] = [];
+					if (!state?.index) {
+						rows = Object.values(state?.deliveries ?? {})
+							.reverse()
+							.filter(allowed);
+						const boundary = query.cursor === undefined ? -1 : rows.findIndex((row) => row.id === query.cursor);
+						if (query.cursor !== undefined && boundary < 0)
+							throw new MutationDenied("Invalid history cursor for current scope");
+						rows = rows.slice(boundary + 1, boundary + limit + 2);
+					} else {
+						let next = state.index.latest,
+							order = state.index.order + 1;
+						if (query.cursor !== undefined) {
+							const cursor = await readDelivery(query.cursor, state);
+							if (!cursor?.record || !allowed(cursor.record))
+								throw new MutationDenied("Invalid history cursor for current scope");
+							next = cursor.previous;
+							order = cursor.order;
+						}
+						while (next && rows.length <= limit) {
+							checkAuthority(bound, signal);
+							const doc = await readDelivery(next, state);
+							if (!doc?.record || doc.order >= order)
+								throw new Error("Catalog history index missing or invalid");
+							if (allowed(doc.record)) rows.push(doc.record);
+							next = doc.previous;
+							order = doc.order;
+						}
+					}
+					const selected = rows.slice(0, limit);
+					const items: import("./types.ts").CatalogDeliveryObservation[] = [];
+					for (const row of selected) {
+						checkAuthority(bound, signal);
+						if (row.at !== undefined && (!Number.isSafeInteger(row.at) || row.at < 0))
+							throw new Error("Invalid persisted delivery observation time");
+						const receipt = await status(row);
+						checkAuthority(bound, signal);
+						items.push({
+							receipt,
+							text: row.spec.text,
+							mode: row.spec.mode,
+							...(row.at !== undefined ? { at: row.at } : {}),
+							...(row.spec.initiator ? { initiator: row.spec.initiator } : {}),
+							...(row.spec.replyTo ? { replyTo: row.spec.replyTo } : {}),
+						});
+					}
+					checkAuthority(bound, signal);
+					return copy({
+						items,
+						...(rows.length > limit && selected.length ? { nextCursor: selected.at(-1)!.id } : {}),
+					});
+				},
+				received: async (ref: ConversationRef, signal?: AbortSignal) => {
+					checkAuthority(bound, signal);
+					const state = await read();
+					if (!state) throw new MutationDenied("Catalog member missing");
+					requireMember(state, ref);
+					const incoming: DeliveryReceipt[] = [];
+					if (!state.index) {
+						for (const stored of Object.values(state.deliveries!)) {
+							if (hash(stored.spec.target) !== hash(ref)) continue;
+							checkAuthority(bound, signal);
+							incoming.push(await status(stored));
+						}
+					} else {
+						let next: string | null = state.index.recipients[ref.conversationId] ?? null,
+							order = state.index.order + 1;
+						while (next) {
+							checkAuthority(bound, signal);
+							const doc = await readDelivery(next, state);
+							if (
+								!doc?.record ||
+								doc.order >= order ||
+								doc.record.spec.target.conversationId !== ref.conversationId
+							)
+								throw new Error("Catalog recipient index missing or invalid");
+							if (hash(doc.record.spec.target) === hash(ref)) incoming.push(await status(doc.record));
+							next = doc.previousTarget;
+							order = doc.order;
+						}
+						incoming.reverse();
+					}
+					checkAuthority(bound, signal);
+					return copy(incoming);
+				},
+				updateMany,
+				checkInvocation: (ref: ConversationRef, scope: ToolInvocationScope) => {
+					this.#invocation(ref, scope);
+				},
+				enroll: async (rawSpecs: readonly CatalogEnroll[], signal?: AbortSignal) => {
+					checkAuthority(bound, signal);
+					if (
+						!Array.isArray(rawSpecs) ||
+						rawSpecs.length === 0 ||
+						new Set(rawSpecs.map((s) => s.key)).size !== rawSpecs.length
+					)
+						throw new Error("Invalid member batch");
+					const specs = rawSpecs.map((s) => {
+						if (!validKey(s.key)) throw new Error("Invalid member key");
+						const profile = s.profile ?? "default";
+						const configuredProfile = this.#managedReady().profiles.get(profile);
+						if (!configuredProfile) throw new Error("Unapproved runtime profile");
+						const lifetime = s.lifetime ?? "persistent";
+						if (!["persistent", "temporary", "task-bound", "background"].includes(lifetime))
+							throw new Error("Invalid member lifetime");
+						const taskId =
+							lifetime === "persistent"
+								? undefined
+								: s.invocation && s.source
+									? this.#invocation(s.source, s.invocation)
+									: undefined;
+						if (lifetime !== "persistent" && taskId === undefined)
+							throw new Error("Native task invocation required");
+						json(s.data);
+						const configuration = s.configuration === undefined ? undefined : copy(s.configuration);
+						if (configuration !== undefined) {
+							if (
+								!configuration ||
+								typeof configuration !== "object" ||
+								Array.isArray(configuration) ||
+								!Object.keys(configuration).length ||
+								Object.keys(configuration).some((key) => !["model", "cwd", "thinkingLevel"].includes(key))
+							)
+								throw new Error("Invalid initial configuration");
+							if (configuration.model !== undefined && !this.#approvedModel(configuration.model))
+								throw new Error("Unconfigured initial model");
+							if (configuration.cwd !== undefined)
+								approvedDirectory(configuration.cwd, this.#managedReady().cwdRoots);
+							if (
+								configuration.thinkingLevel !== undefined &&
+								!this.#approvedThinking(
+									configuration.model ?? configuredProfile.model,
+									configuration.thinkingLevel,
+								)
+							)
+								throw new Error("Unsupported initial thinking level");
+						}
+						return {
+							key: s.key,
+							profile,
+							data: storedJson<JsonObject>(s.data),
+							lifetime,
+							taskId,
+							source: s.source ? copy(s.source) : undefined,
+							invocation: s.invocation,
+							fork: s.fork ? copy(s.fork) : undefined,
+							inherit: s.inherit ? copy(s.inherit) : undefined,
+							configuration,
+						};
+					});
+					const committed = await this.#persist(async (tx) => {
+						const state = await mutableState(tx, bound, signal),
+							runtime = await tx.doc(RuntimeDoc);
+						optionsMatch(state);
+						if (specs.some((s) => Object.hasOwn(state.members, s.key)))
+							throw new MutationDenied("Member already exists");
+						if (exceedsSessionLimit(runtime.conversationCount, runtime.limits.maxConversations, specs.length))
+							throw new MutationDenied("Session Conversation limit exhausted");
+						for (const spec of specs) if (spec.source) validateRef(spec.source);
+
+						for (const spec of specs)
+							if (spec.taskId !== undefined) {
+								const native = await tx.task(spec.taskId);
+								if (!native || native.abortRequested || native.state.status !== "running")
+									throw new MutationDenied("Native owner task ended");
+								if (this.#invocation(spec.source!, spec.invocation!) !== spec.taskId)
+									throw new MutationDenied("Native owner changed");
+							}
+						const inherited = new Map<
+							string,
+							{
+								model?: { provider: string; modelId: string };
+								cwd?: string;
+								thinkingLevel?: ModelThinkingLevel;
+							}
+						>();
+						for (const spec of specs) {
+							const inheritedRef =
+								spec.inherit ??
+								(spec.fork && spec.fork.source.profile === spec.profile ? spec.fork.source : undefined);
+							if (inheritedRef) {
+								validateRef(inheritedRef);
+								const source = requireMember(state, inheritedRef);
+								if (source.data.phase !== "active") throw new MutationDenied("Inheritance source inactive");
+								const agent = await tx.doc(AgentDoc, conversationId(inheritedRef.conversationId));
+								const selection = agent.model
+									? this.#options.models
+										? modelKey({ provider: agent.model.provider, id: agent.model.modelId })
+										: agent.model.modelId
+									: "";
+								if (agent.model ? !this.#approvedModel(selection) : !this.#options.models)
+									throw new MutationDenied("Unapproved inherited model");
+								inherited.set(spec.key, {
+									model: agent.model
+										? { provider: agent.model.provider, modelId: agent.model.modelId }
+										: undefined,
+									cwd: approvedDirectory(agent.cwd, this.#managedReady().cwdRoots),
+									thinkingLevel: agent.thinkingLevel,
+								});
+							}
+						}
+						for (const spec of specs)
+							if (spec.fork) {
+								validateRef(spec.fork.source);
+								const source = requireMember(state, spec.fork.source);
+								if (source.data.phase !== "active" || spec.lifetime !== "persistent")
+									throw new MutationDenied("Fork source inactive or lifetime unsupported");
+								const native = await tx.conversation(conversationId(spec.fork.source.conversationId));
+								if (!native || native.owner)
+									throw new MutationDenied("Task-owned fork requires explicit new ownership");
+								const entry = await tx.entry(Number(spec.fork.entryId) as EntryId);
+								if (
+									!entry ||
+									!(
+										await tx.scanEntries(
+											{ conversationId: native.id, minEntryId: entry.id, maxEntryId: entry.id },
+											1,
+										)
+									).items.length
+								)
+									throw new MutationDenied("Invalid fork cutoff");
+								if ((await tx.doc(LiveDoc, native.id)).run) throw new MutationDenied("Fork source busy");
+							}
+						checkAuthority(bound, signal);
+						this.#managedReady();
+						const members: StoredMember[] = [];
+						for (const spec of specs) {
+							const resourceKey = "catalog-" + hash([options.namespace, spec.key]).slice(0, 40);
+							if (Object.hasOwn(runtime.resources, resourceKey))
+								throw new MutationDenied("Runtime member key conflict");
+							let ownerTaskId = spec.taskId;
+							if (spec.lifetime === "background")
+								ownerTaskId = await tx.createTask(
+									BackgroundAnchor,
+									{},
+									{
+										ownership: { kind: "conversation" },
+										conversationId: conversationId(spec.source!.conversationId),
+										background: true,
+									},
+								);
+							const ownership: ConversationOwnership =
+								ownerTaskId === undefined ? { kind: "ownerless" } : { kind: "task", taskId: ownerTaskId };
+							const created = spec.fork
+								? await tx.forkConversation(
+										conversationId(spec.fork.source.conversationId),
+										Number(spec.fork.entryId) as EntryId,
+										{ ownership },
+									)
+								: await tx.createConversation({ ownership });
+							const profile = this.#managedReady().profiles.get(spec.profile)!;
+							const extension = this.#registry!.snapshot().extension(
+								spec.profile === "default" ? "pakka-core-extension" : "pakka-profile-" + spec.profile,
+							)!;
+							await configure(tx, created.id, {
+								model: modelReference(profile, profile.model),
+								extensions: [extension],
+								instructions: profile.systemPrompt,
+								thinkingLevel: profile.thinkingLevel,
+								cwd: profile.cwd,
+								...(inherited.get(spec.key) ?? {}),
+								...(spec.configuration?.model === undefined
+									? {}
+									: {
+											model: modelReference(profile, spec.configuration.model),
+										}),
+								...(spec.configuration?.thinkingLevel === undefined
+									? {}
+									: { thinkingLevel: spec.configuration.thinkingLevel }),
+								...(spec.configuration?.cwd === undefined
+									? {}
+									: { cwd: approvedDirectory(spec.configuration.cwd, this.#managedReady().cwdRoots) }),
+							});
+							const ref = {
+								key: resourceKey,
+								sessionId: this.#sessionId,
+								conversationId: String(created.id),
+								incarnation: randomUUID(),
+								profile: spec.profile,
+							};
+							runtime.resources[resourceKey] = ref;
+							runtime.conversationCount++;
+							const member: StoredMember = {
+								creation: storedJson({
+									source: spec.source ?? null,
+									kind: spec.fork ? "fork" : "create",
+									at: Date.now(),
+									...(spec.fork ? { fork: spec.fork } : {}),
+								}),
+								key: spec.key,
+								ref,
+								lifetime: spec.lifetime,
+								...(ownerTaskId !== undefined ? { ownerTaskId: String(ownerTaskId) } : {}),
+								data: spec.data as StoredMember["data"],
+							};
+							state.members[spec.key] = member;
+							members.push(member);
+						}
+						checkAuthority(bound, signal);
+						state.version++;
+						return copy(members);
+					});
+					return committed;
+				},
+				update: (key: string, data: JsonObject, expectedVersion: number, signal?: AbortSignal) =>
+					updateMany([{ key, data }], expectedVersion, signal),
+				configureAgent: async (
+					ref: ConversationRef,
+					raw: ConversationConfigurationChange,
+					request?: CatalogConfigurationIdentity,
+					signal?: AbortSignal,
+				) => {
+					let committed = false;
+					try {
+						const original =
+							request &&
+							configurationOriginal({
+								requestId: request.requestId,
+								principal: request.principal,
+								target: ref,
+								selection: { kind: "agent", change: raw },
+							});
+						checkAuthority(bound, signal);
+						validateRef(ref);
+						const change = copy(raw),
+							managed = this.#managedReady();
+						const route = this.#routes.get(conversationId(ref.conversationId));
+						if (!route || route.#disposed || route.#failedReason) throw new MutationDenied("Member not ready");
+						if (
+							!change ||
+							typeof change !== "object" ||
+							Array.isArray(change) ||
+							!Object.keys(change).length ||
+							Object.keys(change).some((key) => !["model", "cwd", "thinkingLevel"].includes(key)) ||
+							(Object.hasOwn(change, "thinkingLevel") &&
+								!this.#approvedThinking(change.model ?? route.#options.model, change.thinkingLevel)) ||
+							(Object.hasOwn(change, "model") &&
+								(typeof change.model !== "string" || !this.#approvedModel(change.model)))
+						)
+							throw new MutationDenied("Unapproved configuration change");
+						const cwd = Object.hasOwn(change, "cwd")
+							? approvedDirectory(change.cwd, managed.cwdRoots)
+							: undefined;
+						const configured = await this.#persist(async (tx) => {
+							const state = await mutableState(tx, bound, signal),
+								runtime = await tx.doc(RuntimeDoc);
+							optionsMatch(state);
+
+							const found = requireMember(state, ref),
+								to = conversationId(ref.conversationId);
+							if (
+								found.data.phase !== "active" ||
+								(await tx.doc(LiveDoc, to)).run ||
+								(await tx.doc(InboxDoc, to)).items.length
+							)
+								throw new MutationDenied("Configure requires active idle member");
+							checkAuthority(bound, signal);
+							if (cwd !== undefined && approvedDirectory(cwd, managed.cwdRoots) !== cwd)
+								throw new MutationDenied("Directory changed");
+							await configure(tx, to, {
+								...(change.model !== undefined
+									? {
+											model: modelReference(route.#options, change.model),
+										}
+									: {}),
+								...(cwd !== undefined ? { cwd } : {}),
+								...(change.thinkingLevel !== undefined ? { thinkingLevel: change.thinkingLevel } : {}),
+							});
+							checkAuthority(bound, signal);
+							const next = { ...ref, incarnation: randomUUID() };
+							await retainConfiguration(tx, original, next);
+							checkAuthority(bound, signal);
+							runtime.resources[ref.key] = next;
+							state.members[found.key]!.ref = next;
+							state.version++;
+							return storedJson<StoredMember>(state.members[found.key]);
+						});
+						committed = true;
+						route.#options = {
+							...route.#options,
+							...(change.model !== undefined ? { model: change.model } : {}),
+							...(cwd !== undefined ? { cwd } : {}),
+							...(change.thinkingLevel !== undefined ? { thinkingLevel: change.thinkingLevel } : {}),
+						};
+						route.#control.configurationChanged();
+						await route.refreshCache();
+						return configured;
+					} catch (error) {
+						if (!committed && error instanceof MutationDenied)
+							throw new ConfigurationChangeRefusedError(error.message);
+						throw error;
+					}
+				},
+				configure: async (
+					ref: ConversationRef,
+					profileId: string,
+					request?: CatalogConfigurationIdentity,
+					signal?: AbortSignal,
+				) => {
+					let committed = false;
+					try {
+						const original =
+							request &&
+							configurationOriginal({
+								requestId: request.requestId,
+								principal: request.principal,
+								target: ref,
+								selection: { kind: "profile", profile: profileId },
+							});
+						checkAuthority(bound, signal);
+						validateRef(ref);
+						const profile = this.#managedReady().profiles.get(profileId);
+						if (!profile) throw new MutationDenied("Unapproved runtime profile");
+						const route = this.#routes.get(conversationId(ref.conversationId));
+						if (!route || route.#disposed || route.#failedReason) throw new MutationDenied("Member not ready");
+						const configured = await this.#persist(async (tx) => {
+							const state = await mutableState(tx, bound, signal),
+								runtime = await tx.doc(RuntimeDoc);
+							optionsMatch(state);
+
+							const found = requireMember(state, ref),
+								to = conversationId(ref.conversationId);
+							if (
+								found.data.phase !== "active" ||
+								(await tx.doc(LiveDoc, to)).run ||
+								(await tx.doc(InboxDoc, to)).items.length
+							)
+								throw new MutationDenied("Configure requires active idle member");
+							checkAuthority(bound, signal);
+							const extension = this.#registry!.snapshot().extension(
+								profileId === "default" ? "pakka-core-extension" : "pakka-profile-" + profileId,
+							)!;
+							await configure(tx, to, {
+								model: modelReference(profile, profile.model),
+								extensions: [extension],
+								instructions: profile.systemPrompt,
+								thinkingLevel: profile.thinkingLevel,
+								cwd: profile.cwd,
+							});
+							checkAuthority(bound, signal);
+							const next = { ...ref, incarnation: randomUUID(), profile: profileId };
+							await retainConfiguration(tx, original, next);
+							checkAuthority(bound, signal);
+							runtime.resources[ref.key] = next;
+							state.members[found.key]!.ref = next;
+							state.version++;
+							return storedJson<StoredMember>(state.members[found.key]);
+						});
+						committed = true;
+						route.#options = profile;
+						route.#control.configurationChanged();
+						await route.refreshCache();
+						return configured;
+					} catch (error) {
+						if (!committed && error instanceof MutationDenied)
+							throw new ConfigurationChangeRefusedError(error.message);
+						throw error;
+					}
+				},
+				deliver: async (original: CatalogDeliverySpec, signal?: AbortSignal) => {
+					checkAuthority(bound, signal);
+					if (
+						!validKey(original.requestId) ||
+						!validKey(original.principal) ||
+						(original.replyTo !== undefined && !validKey(original.replyTo)) ||
+						(original.initiator !== undefined &&
+							(!original.initiator ||
+								Object.keys(original.initiator).some((k) => !["kind", "id"].includes(k)) ||
+								!["agent", "human", "service"].includes(original.initiator.kind) ||
+								!validKey(original.initiator.id))) ||
+						typeof original.text !== "string" ||
+						!original.text.trim() ||
+						original.text.length > 65536 ||
+						!["prompt", "steer", "followUp"].includes(original.mode)
+					)
+						throw new Error("Invalid delivery input");
+					const spec = storedJson<StoredDelivery["spec"]>(original);
+					const id =
+						"catalog-" +
+						hash([options.namespace, spec.principal, spec.source?.incarnation ?? null, spec.requestId]);
+					const requestId = "pakka.catalog." + id,
+						fingerprint = hash(spec);
+					let committed: StoredDelivery;
+					try {
+						committed = await this.#persist(async (tx) => {
+							const state = await mutableState(tx, bound, signal);
+							optionsMatch(state);
+							const target = requireMember(state, spec.target);
+							if (spec.source) {
+								const source = requireMember(state, spec.source);
+								if (source.data.phase !== "active") throw new MutationDenied("Source admission inactive");
+								if (source.ownerTaskId !== undefined) {
+									const owner = await tx.task(Number(source.ownerTaskId) as TaskId);
+
+									if (!owner || owner.abortRequested || owner.state.status === "terminal")
+										throw new MutationDenied("Source owner task ended");
+								}
+								const from = this.#routes.get(conversationId(spec.source.conversationId));
+								if (!from || from.#disposed || from.#failedReason)
+									throw new MutationDenied("Source Conversation not ready");
+							}
+							const saved = await tx.doc(CatalogDeliveryDoc, id, null);
+							const old = saved.namespace === options.namespace ? saved.record : null;
+							if (old) {
+								validateDelivery(id, old);
+								const admission = (value: CatalogDeliverySpec) => {
+									const payload = { ...value };
+									delete payload.initiator;
+									if (old.at === undefined && old.spec.replyTo === undefined) delete payload.replyTo;
+									return payload;
+								};
+								if (hash(admission(old.spec)) !== hash(admission(spec)))
+									throw new MutationDenied("Delivery payload/mode/target conflict");
+								checkAuthority(bound, signal);
+								return storedJson<StoredDelivery>(old);
+							}
+							if (spec.replyTo) {
+								const reply = await tx.doc(CatalogDeliveryDoc, spec.replyTo, null);
+								const original =
+									reply.namespace === options.namespace && reply.record
+										? validateDelivery(spec.replyTo, reply.record).spec
+										: undefined;
+								const logical = (a: ConversationRef, b: ConversationRef) =>
+									a.sessionId === b.sessionId && a.conversationId === b.conversationId;
+								if (
+									!original?.source ||
+									!spec.source ||
+									!logical(original.target, spec.source) ||
+									!logical(original.source, spec.target)
+								)
+									throw new MutationDenied("Reply association does not match original endpoints");
+							}
+							if (target.data.phase !== "active") throw new MutationDenied("Recipient admission inactive");
+							if (target.ownerTaskId !== undefined) {
+								const owner = await tx.task(Number(target.ownerTaskId) as TaskId);
+								if (
+									!owner ||
+									owner.abortRequested ||
+									owner.state.status === "terminal" ||
+									(owner.state.status === "completing" && owner.state.outcome.status !== "completed")
+								)
+									throw new MutationDenied("Recipient owner task ended");
+							}
+							const to = conversationId(target.ref.conversationId),
+								live = await tx.doc(LiveDoc, to),
+								inbox = await tx.doc(InboxDoc, to);
+							if (live.run && spec.mode === "prompt")
+								throw new MutationDenied("Recipient busy; explicit steer/followUp required");
+							if (!live.run && inbox.items.length)
+								throw new MutationDenied("Recipient has unresolved inbox boundary");
+							const pending: string[] = [];
+							for (const retainedId of state.index!.pending[String(to)] ?? []) {
+								checkAuthority(bound, signal);
+								const existing = await tx.submissionByRequest(to, "pakka.catalog." + retainedId);
+								if (!existing) throw new Error("Catalog admission provenance missing");
+								if (existing.status === "placed" || existing.status === "queued") pending.push(retainedId);
+							}
+							if (pending.length >= options.maxPending)
+								throw new MutationDenied("Recipient pending delivery limit exhausted");
+							const existing = await tx.submissionByRequest(to, requestId);
+							if (existing) throw new Error("Native admission exists without catalog fingerprint");
+							const route = this.#routes.get(to);
+							if (!route || route.#disposed || route.#failedReason) throw new ConversationUnavailableError();
+							checkAuthority(bound, signal);
+							this.#managedReady();
+							let submissionId: SubmissionId;
+							if (live.run) {
+								const sub = await tx.createSubmission({
+									conversationId: to,
+									requestId,
+									type: "input",
+									status: "queued",
+								});
+								submissionId = sub.id;
+								inbox.items.push({
+									id: sub.id,
+									mode: spec.mode === "steer" ? "steer" : "followUp",
+									content: spec.text,
+								});
+							} else {
+								const entry = await tx.appendEntry(UserEntry, to, {
+									model: [{ role: "user", content: spec.text, timestamp: Date.now() }],
+								});
+								const sub = await tx.createSubmission({
+									conversationId: to,
+									requestId,
+									type: "input",
+									status: "placed",
+									entry: entry.id,
+								});
+								submissionId = sub.id;
+								const taskId = await tx.createTask(
+									GenerationTask,
+									{},
+									{ ownership: { kind: "conversation" }, conversationId: to },
+								);
+								live.run = { taskId, inputs: [sub.id] };
+							}
+							checkAuthority(bound, signal);
+							const record: StoredDelivery = { id, spec, fingerprint, submissionId, at: Date.now() };
+							await appendDelivery(tx, state.index!, record);
+							state.index!.pending[String(to)] = [...pending, id];
+							state.version++;
+							return copy(record);
+						});
+					} catch (error) {
+						if (!this.#managed?.failure) throw error;
+						return copy({
+							id,
+							requestId: spec.requestId,
+							principal: spec.principal,
+							source: spec.source,
+							target: spec.target,
+							status: "unknown" as const,
+							reason: String(error),
+						});
+					}
+					this.#harness.resume();
+					return status(committed);
+				},
+				receipt: async (id: string, signal?: AbortSignal) => {
+					const stored = await find(id, signal);
+					const value = await status(stored);
+					checkAuthority(bound, signal);
+					return value;
+				},
+				wait: async (id: string, signal?: AbortSignal) => {
+					const stored = await find(id, signal);
+					const native = await this.#harness.submission(
+						stored.submissionId as SubmissionId,
+						BACKGROUND_CONTEXT,
+					);
+					if (!native) throw new Error("Native admission missing");
+					const waitSignal = composeAuthority(bound, signal).signal;
+					await native.wait(waitSignal ? withAbortSignal(waitSignal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT);
+					checkAuthority(bound, signal);
+					await this.#routes.get(conversationId(stored.spec.target.conversationId))?.refreshCache();
+					return status(stored);
+				},
+				withdraw: async (id: string, signal?: AbortSignal) => {
+					const stored = await find(id, signal);
+					await this.#persist(async (tx) => {
+						const to = conversationId(stored.spec.target.conversationId),
+							inbox = await tx.doc(InboxDoc, to),
+							record = await tx.submissionByRequest(to, "pakka.catalog." + stored.id);
+						if (!record) throw new Error("Native admission missing");
+						checkAuthority(bound, signal);
+						if (record.status === "queued") {
+							tx.settleSubmission(record.id, { status: "unanswered", reason: "aborted" });
+							inbox.items = inbox.items.filter((item) => item.id !== record.id);
+						}
+					});
+					return status(stored);
+				},
+				stop: async (ref: ConversationRef, signal?: AbortSignal) => {
+					validateRef(ref);
+					checkAuthority(bound, signal);
+					const route = this.#routes.get(conversationId(ref.conversationId));
+					if (!route) throw new Error("Recipient not attached");
+					const state = await read(),
+						member = state && requireMember(state, ref);
+					checkAuthority(bound, signal);
+					if (member?.lifetime === "background" && member.ownerTaskId !== undefined) {
+						const id = Number(member.ownerTaskId) as TaskId;
+						await this.#harness.abortTask(id, BACKGROUND_CONTEXT);
+						await this.#harness.waitForTask(id, BACKGROUND_CONTEXT);
+					}
+					await route.#conversation.abort(BACKGROUND_CONTEXT, { background: true });
+					checkAuthority(bound, signal);
+					await route.refreshCache();
+				},
+				readiness: async (ref: ConversationRef) => {
+					validateRef(ref);
+					const route = this.#routes.get(conversationId(ref.conversationId));
+					if (!route || route.#disposed || route.#failedReason)
+						return copy({
+							phase: "failed" as const,
+							reason: (route ? route.#failedReason : undefined) ?? "Recipient not attached",
+						});
+					const state = await read(),
+						member = state && requireMember(state, ref);
+					if (member?.ownerTaskId !== undefined) {
+						const task = await this.#harness.getTask(Number(member.ownerTaskId) as TaskId, BACKGROUND_CONTEXT);
+						if (!task || task.abortRequested || task.state.status === "terminal")
+							return copy({ phase: "ended" as const });
+					}
+					await route.refreshCache();
+					return copy({
+						phase: route.#failedReason ? ("failed" as const) : ("ready" as const),
+						...(route.#failedReason ? { reason: route.#failedReason } : {}),
+					});
+				},
+			});
+		};
+		return make();
 	}
 	storageUnknown(reason: string): void {
 		this.#failSession(new Error(reason));
@@ -6814,8 +6873,8 @@ export class DurableAdapter {
 						});
 			},
 			work: (key: string) => copy([...this.#workCache.values()].filter((work) => work.namespace === key)),
-			commit: (mutations: readonly JournalMutation[], check: () => void) =>
-				this.#commitJournals(mutations, check),
+			commit: (mutations: readonly JournalMutation[], authority?: Authority) =>
+				this.#commitJournals(mutations, authority),
 		});
 	}
 	#refreshJournals(force = false): Promise<void> {
@@ -7052,7 +7111,7 @@ export class DurableAdapter {
 		if (!["completed", "adopted"].includes(state.stage)) active.push(jobId);
 		index.active[namespace] = active;
 	}
-	async #commitJournals(mutations: readonly JournalMutation[], check: () => void): Promise<ArtifactReceipt> {
+	async #commitJournals(mutations: readonly JournalMutation[], authority?: Authority): Promise<ArtifactReceipt> {
 		if (!mutations.length || new Set(mutations.map((row) => row.key)).size !== mutations.length)
 			throw new Error("Invalid native journal transaction");
 		for (const row of mutations) {
@@ -7068,7 +7127,7 @@ export class DurableAdapter {
 		}
 		try {
 			const versions = await this.#persist(async (tx) => {
-				checkAuthority(check);
+				checkAuthority(authority);
 				const index = await tx.doc(JournalIndexDoc);
 				const receipts = [];
 				for (const row of mutations) {
@@ -7108,7 +7167,7 @@ export class DurableAdapter {
 					Object.assign(receipts[i]!.receipt, { version, fingerprint: receipts[i]!.fingerprint });
 					for (const mutation of row.work ?? []) await this.#updateSourceWork(tx, row.key, mutation);
 				}
-				checkAuthority(check);
+				checkAuthority(authority);
 				return mutations.map((row) => row.expectedVersion + 1);
 			});
 			await this.#refreshJournals();
@@ -7388,15 +7447,15 @@ export class DurableAdapter {
 		cap: number,
 		signal: AbortSignal,
 		timeoutMs: number,
-		check: () => void,
+		authority: Authority,
 		strategy: { strategyId: string; maxCalls: number },
 	): Promise<Omit<InferenceResult, "attemptId">> {
 		const definition = this.#inferenceModels.get(request.modelKey);
 		if (!definition) throw new Error("Model is not allowlisted");
-		check();
+		verifyAuthority(authority, signal);
 		if (!(await this.#reserveAttempt("auxiliary", strategy)))
 			throw new Error("Session auxiliary attempt budget exhausted");
-		check();
+		verifyAuthority(authority, signal);
 		const model = { ...definition.model, maxTokens: Math.min(cap, definition.model.maxTokens) };
 		const outputTool = request.outputTool
 			? { ...request.outputTool, parameters: request.outputTool.parameters as TSchema }
@@ -7418,7 +7477,7 @@ export class DurableAdapter {
 				maxRetries: 0,
 				sessionId: "pakka-aux-" + randomUUID(),
 				onPayload: async () => {
-					check();
+					verifyAuthority(authority, signal);
 				},
 			},
 		);

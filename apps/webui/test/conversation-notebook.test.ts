@@ -50,25 +50,26 @@ test("legacy singleton imports once; note delete, pin cleanup and original recei
 					},
 				],
 			},
-			() => {},
+			
 		);
 		let lost = false;
 		const native = runtime;
 		const wrapped: Runtime = {
 			...native,
 			store(options) {
-				const store = native.store(options);
-				return {
-					...store,
+				const wrapStore = (target: ReturnType<typeof native.store>): ReturnType<typeof native.store> => ({
+					...target,
+					withAuthority: (authority) => wrapStore(target.withAuthority(authority)),
 					async compareAndSet(...args) {
-						const result = await store.compareAndSet(...args);
+						const result = await target.compareAndSet(...args);
 						if (lost) {
 							lost = false;
 							throw Error("lost committed CAS return");
 						}
 						return result;
 					},
-				};
+				});
+				return wrapStore(native.store(options));
 			},
 		};
 		const collaboration = await createPocketCollaboration({ runtime, people, namespace: "test.chat" }),

@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto";
-import type { ToolInvocationScope } from "@pakka/agent";
+import {
+	createAuthority,
+	isAbortSignal,
+	isAuthorityHandle,
+	verifyAuthority,
+	type Authority,
+	type ToolInvocationScope,
+} from "@pakka/agent";
 import { Store } from "./store.ts";
 import { openMemo } from "./index.ts";
 import { readPublications } from "./publication.ts";
@@ -149,17 +156,17 @@ export function openPatchouli(options: PatchouliOptions): PatchouliService {
 		const current = slot();
 		return current.run_id === null ? undefined : row(String(current.run_id));
 	}
-	function executionCheck(runId: string, check: () => void) {
-		check();
+	function executionCheck(runId: string, authority: Authority) {
+		verifyAuthority(authority);
 		if (slot().run_id !== runId) forbidden();
 		driver.check();
 	}
-	function updateDelivery(runId: string, delivery: ResearchDelivery, check: () => void) {
+	function updateDelivery(runId: string, delivery: ResearchDelivery, authority: Authority) {
 		id(delivery.id);
 		if (!["queued", "placed", "done", "unanswered", "unknown"].includes(delivery.state))
 			throw new MemoError("unavailable", "Invalid research delivery");
 		store.transaction(() => {
-			check();
+			verifyAuthority(authority);
 			const old = row(runId);
 			if (old.delivery_id !== null && old.delivery_id !== delivery.id)
 				throw new MemoError("conflict", "Original delivery identity differs");
@@ -175,44 +182,44 @@ export function openPatchouli(options: PatchouliOptions): PatchouliService {
 				Date.now(),
 				runId,
 			);
-			check();
+			verifyAuthority(authority);
 		});
 	}
-	function dispatchCheck(runId: string, check: () => void) {
-		check();
+	function dispatchCheck(runId: string, authority: Authority) {
+		verifyAuthority(authority);
 		enabled();
 		const r = row(runId);
 		if (r.cancel_requested === 1 || ["completed", "cancelled"].includes(String(r.state))) forbidden();
 		driver.check();
 	}
-	async function observe(r: Row, check: () => void) {
+	async function observe(r: Row, authority: Authority) {
 		const delivery =
 			r.delivery_id === null
-				? await driver.lookup({ requestId: String(r.dispatch_id), text: String(r.text) }, check)
-				: await driver.observe(String(r.delivery_id), check);
-		check();
-		if (delivery) updateDelivery(String(r.id), delivery, check);
+				? await driver.lookup({ requestId: String(r.dispatch_id), text: String(r.text) }, authority)
+				: await driver.observe(String(r.delivery_id), authority);
+		verifyAuthority(authority);
+		if (delivery) updateDelivery(String(r.id), delivery, authority);
 		return row(String(r.id));
 	}
-	async function reconcile(r: Row, check: () => void) {
-		check();
+	async function reconcile(r: Row, authority: Authority) {
+		verifyAuthority(authority);
 		if (slot().run_id !== r.id) return;
-		const current = () => executionCheck(String(r.id), check);
+		const current = createAuthority(() => executionCheck(String(r.id), authority));
 		try {
 			let latest = await observe(r, current);
 			if (latest.cancel_requested === 1 && latest.delivery_id !== null) {
 				const idle = await driver.idle(current);
-				current();
+				verifyAuthority(current);
 				if (slot().cancel_pending === 1 || !terminal(latest.delivery_state) || !idle) {
 					store.transaction(() => {
-						current();
+						verifyAuthority(current);
 						store.run("UPDATE research_slots SET cancel_pending=1 WHERE librarian_id=?", librarianId);
 					});
 					// The driver coalesces the original cancellation across handles of one live Runtime.
 					// A fresh Runtime can retry it while this same persisted run still owns the slot.
 					await driver.cancel("cancel-" + String(r.id), current);
 					store.transaction(() => {
-						current();
+						verifyAuthority(current);
 						store.run("UPDATE research_slots SET cancel_pending=0 WHERE librarian_id=?", librarianId);
 					});
 					latest = await observe(row(String(r.id)), current);
@@ -225,7 +232,7 @@ export function openPatchouli(options: PatchouliOptions): PatchouliService {
 				(await driver.idle(current))
 			) {
 				store.transaction(() => {
-					current();
+					verifyAuthority(current);
 					const now = row(String(r.id));
 					if (slot().cancel_pending !== 0 || !terminal(now.delivery_state)) return;
 					if (now.cancel_requested === 1 && now.state !== "completed")
@@ -240,32 +247,34 @@ export function openPatchouli(options: PatchouliOptions): PatchouliService {
 			}
 		} catch {
 			// Lost outcomes retain the original slot. A stale concurrent observer grants no new effects.
-			check();
+			verifyAuthority(authority);
 		}
 	}
 	function connect(actor: MemoActor): PatchouliClient {
 		id(actor.id);
-		if (typeof actor.check !== "function") invalid();
+		if (!isAbortSignal(actor.authority) && !isAuthorityHandle(actor.authority)) invalid();
 		const actorId = actor.id,
-			actorCheck = actor.check;
+			actorAuthority = actor.authority;
 		function check(action: "request" | "read" | "control") {
 			store.check();
 			try {
-				if (actorCheck() !== undefined || policy(actorId, action) !== undefined) throw Error("Async policy");
+				verifyAuthority(actorAuthority);
+				if (policy(actorId, action) !== undefined) throw Error("Async policy");
 			} catch {
 				throw new MemoError("denied", "Research authority ended");
 			}
 		}
+		const controlAuthority = createAuthority(() => check("control"));
 		async function advance() {
 			check("control");
 			enabled();
 			driver.check();
 			const old = active();
 			if (old) {
-				await reconcile(old, () => check("control"));
+				await reconcile(old, controlAuthority);
 				if (active()) return;
 			}
-			if (!(await driver.idle(() => check("control")))) return;
+			if (!(await driver.idle(controlAuthority))) return;
 			let acquired: Row | undefined;
 			store.transaction(() => {
 				check("control");
@@ -292,9 +301,9 @@ export function openPatchouli(options: PatchouliOptions): PatchouliService {
 			try {
 				const delivery = await driver.send(
 					{ requestId: String(claimed.dispatch_id), text: String(claimed.text) },
-					() => dispatchCheck(runId, () => check("control")),
+					createAuthority(() => dispatchCheck(runId, controlAuthority)),
 				);
-				updateDelivery(runId, delivery, () => check("control"));
+				updateDelivery(runId, delivery, controlAuthority);
 			} catch {
 				store.transaction(() => {
 					check("control");
@@ -406,7 +415,7 @@ export function openPatchouli(options: PatchouliOptions): PatchouliService {
 				});
 				const r = row(runId);
 				if (slot().run_id !== runId) return;
-				await reconcile(r, () => check("control"));
+				await reconcile(r, controlAuthority);
 			},
 			start(intervalMs = 1000) {
 				integer(intervalMs, 100, 60000);
@@ -449,7 +458,7 @@ export function openPatchouli(options: PatchouliOptions): PatchouliService {
 		const check = () => {
 			invocation(scopeToken, runId);
 		};
-		const original = memo.connect({ id: workerId, check });
+		const original = memo.connect({ id: workerId, authority: createAuthority(check) });
 		const allowed = (libraryId: string, write = false) => {
 			check();
 			if (!scope.some((s) => s.libraryId === libraryId && (!write || s.write))) forbidden();
@@ -500,8 +509,8 @@ export function openPatchouli(options: PatchouliOptions): PatchouliService {
 					allowed(libraryId);
 					const value = await base.search(q),
 						verify = base.publicationCheck(value);
-					return publications.bind(value, () => {
-						verify();
+					return await publications.bind(value, async () => {
+						await verify();
 						allowed(libraryId);
 					});
 				},
@@ -512,13 +521,13 @@ export function openPatchouli(options: PatchouliOptions): PatchouliService {
 					const value = await base.read(ref, q),
 						verify = base.publicationCheck(value);
 					check();
-					return publications.bind(
+					return await publications.bind(
 						frozen({
 							...value,
 							sources: value.sources.filter((r) => scope.some((s) => s.libraryId === r.libraryId)),
 						}),
-						() => {
-							verify();
+						async () => {
+							await verify();
 							allowed(ref.libraryId);
 						},
 					);
@@ -544,12 +553,12 @@ export function openPatchouli(options: PatchouliOptions): PatchouliService {
 				write(q) {
 					q = data(q);
 					writing(q.libraryId, q.requestId);
-					return base.withAuthority(() => writing(q.libraryId, q.requestId)).write(q);
+					return base.withAuthority(createAuthority(() => writing(q.libraryId, q.requestId))).write(q);
 				},
 				restore(q) {
 					q = data(q);
 					writing(q.libraryId, q.requestId);
-					return base.withAuthority(() => writing(q.libraryId, q.requestId)).restore(q);
+					return base.withAuthority(createAuthority(() => writing(q.libraryId, q.requestId))).restore(q);
 				},
 				lookup(requestId) {
 					check();
@@ -598,7 +607,7 @@ export function openPatchouli(options: PatchouliOptions): PatchouliService {
 			});
 			const runId = input.runId;
 			try {
-				return completions.bind(view(row(runId)), () => {
+				return await completions.bind(view(row(runId)), () => {
 					enabled();
 					driver.checkInvocation(scopeToken);
 					const retained = row(runId);

@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createSession, LiveDoc, type ConversationId, type LiveState } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { createRuntime } from "../src/index.ts";
+import { createRuntime, createAuthority } from "../src/index.ts";
 import { runtimeFixture } from "./runtime-fixture.ts";
 
 const allow = () => {};
@@ -81,7 +81,7 @@ for (const specimen of specimens) {
 				},
 			});
 			try {
-				const snapshot = await f.runtime.previewConversation(f.ref, allow);
+				const snapshot = await f.runtime.withAuthority(createAuthority(allow)).previewConversation(f.ref);
 				assert.ok(
 					Buffer.byteLength(JSON.stringify(snapshot)) <= 16 * 1024,
 					"an in-flight body must not fill the hot page",
@@ -128,7 +128,7 @@ test("Live preview: small arguments retain their actual values", async () => {
 		},
 	});
 	try {
-		const snapshot = await f.runtime.previewConversation(f.ref, allow);
+		const snapshot = await f.runtime.withAuthority(createAuthority(allow)).previewConversation(f.ref);
 		const part = snapshot.live.message?.content[0];
 		assert.ok(part && typeof part === "object" && !Array.isArray(part));
 		assert.deepEqual(part.arguments, {
@@ -160,7 +160,7 @@ test("Live preview: provider errors have bounded first/last text", async () => {
 		},
 	});
 	try {
-		const snapshot = await f.runtime.previewConversation(f.ref, allow);
+		const snapshot = await f.runtime.withAuthority(createAuthority(allow)).previewConversation(f.ref);
 		assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) <= 16 * 1024);
 		assert.ok(snapshot.live.message?.errorMessage?.startsWith("ERROR-FIRST"));
 		assert.ok(snapshot.live.message?.errorMessage?.includes("ERROR-LAST"));
@@ -184,7 +184,7 @@ test("Live preview: native capture omissions remain distinct from a display prev
 		],
 	});
 	try {
-		const snapshot = await f.runtime.previewConversation(f.ref, allow);
+		const snapshot = await f.runtime.withAuthority(createAuthority(allow)).previewConversation(f.ref);
 		const tool = snapshot.live.tools[0];
 		assert.ok(tool);
 		assert.equal(tool.output, "RETAINED-OUTPUT");

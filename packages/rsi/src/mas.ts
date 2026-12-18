@@ -1,5 +1,5 @@
 import type { AgentRef as ConversationRef, MasClient } from "@pakka/mas";
-import type { Runtime } from "@pakka/agent";
+import { verifyAuthority, type Authority, type Runtime } from "@pakka/agent";
 import type { TicketClient } from "./types.ts";
 import { createReportNotifier } from "./report-notifier.ts";
 export type { ReportNotification, ReportNotificationInput } from "./report-notifier.ts";
@@ -58,23 +58,23 @@ export function createMasTicketDispatcher(options: {
 	return Object.freeze({
 		plan,
 		validate,
-		async send(address, input, check) {
-			check();
+		async send(address, input, authority) {
+			verifyAuthority(authority);
 			validate(address, input);
-			const receipt = await resolve(address).withAuthority(check).send(address.target, input);
-			check();
+			const receipt = await resolve(address).withAuthority(authority).send(address.target, input);
+			verifyAuthority(authority);
 			return frozen({ id: receipt.id, state: receipt.status });
 		},
-		async lookup(address, input, check) {
-			check();
-			const receipt = await resolve(address).withAuthority(check).lookup(address.target, input);
-			check();
+		async lookup(address, input, authority) {
+			verifyAuthority(authority);
+			const receipt = await resolve(address).withAuthority(authority).lookup(address.target, input);
+			verifyAuthority(authority);
 			return receipt ? frozen({ id: receipt.id, state: receipt.status }) : null;
 		},
-		async observe(address, receiptId, check) {
-			check();
-			const receipt = await resolve(address).withAuthority(check).receipt(receiptId);
-			check();
+		async observe(address, receiptId, authority) {
+			verifyAuthority(authority);
+			const receipt = await resolve(address).withAuthority(authority).receipt(receiptId);
+			verifyAuthority(authority);
 			return frozen({ id: receipt.id, state: receipt.status });
 		},
 	} satisfies TicketDispatcher);
@@ -86,7 +86,7 @@ export function createMasReportNotifier(options: {
 	readonly namespace: string;
 	readonly tickets: TicketClient;
 	readonly routes: readonly MasTicketRoute[];
-	readonly check: () => void;
+	readonly authority: Authority;
 }) {
 	return createReportNotifier({
 		...options,

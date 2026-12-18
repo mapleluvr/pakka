@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import {
+	createAuthority,
 	createRuntime,
 	readStoredConversation,
 	type Runtime,
@@ -208,7 +209,7 @@ export async function startPocket(options: PocketProductOptions) {
 		if (saved.version === 0) {
 			if (options.runtime.reopenSessionFile)
 				throw new Error("Reopened storage has no confirmed WebUI product identity");
-			await store.compareAndSet(0, { schema: 1, phase: "initializing", fingerprint }, ready);
+			await store.withAuthority(createAuthority(ready)).compareAndSet(0, { schema: 1, phase: "initializing", fingerprint });
 			initialOwner = await people.initializeOwner(options.owner);
 			ownerId = initialOwner.person.id;
 			const actor = await people.authenticate(initialOwner.token),
@@ -219,11 +220,9 @@ export async function startPocket(options: PocketProductOptions) {
 				ids.push(ref.conversationId);
 			}
 			const current = await store.snapshot();
-			await store.compareAndSet(
-				current.version,
-				{ schema: 2, phase: "ready", fingerprint, initial: ids, ownerId },
-				ready,
-			);
+			await store
+				.withAuthority(createAuthority(ready))
+				.compareAndSet(current.version, { schema: 2, phase: "ready", fingerprint, initial: ids, ownerId });
 		} else {
 			const data: JsonObject = saved.data;
 			if (
@@ -256,7 +255,7 @@ export async function startPocket(options: PocketProductOptions) {
 					{
 						sessionFile: join(options.runtime.dataDir, "sessions", reference.sessionId, "main.sqlite"),
 						reference: { sessionId: reference.sessionId, conversationId: reference.conversationId },
-						check,
+						authority: createAuthority(check),
 						signal,
 					},
 					query,

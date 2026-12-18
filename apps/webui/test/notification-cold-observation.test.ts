@@ -28,20 +28,19 @@ test(
 			const runtime = app.runtime;
 			let whole = 0,
 				previews = 0;
-			monitor = await observeNotifications(
-				{
-					...runtime,
-					readConversation: (...args: Parameters<typeof runtime.readConversation>) => {
-						whole++;
-						return runtime.readConversation(...args);
-					},
-					previewConversation: (...args: Parameters<typeof runtime.previewConversation>) => {
-						previews++;
-						return runtime.previewConversation(...args);
-					},
+			const wrapRuntime = (target: typeof runtime): typeof runtime => ({
+				...target,
+				withAuthority: (authority) => wrapRuntime(target.withAuthority(authority)),
+				readConversation: (...args: Parameters<typeof target.readConversation>) => {
+					whole++;
+					return target.readConversation(...args);
 				},
-				notifications,
-			);
+				previewConversation: (...args: Parameters<typeof target.previewConversation>) => {
+					previews++;
+					return target.previewConversation(...args);
+				},
+			});
+			monitor = await observeNotifications(wrapRuntime(runtime), notifications);
 			assert.equal(whole, 0, "a notification observer must not open an entire native transcript view");
 			const seeded = previews;
 			await delay(1050);
@@ -56,7 +55,7 @@ test(
 					kind: "card",
 					text: "changed native storage",
 				},
-				() => {},
+				
 			);
 			const deadline = Date.now() + 1500;
 			while (previews === seeded && Date.now() < deadline) await delay(20);

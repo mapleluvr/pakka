@@ -29,26 +29,30 @@ for (const change of ["creator", "extension", "rotation"] as const)
 					Object.freeze({
 						...runtime,
 						store(options: Parameters<Runtime["store"]>[0]) {
-							const store = runtime.store(options);
-							if (options.namespace !== hookNamespace) return store;
-							return Object.freeze({
-								...store,
-								compareAndSet: async (...args: Parameters<typeof store.compareAndSet>) => {
-									const value = await store.compareAndSet(...args);
-									if (
-										armed &&
-										Array.isArray(args[1].deliveries) &&
-										args[1].deliveries.some(
-											(row) => row && typeof row === "object" && "state" in row && row.state === "pending",
-										)
-									) {
-										armed = false;
-										committed = true;
-										await release.promise;
-									}
-									return value;
-								},
-							});
+							const base = runtime.store(options);
+							if (options.namespace !== hookNamespace) return base;
+							const wrapStore = (target: ReturnType<Runtime["store"]>): ReturnType<Runtime["store"]> =>
+								Object.freeze({
+									...target,
+									withAuthority: (authority: Parameters<typeof target.withAuthority>[0]) =>
+										wrapStore(target.withAuthority(authority)),
+									compareAndSet: async (...args: Parameters<typeof target.compareAndSet>) => {
+										const value = await target.compareAndSet(...args);
+										if (
+											armed &&
+											Array.isArray(args[1].deliveries) &&
+											args[1].deliveries.some(
+												(row) => row && typeof row === "object" && "state" in row && row.state === "pending",
+											)
+										) {
+											armed = false;
+											committed = true;
+											await release.promise;
+										}
+										return value;
+									},
+								});
+							return wrapStore(base);
 						},
 					}),
 			);

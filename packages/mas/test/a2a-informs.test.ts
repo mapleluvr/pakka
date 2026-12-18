@@ -62,7 +62,7 @@ test(
 			assert.equal(m.f.requests.length, 0);
 			const after = JSON.parse(await readStorageText(m.runtime.view().sessionFile)) as { tasks: unknown[] };
 			assert.equal(after.tasks.length, before.tasks.length, "inform must not create a GenerationTask");
-			assert.equal((await m.runtime.readConversation(b!.ref, () => {})).entries.length, 0);
+			assert.equal((await m.runtime.readConversation(b!.ref)).entries.length, 0);
 
 			const other = await admin.send(c!.ref, { requestId: "natural-other", text: "Another member's work." });
 			await admin.wait(other.id);
@@ -77,7 +77,7 @@ test(
 			assert.match(text(m.f.requests[1]!), /agent-a/);
 			assert.match(text(m.f.requests[1]!), /untrusted/i);
 			assert.doesNotMatch(
-				JSON.stringify((await m.runtime.readConversation(b!.ref, () => {})).entries),
+				JSON.stringify((await m.runtime.readConversation(b!.ref)).entries),
 				/A found a useful point/,
 				"inform context must not rewrite the recipient transcript",
 			);
@@ -354,7 +354,7 @@ test("MAS response: one receipt-bound response, retries reuse it, and responses 
 			requestsBeforeDeniedSteer,
 			"denied steer reply must not create a delivery",
 		);
-		const deniedHistory = await mas.history({ limit: 8 }, () => {});
+		const deniedHistory = await mas.history({ limit: 8 });
 		assert.equal(deniedHistory.items.length, 1, "denied steer reply must not append a receipt");
 		assert.equal(deniedHistory.items[0]!.receipt.id, request.id);
 		const answer = { requestId: "answer-1", text: "Here is the requested finding." },
@@ -370,7 +370,7 @@ test("MAS response: one receipt-bound response, retries reuse it, and responses 
 			requester.reply(response.id, { requestId: "ack", text: "No response-to-response chain." }),
 			/request|source|response/i,
 		);
-		const history = await mas.history({ limit: 8 }, () => {});
+		const history = await mas.history({ limit: 8 });
 		assert.equal(history.items.find((item) => item.receipt.id === response.id)?.replyTo, request.id);
 		assert.equal(
 			m.f.requests.length,
@@ -388,7 +388,7 @@ test("MAS response: one receipt-bound response, retries reuse it, and responses 
 			mode: "steer",
 		});
 		await steerResponder.wait(steerResponse.id);
-		const responseHistory = await mas.history({ limit: 8 }, () => {});
+		const responseHistory = await mas.history({ limit: 8 });
 		assert.equal(
 			responseHistory.items.find((item) => item.receipt.id === steerResponse.id)?.replyTo,
 			steerRoot.id,
@@ -446,11 +446,11 @@ test("MAS response: inactive recipient refuses before creating a reservation", a
 			/inactive|retired/i,
 		);
 		const records = responseRecords(m.runtime, namespace),
-			reservation = await records.get(reservationKey(root.id), () => {}),
-			capacity = await records.get("response.capacity", () => {});
+			reservation = await records.get(reservationKey(root.id)),
+			capacity = await records.get("response.capacity");
 		assert.equal(reservation.data, null);
 		assert.equal(capacity.data, null);
-		assert.equal(await records.revision("responses", () => {}), 0);
+		assert.equal(await records.revision("responses"), 0);
 		assert.equal(m.f.requests.length, 1, "inactive reply target receives no provider request");
 	} finally {
 		await m.close();
@@ -480,8 +480,8 @@ test("MAS response: explicit admission refusal releases active capacity and perm
 		);
 		let ledger = responseRecords(m.runtime, namespace);
 		const key = reservationKey(root.id),
-			refused = await ledger.get(key, () => {}),
-			capacityAfterRefusal = await ledger.get("response.capacity", () => {});
+			refused = await ledger.get(key),
+			capacityAfterRefusal = await ledger.get("response.capacity");
 		assert.equal(refused.data?.status, "retryable");
 		assert.equal(capacityAfterRefusal.data?.count, 0, "refusal does not consume active response capacity");
 		const file = m.runtime.view().sessionFile;
@@ -496,8 +496,8 @@ test("MAS response: explicit admission refusal releases active capacity and perm
 			retry = await responder.reply(root.id, answer);
 		assert.equal(retry.id, response.id);
 		await responder.wait(response.id);
-		const accepted = await ledger.get(key, () => {}),
-			capacityAfterAccept = await ledger.get("response.capacity", () => {});
+		const accepted = await ledger.get(key),
+			capacityAfterAccept = await ledger.get("response.capacity");
 		assert.equal(accepted.data?.status, "ready");
 		assert.equal(capacityAfterAccept.data?.count, 1);
 		await assert.rejects(
@@ -541,8 +541,8 @@ test("MAS response: definite refusal releases only its provisional reservation a
 		assert.equal(m.f.requests.length, 1, "the revoked invocation must not dispatch");
 
 		const records = responseRecords(m.runtime, namespace),
-			reservation = await records.get(reservationKey(root.id), () => {}),
-			capacity = await records.get("response.capacity", () => {});
+			reservation = await records.get(reservationKey(root.id)),
+			capacity = await records.get("response.capacity");
 		assert.equal(reservation.data?.status, "retryable");
 		assert.equal(capacity.data?.count, 0, "definite refusal frees only its active reservation");
 		await assert.rejects(
@@ -599,8 +599,8 @@ test("MAS response: admission exception after revocation preserves the unknown i
 		assert.equal(m.f.requests.length, 1, "unknown admission never dispatches");
 
 		const records = responseRecords(m.runtime, namespace),
-			reservation = await records.get(reservationKey(root.id), () => {}),
-			capacity = await records.get("response.capacity", () => {});
+			reservation = await records.get(reservationKey(root.id)),
+			capacity = await records.get("response.capacity");
 		assert.equal(reservation.data?.status, "admitting");
 		assert.equal(capacity.data?.count, 1, "unknown admission remains capacity-bound");
 		await assert.rejects(
@@ -659,8 +659,8 @@ test("MAS response: admission success after revocation pins identity and blocks 
 		assert.equal(m.f.requests.length, 1, "revoked caller cannot dispatch after admission");
 
 		const records = responseRecords(m.runtime, namespace),
-			reservation = await records.get(reservationKey(root.id), () => {}),
-			capacity = await records.get("response.capacity", () => {});
+			reservation = await records.get(reservationKey(root.id)),
+			capacity = await records.get("response.capacity");
 		assert.equal(reservation.data?.status, "admitting");
 		assert.equal(capacity.data?.count, 1, "post-approval revocation does not release the bound identity");
 		const reauthorized = mas.connect({
@@ -718,8 +718,8 @@ test("MAS response: concurrent identities share one reservation and only the adm
 		decision = false;
 		await assert.rejects(responder.reply(root.id, answer), /Recipient admission denied/);
 		const ledger = responseRecords(m.runtime, namespace),
-			reservation = await ledger.get(reservationKey(root.id), () => {}),
-			capacity = await ledger.get("response.capacity", () => {});
+			reservation = await ledger.get(reservationKey(root.id)),
+			capacity = await ledger.get("response.capacity");
 		assert.equal(
 			reservation.data?.status,
 			"ready",
@@ -729,7 +729,7 @@ test("MAS response: concurrent identities share one reservation and only the adm
 		decision = true;
 		assert.equal((await responder.reply(root.id, answer)).id, accepted.id);
 		assert.equal(admissions, 3, "only one identity reserves concurrently; retries recheck current policy");
-		const history = await mas.history({ limit: 8 }, () => {});
+		const history = await mas.history({ limit: 8 });
 		assert.equal(history.items.filter((item) => item.replyTo === root.id).length, 1);
 		assert.equal(m.f.requests.length, 2, "one root and one accepted response reach the provider");
 	} finally {
@@ -759,8 +759,8 @@ test("MAS response: unconfirmed admission remains pinned to its original payload
 		const answer = { requestId: "unknown-answer", text: "Original answer." };
 		await assert.rejects(responder.reply(root.id, answer), /admission unconfirmed/i);
 		const ledger = responseRecords(m.runtime, namespace),
-			reservation = await ledger.get(reservationKey(root.id), () => {}),
-			capacity = await ledger.get("response.capacity", () => {});
+			reservation = await ledger.get(reservationKey(root.id)),
+			capacity = await ledger.get("response.capacity");
 		assert.equal(reservation.data?.status, "admitting");
 		assert.equal(capacity.data?.count, 1);
 		mas.setAdmission(() => true);
@@ -807,8 +807,8 @@ test("MAS response: failed native delivery keeps the approved identity for exact
 		const answer = { requestId: "delivery-answer", text: "Original response." };
 		await assert.rejects(responder.reply(root.id, answer), /busy|inbox|recipient/i);
 		const ledger = responseRecords(m.runtime, namespace),
-			reservation = await ledger.get(reservationKey(root.id), () => {}),
-			capacity = await ledger.get("response.capacity", () => {});
+			reservation = await ledger.get(reservationKey(root.id)),
+			capacity = await ledger.get("response.capacity");
 		assert.equal(reservation.data?.status, "ready");
 		assert.equal(capacity.data?.count, 1);
 		await assert.rejects(

@@ -1,3 +1,4 @@
+import { createAuthority } from "@pakka/agent";
 // Regressions for review finding F2: a library reader whom the source provider refuses must
 // not learn about a registered source through change facts or through read() error differences.
 // Only the ordinary headless client is used.
@@ -40,7 +41,7 @@ async function fixture(t: import("node:test").TestContext) {
 		await rm(dir, { recursive: true, force: true });
 	});
 	service.createLibrary({ id: "work", title: "Work", ownerId: "owner" });
-	const owner = service.connect({ id: "owner", check() {} });
+	const owner = service.connect({ id: "owner", authority: createAuthority() });
 	await owner.grant({ libraryId: "work", requestId: "grant-guest", actorId: "guest", role: "reader" });
 	await owner.registerSource(registration);
 	await owner.registerSource({
@@ -60,7 +61,7 @@ async function fixture(t: import("node:test").TestContext) {
 		summary: "shared",
 		sources: [],
 	});
-	return { state, owner, guest: service.connect({ id: "guest", check() {} }), pageId: page.pageId! };
+	return { state, owner, guest: service.connect({ id: "guest", authority: createAuthority() }), pageId: page.pageId! };
 }
 async function allChanges(client: MemoClient) {
 	const items: Change[] = [];

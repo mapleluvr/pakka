@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { ConversationRef, JsonObject, Runtime, RuntimeStoreSnapshot } from "@pakka/agent";
+import { createAuthority, type ConversationRef, type JsonObject, type Runtime, type RuntimeStoreSnapshot } from "@pakka/agent";
 import type { PocketAuthority, PocketPeople } from "./pocket-people.ts";
 import {
 	generateVapid,
@@ -498,7 +498,7 @@ export async function createPocketNotifications(
 			events: [],
 			writes: [],
 		};
-		decode(await store.compareAndSet(initial.version, data(state), ready));
+		decode(await store.withAuthority(createAuthority(ready)).compareAndSet(initial.version, data(state)));
 	}
 	const serial = <T>(operation: () => Promise<T>): Promise<T> => {
 		const result = tail.then(operation);
@@ -518,7 +518,7 @@ export async function createPocketNotifications(
 			if (!before.value) return unavailable();
 			check();
 			const result = change(before.value);
-			if (result.save) decode(await store.compareAndSet(before.version, data(before.value), check));
+			if (result.save) decode(await store.withAuthority(createAuthority(check)).compareAndSet(before.version, data(before.value)));
 			check();
 			return result.value;
 		});

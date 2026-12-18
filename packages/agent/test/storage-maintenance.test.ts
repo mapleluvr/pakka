@@ -23,10 +23,10 @@ test("offline maintenance reads and atomically changes approved stores without r
 		const original = runtime.view();
 		await runtime
 			.store({ namespace: "pocket.bootstrap", maxBytes: 65536 })
-			.compareAndSet(0, { ownerId: "original-owner" }, () => {});
+			.compareAndSet(0, { ownerId: "original-owner" });
 		await runtime
 			.store({ namespace: "pocket.people", maxBytes: 262144 })
-			.compareAndSet(0, { marker: "before" }, () => {});
+			.compareAndSet(0, { marker: "before" });
 		const storageDir = dirname(original.sessionFile);
 		await runtime.close();
 		runtime = undefined;
@@ -203,7 +203,7 @@ test("maintenance sees a real persisted unfinished native job without replaying 
 					definition: "pending-maintenance-proof",
 					payload: {},
 				},
-				() => {},
+				
 			);
 		await entered.promise;
 		const frozen = join(f.root, "unfinished-snapshot");

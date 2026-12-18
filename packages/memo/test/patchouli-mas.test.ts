@@ -1,3 +1,4 @@
+import { createAuthority } from "@pakka/agent";
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -14,7 +15,7 @@ test("actual Runtime and Memo reopen reconcile a lost MAS reply without another 
 	const dir = await mkdtemp(join(tmpdir(), "memo-research-reopen-")),
 		file = join(dir, "memo.sqlite"),
 		memo = openMemo({ file });
-	const owner = { id: "owner", check() {} };
+	const owner = { id: "owner", authority: createAuthority() };
 	memo.createLibrary({ id: "work", title: "Work", ownerId: "owner" });
 	const fixture = await runtimeFixture();
 	let runtime = fixture.runtime,
@@ -81,7 +82,7 @@ test("native persistent Patchouli waits across answers, completes without public
 	const dir = await mkdtemp(join(tmpdir(), "memo-native-research-")),
 		file = join(dir, "memo.sqlite"),
 		memo = openMemo({ file });
-	const owner = { id: "owner", check() {} };
+	const owner = { id: "owner", authority: createAuthority() };
 	memo.createLibrary({ id: "work", title: "Work", ownerId: "owner" });
 	memo.createLibrary({ id: "outside", title: "Other", ownerId: "owner" });
 	const manager = memo.connect(owner);

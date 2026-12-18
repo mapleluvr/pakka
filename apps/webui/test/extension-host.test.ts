@@ -131,10 +131,10 @@ test("A-1: two hosts cannot execute one request twice", { timeout: 15000 }, asyn
 		const runtime = {
 			...m.runtime,
 			records: (options: Parameters<typeof m.runtime.records>[0]) => {
-				const native = m.runtime.records(options);
-				return {
-					...native,
-					commit: async (...args: Parameters<typeof native.commit>) => {
+				const wrap = (target: ReturnType<typeof m.runtime.records>): ReturnType<typeof m.runtime.records> => ({
+					...target,
+					withAuthority: (authority) => wrap(target.withAuthority(authority)),
+					commit: async (...args: Parameters<typeof target.commit>) => {
 						if (
 							options.namespace === "pocket.extension-operations" &&
 							args[0].writes.some((w) => w.data.state === "pending")
@@ -142,9 +142,10 @@ test("A-1: two hosts cannot execute one request twice", { timeout: 15000 }, asyn
 							if (++n === 2) arrived.resolve();
 							await release.promise;
 						}
-						return native.commit(...args);
+						return target.commit(...args);
 					},
-				};
+				});
+				return wrap(m.runtime.records(options));
 			},
 		};
 		const services = {
@@ -589,7 +590,7 @@ test(
 							append: [],
 							work: [{ key: id, state: state === "done" ? null : state }],
 						},
-						() => {},
+						
 					);
 					const original = await host.operationByRequest(a.actor, {
 						extension: base.extension,

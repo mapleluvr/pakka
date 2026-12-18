@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createAuthority } from "@pakka/agent";
 import { openMemo, MemoError, type SourceProvider, type SourceRef } from "../src/index.ts";
 
 const ref: SourceRef = { kind: "source", libraryId: "work", sourceId: "book", version: "1" };
@@ -25,7 +26,7 @@ async function fixture(t: import("node:test").TestContext, provider: SourceProvi
 		await rm(dir, { recursive: true, force: true });
 	});
 	memo.createLibrary({ id: "work", title: "Work", ownerId: "owner" });
-	const client = memo.connect({ id: "owner", check() {} });
+	const client = memo.connect({ id: "owner", authority: createAuthority() });
 	await client.registerSource(registration);
 	return { memo, client };
 }
@@ -73,9 +74,9 @@ for (const action of ["read", "search"] as const) {
 	});
 }
 
-test("Memo retains the original source result verifier without granting copied or other-client results", async (t) => {
+test("Memo retains source result verifier for original and cloned results while supporting async verifiers and rejecting forged or other-client results", async (t) => {
 	let allowed = true,
-		mode = "valid";
+		mode: "sync" | "async" = "sync";
 	const replies = new WeakSet<object>();
 	const provider: SourceProvider = {
 		check() {},
@@ -86,7 +87,12 @@ test("Memo retains the original source result verifier without granting copied o
 		},
 		publicationCheck(result: unknown) {
 			assert.ok(typeof result === "object" && result !== null && replies.has(result));
-			if (mode === "async") return (async () => {}) as unknown as () => void;
+			if (mode === "async") {
+				return async () => {
+					await Promise.resolve();
+					if (!allowed) throw new MemoError("denied", "Async resolved object revoked");
+				};
+			}
 			return () => {
 				if (!allowed) throw new MemoError("denied", "Resolved object revoked");
 			};
@@ -96,14 +102,30 @@ test("Memo retains the original source result verifier without granting copied o
 	const value = await client.read(ref);
 	assert.equal(value.text, "FIXED SOURCE");
 	assert.equal(typeof client.publicationCheck, "function");
-	client.publicationCheck(value)();
-	assert.throws(() => client.publicationCheck(structuredClone(value)), { code: "invalid" });
-	assert.throws(() => memo.connect({ id: "owner", check() {} }).publicationCheck(value), { code: "invalid" });
+	await client.publicationCheck(value)();
+	await client.publicationCheck(structuredClone(value))();
+	assert.throws(
+		() => client.publicationCheck({ ...structuredClone(value), text: "FORGED SOURCE" }),
+		{ code: "invalid" },
+	);
+	assert.throws(
+		() => memo.connect({ id: "owner", authority: createAuthority() }).publicationCheck(value),
+		{ code: "invalid" },
+	);
 	allowed = false;
-	assert.throws(() => client.publicationCheck(value)(), { code: "denied" });
+	await assert.rejects(Promise.resolve().then(() => client.publicationCheck(value)()), { code: "denied" });
+	await assert.rejects(Promise.resolve().then(() => client.publicationCheck(structuredClone(value))()), { code: "denied" });
 	allowed = true;
 	mode = "async";
-	await assert.rejects(client.read(ref), { code: "unavailable" });
-	mode = "valid";
+	const asyncValue = await client.read(ref);
+	assert.equal(asyncValue.text, "FIXED SOURCE");
+	await client.publicationCheck(asyncValue)();
+	await client.publicationCheck(structuredClone(asyncValue))();
+	allowed = false;
+	await assert.rejects(Promise.resolve().then(() => client.publicationCheck(asyncValue)()), { code: "denied" });
+	await assert.rejects(Promise.resolve().then(() => client.publicationCheck(structuredClone(asyncValue))()), { code: "denied" });
+	await assert.rejects(client.read(ref), { code: "denied" });
+	allowed = true;
+	mode = "sync";
 	assert.equal((await client.read(ref)).text, "FIXED SOURCE");
 });

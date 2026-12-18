@@ -1,3 +1,4 @@
+import { createAuthority } from "@pakka/agent";
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { runtimeFixture } from "../../agent/test/runtime-fixture.ts";
@@ -19,9 +20,9 @@ test("ticket observation publishes only a scoped revision and changes after comm
 		assert.equal(JSON.stringify(after).includes("SECRET"), false);
 		await a.submit(input);
 		assert.deepEqual(await a.observe(), after);
-		const denied = a.withAuthority(() => {
+		const denied = a.withAuthority(createAuthority(() => {
 			throw Error("revoked");
-		});
+		}));
 		await assert.rejects(denied.observe(), /denied/);
 		assert.equal(m.f.requests.length, 0);
 	} finally {

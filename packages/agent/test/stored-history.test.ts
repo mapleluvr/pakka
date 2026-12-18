@@ -1,3 +1,4 @@
+import { createAuthority } from "../src/index.ts";
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { readFile } from "node:fs/promises";
@@ -139,16 +140,16 @@ test("Stored history: same-number sources, active writer ownership and revoked r
 			[left, l, "ORIGINAL-LEFT"],
 			[right, r, "ORIGINAL-RIGHT"],
 		] as const) {
-			await m.runtime.writeDisplay(
+			await m.runtime.withAuthority(createAuthority(allow)).writeDisplay(
 				ref,
 				{ namespace: "history-test", actorId: "operator", requestId: "one", kind: "chat", text },
-				allow,
+				
 			);
 			const value = await agent.readStoredConversation(
 				{
 					sessionFile: m.runtime.view().sessionFile,
 					reference: { sessionId: ref.sessionId, conversationId: ref.conversationId },
-					check: allow,
+					authority: agent.createAuthority(allow),
 				},
 				{ kind: "page" },
 			);
@@ -162,7 +163,7 @@ test("Stored history: same-number sources, active writer ownership and revoked r
 				{
 					sessionFile: left.runtime.view().sessionFile,
 					reference: { sessionId: r.sessionId, conversationId: r.conversationId },
-					check: allow,
+					authority: agent.createAuthority(allow),
 				},
 				{ kind: "source" },
 			),
@@ -174,12 +175,12 @@ test("Stored history: same-number sources, active writer ownership and revoked r
 				{
 					sessionFile: left.runtime.view().sessionFile,
 					reference: { sessionId: l.sessionId, conversationId: l.conversationId },
-					check: () => {
+					authority: agent.createAuthority(() => {
 						if (!permitted) throw Error("revoked");
 						queueMicrotask(() => {
 							permitted = false;
 						});
-					},
+					}),
 				},
 				{ kind: "page" },
 			),

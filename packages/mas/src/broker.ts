@@ -1,4 +1,4 @@
-import type { JsonObject, RuntimeStoreSnapshot } from "@pakka/agent";
+import { createAuthority, verifyAuthority, type Authority, type JsonObject, type RuntimeStoreSnapshot } from "@pakka/agent";
 import type { SendSpec } from "./types.ts";
 import type {
 	Broker,
@@ -126,13 +126,16 @@ export async function createBroker(rawOptions: BrokerOptions): Promise<Broker> {
 		const snapshot = await store.snapshot();
 		return { snapshot, state: decode(snapshot) };
 	}
-	async function change(update: (state: State) => void, check: () => void = () => {}) {
+	async function change(update: (state: State) => void, authority?: Authority) {
 		const { snapshot, state } = await read();
 		const next = structuredClone(state);
 		update(next);
-		check();
+		verifyAuthority(authority);
 		// SAFETY: only validated State plus normalized JSON plans/envelopes/receipts is stored; the adapter revalidates finite JSON and byte capacity.
-		await store.compareAndSet(snapshot.version, next as unknown as JsonObject, check);
+		await (authority ? store.withAuthority(authority) : store).compareAndSet(
+			snapshot.version,
+			next as unknown as JsonObject,
+		);
 		return next;
 	}
 	function address(state: State, ref: BrokerAgentRef): BrokerAgentRef {
@@ -403,7 +406,7 @@ export async function createBroker(rawOptions: BrokerOptions): Promise<Broker> {
 						if (current.outbox[id]) throw new Error("Concurrent outbox reservation; retry same identity");
 						current.outbox[id] = item!;
 					},
-					() => check(undefined, action),
+					createAuthority(() => check(undefined, action)),
 				);
 			}
 			if (item.receipt.status === "done" || item.receipt.status === "unanswered")
