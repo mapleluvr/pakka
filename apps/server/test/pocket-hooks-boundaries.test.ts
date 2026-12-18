@@ -34,7 +34,8 @@ for (const change of ["creator", "extension", "rotation"] as const)
 							const wrapStore = (target: ReturnType<Runtime["store"]>): ReturnType<Runtime["store"]> =>
 								Object.freeze({
 									...target,
-									withAuthority: (authority) => wrapStore(target.withAuthority(authority)),
+									withAuthority: (authority: Parameters<typeof target.withAuthority>[0]) =>
+										wrapStore(target.withAuthority(authority)),
 									compareAndSet: async (...args: Parameters<typeof target.compareAndSet>) => {
 										const value = await target.compareAndSet(...args);
 										if (

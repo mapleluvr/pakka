@@ -119,7 +119,8 @@ test(
 				const wrapPort = (target: ReturnType<Runtime["store"]>): ReturnType<Runtime["store"]> =>
 					Object.freeze({
 						...target,
-						withAuthority: (authority) => wrapPort(target.withAuthority(authority)),
+						withAuthority: (authority: Parameters<typeof target.withAuthority>[0]) =>
+							wrapPort(target.withAuthority(authority)),
 						compareAndSet: async (...args: Parameters<typeof target.compareAndSet>) => {
 							waiting = true;
 							arrived.resolve();
@@ -176,7 +177,8 @@ test(
 				const wrapPort = (target: ReturnType<Runtime["store"]>): ReturnType<Runtime["store"]> =>
 					Object.freeze({
 						...target,
-						withAuthority: (authority) => wrapPort(target.withAuthority(authority)),
+						withAuthority: (authority: Parameters<typeof target.withAuthority>[0]) =>
+							wrapPort(target.withAuthority(authority)),
 						compareAndSet: async (...args: Parameters<typeof target.compareAndSet>) => {
 							const result = await target.compareAndSet(...args);
 							commits++;

@@ -65,7 +65,8 @@ test(
 						};
 						return Object.freeze({
 							...target,
-							withAuthority: (authority) => wrapStore(target.withAuthority(authority)),
+							withAuthority: (authority: Parameters<RuntimeStore["withAuthority"]>[0]) =>
+								wrapStore(target.withAuthority(authority)),
 							compareAndSet,
 						});
 					};
@@ -120,7 +121,8 @@ test(
 						};
 						return Object.freeze({
 							...target,
-							withAuthority: (authority) => wrapStore(target.withAuthority(authority)),
+							withAuthority: (authority: Parameters<RuntimeStore["withAuthority"]>[0]) =>
+								wrapStore(target.withAuthority(authority)),
 							compareAndSet,
 						});
 					};

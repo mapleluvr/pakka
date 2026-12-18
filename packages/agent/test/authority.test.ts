@@ -72,12 +72,12 @@ test("AbortSignal-driven revocation fences RuntimeStore, RuntimeRecords, Runtime
 
 		const catCtrl = new AbortController();
 		const catalog = f.runtime
-			.catalog({ namespace: "auth.cat", maxMembers: 4, maxDeliveries: 4, maxPending: 2 })
+			.catalog({ namespace: "auth.cat", maxPending: 2 })
 			.withAuthority(catCtrl.signal);
-		const snap = await catalog.snapshot();
+		await catalog.snapshot();
 		catCtrl.abort(new MutationDenied("Catalog revoked"));
 		await assert.rejects(
-			catalog.create("m1", { phase: "active" }, snap.version, { profile: "default" }),
+			catalog.enroll([{ key: "m1", data: { phase: "active" }, lifetime: "persistent" }]),
 			/Catalog revoked/,
 		);
 

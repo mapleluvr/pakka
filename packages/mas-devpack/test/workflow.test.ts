@@ -16,12 +16,9 @@ test("createMasWorkflow bootstraps, activates, serializes store updates, validat
 			const wf = await createMasWorkflow({
 				runtime: {
 					...config,
-					maxConversations: 6,
 				},
 				catalog: {
 					namespace: "wf.test",
-					maxMembers: 4,
-					maxDeliveries: 8,
 					maxPending: 2,
 				},
 				store: {
@@ -39,8 +36,8 @@ test("createMasWorkflow bootstraps, activates, serializes store updates, validat
 					},
 				},
 				members: [
-					{ key: "lead", role: "Lead", profile: "lead" },
-					{ key: "worker", role: "Worker", profile: "worker" },
+					{ key: "lead", owner: "Lead", profile: "lead" },
+					{ key: "worker", owner: "Worker", profile: "worker" },
 				],
 				admission: () => {
 					admissionCount++;
@@ -78,12 +75,9 @@ test("createMasWorkflow bootstraps, activates, serializes store updates, validat
 			runtime: {
 				...config,
 				reopenSessionFile: sessionFile!,
-				maxConversations: 6,
 			},
 			catalog: {
 				namespace: "wf.test",
-				maxMembers: 4,
-				maxDeliveries: 8,
 				maxPending: 2,
 			},
 			store: {
@@ -91,12 +85,12 @@ test("createMasWorkflow bootstraps, activates, serializes store updates, validat
 				maxBytes: 64 * 1024,
 			},
 			roles: {
-				lead: { grants: ["discover", "send", "reply", "observe"] },
-				worker: { grants: ["reply", "observe"] },
+				lead: { grants: ["discover", "send", "reply", "observe"], systemPrompt: "Lead role" },
+				worker: { grants: ["reply", "observe"], systemPrompt: "Worker role" },
 			},
 			members: [
-				{ key: "lead", role: "Lead", profile: "lead" },
-				{ key: "worker", role: "Worker", profile: "worker" },
+				{ key: "lead", owner: "Lead", profile: "lead" },
+				{ key: "worker", owner: "Worker", profile: "worker" },
 			],
 		});
 		try {
@@ -115,18 +109,16 @@ test("createMasWorkflow bootstraps, activates, serializes store updates, validat
 				runtime: {
 					...config,
 					reopenSessionFile: sessionFile!,
-					maxConversations: 6,
 				},
 				catalog: {
 					namespace: "wf.test",
-					maxMembers: 4,
-					maxDeliveries: 8,
 					maxPending: 2,
 				},
 				roles: {
-					lead: { grants: ["discover", "send", "reply", "observe"] },
+					lead: { grants: ["discover", "send", "reply", "observe"], systemPrompt: "Lead role" },
+					worker: { grants: ["reply", "observe"], systemPrompt: "Worker role" },
 				},
-				members: [{ key: "different-root", role: "Other", profile: "lead" }],
+				members: [{ key: "different-root", owner: "Other", profile: "lead" }],
 			}),
 		);
 	} finally {
