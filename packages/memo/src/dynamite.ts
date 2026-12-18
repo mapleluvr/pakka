@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { createAuthority } from "@pakka/agent";
 import {
 	MemoError,
 	type SourceProvider,
@@ -8,12 +9,12 @@ import {
 	type Page,
 } from "./contracts.ts";
 import { data as detached, integer } from "./validation.ts";
-import { checkPublication, readPublications } from "./publication.ts";
+import { checkPublication, checkPublicationSync, readPublications } from "./publication.ts";
 import type { DynamiteBookPort, DynamiteBookClient, DynamiteEvidence } from "./dynamite-port.ts";
 export type { DynamiteBookPort } from "./dynamite-port.ts";
 
 export interface DynamiteSourceProvider extends SourceProvider {
-	publicationCheck(result: unknown): () => void;
+	publicationCheck(result: unknown): () => Promise<void>;
 	search(
 		input: SourceCheck & { readonly query: string; readonly limit: number; readonly cursor?: string },
 	): Promise<Page<Entry>>;
@@ -249,28 +250,28 @@ export function createDynamiteSourceProvider(options: {
 		if (typeof input.ref.version !== "string" || !/^[1-9][0-9]{0,14}$/u.test(input.ref.version))
 			throw new MemoError("invalid", "A fixed Book version is required");
 		if (input.ref.locator !== undefined) text(input.ref.locator, 1024);
-		checkPublication(() => authorize(input));
+		checkPublicationSync(() => authorize(input));
 		return input;
 	};
 	const connect = (input: SourceCheck): DynamiteBookClient =>
 		book.connect({
 			id: input.actorId,
-			check: () => {
+			authority: createAuthority(() => {
 				inputCheck(input);
-			},
+			}),
 		});
 	const publication = (client: DynamiteBookClient, input: SourceCheck, refs: readonly DynamiteEvidence[]) => {
 		const fixed = detached(refs);
-		return () => {
+		return async () => {
 			inputCheck(input);
-			checkPublication(() => client.checkEvidence(fixed));
+			await checkPublication(() => client.checkEvidence(fixed));
 		};
 	};
 	return Object.freeze<DynamiteSourceProvider>({
 		publicationCheck: publications.capture,
 		check: (raw) => {
 			const input = inputCheck(raw);
-			publication(connect(input), input, [])();
+			checkPublicationSync(() => connect(input).checkEvidence([]));
 		},
 		search: async (raw) => {
 			try {
@@ -287,7 +288,7 @@ export function createDynamiteSourceProvider(options: {
 					limit: input.limit,
 					...(input.cursor === undefined ? {} : { cursor: input.cursor }),
 				});
-				return publications.bind(
+				return await publications.bind(
 					detached({
 						items: page.items.map((item) => ({
 							ref: { ...input.ref, locator: locator("entry", item.id) },
@@ -371,7 +372,7 @@ export function createDynamiteSourceProvider(options: {
 				if (sources.length > 32 || sources.some((ref) => ref.locator!.length > 1024))
 					throw new MemoError("unavailable", "Source reference page exceeds budget");
 				const range = content ?? documentRange(document, input.offset, input.limit);
-				return publications.bind(
+				return await publications.bind(
 					detached({ ref: input.ref, ...range, sources }),
 					publication(client, input, readSet),
 				);

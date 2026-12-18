@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { dirname } from "node:path";
-import { createRuntime, openStorageMaintenance } from "../src/index.ts";
+import { createRuntime, openStorageMaintenance, createAuthority } from "../src/index.ts";
 import { runtimeFixture } from "./runtime-fixture.ts";
 
 test("record work is atomic with its checkpoint and participates in offline recovery fingerprints", async () => {
@@ -10,7 +10,7 @@ test("record work is atomic with its checkpoint and participates in offline reco
 	try {
 		const records = m.runtime.records({ namespace: "work" }),
 			check = () => {};
-		await records.commit(
+		await records.withAuthority(createAuthority(check)).commit(
 			{
 				requestId: "plan",
 				reads: [{ key: "run", version: 0 }],
@@ -18,7 +18,7 @@ test("record work is atomic with its checkpoint and participates in offline reco
 				append: [],
 				work: [{ key: "run", state: "planned" }],
 			},
-			check,
+			
 		);
 		const file = m.runtime.view().sessionFile,
 			sessionId = m.runtime.view().sessionId;
@@ -37,7 +37,7 @@ test("record work is atomic with its checkpoint and participates in offline reco
 			await maintenance.close();
 		}
 		after = await createRuntime({ ...m.config, reopenSessionFile: file });
-		await after.records({ namespace: "work" }).commit(
+		await after.records({ namespace: "work" }).withAuthority(createAuthority(check)).commit(
 			{
 				requestId: "finish",
 				reads: [{ key: "run", version: 1 }],
@@ -45,7 +45,7 @@ test("record work is atomic with its checkpoint and participates in offline reco
 				append: [],
 				work: [{ key: "run", state: null }],
 			},
-			check,
+			
 		);
 		await after.close();
 		maintenance = await openStorageMaintenance({ storageDir: dirname(file), stores: [] });

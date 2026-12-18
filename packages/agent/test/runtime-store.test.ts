@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { blockSqliteWrites } from "./native-storage.ts";
-import { createRuntime } from "../src/index.ts";
+import { createRuntime, createAuthority } from "../src/index.ts";
 import type { JsonObject } from "../src/index.ts";
 import { runtimeFixture } from "./runtime-fixture.ts";
 
@@ -17,12 +17,12 @@ test("M3 store: concurrent CAS, frozen state and restart preserve exact committe
 		const journal = store(m.runtime);
 		assert.deepEqual(await journal.snapshot(), { version: 0, data: {} });
 		const payload = { enrollment: { phase: "prepared", requestId: "stable" } };
-		await journal.compareAndSet(0, payload, () => {});
+		await journal.compareAndSet(0, payload);
 		payload.enrollment.phase = "changed-outside";
 		assert.equal(Object.isFrozen((await journal.snapshot()).data.enrollment), true);
 		const updates = await Promise.allSettled([
-			journal.compareAndSet(1, { winner: "a" }, () => {}),
-			journal.compareAndSet(1, { winner: "b" }, () => {}),
+			journal.compareAndSet(1, { winner: "a" }),
+			journal.compareAndSet(1, { winner: "b" }),
 		]);
 		assert.equal(updates.filter((result) => result.status === "fulfilled").length, 1);
 		assert.equal(updates.filter((result) => result.status === "rejected").length, 1);
@@ -33,7 +33,7 @@ test("M3 store: concurrent CAS, frozen state and restart preserve exact committe
 		reopened = await createRuntime({ ...m.config, reopenSessionFile: file });
 		assert.deepEqual(await store(reopened).snapshot(), state);
 		await assert.rejects(
-			journal.compareAndSet(2, { old: true }, () => {}),
+			journal.compareAndSet(2, { old: true }),
 			/Runtime|closed/,
 		);
 		assert.equal(m.f.requests.length, 0);
@@ -47,7 +47,7 @@ test("M3 store: non-JSON, capacity and revoked authority reject without advancin
 	const m = await runtimeFixture();
 	try {
 		const journal = store(m.runtime, 128);
-		await journal.compareAndSet(0, { valid: true }, () => {});
+		await journal.compareAndSet(0, { valid: true });
 		for (const data of [
 			{ oversized: "x".repeat(200) },
 			{ number: NaN },
@@ -56,13 +56,13 @@ test("M3 store: non-JSON, capacity and revoked authority reject without advancin
 			[],
 		])
 			await assert.rejects(
-				journal.compareAndSet(1, data as unknown as JsonObject, () => {}),
+				journal.compareAndSet(1, data as unknown as JsonObject),
 				/JSON|capacity|object/i,
 			);
 		await assert.rejects(
-			journal.compareAndSet(1, { denied: true }, () => {
+			journal.withAuthority(createAuthority(() => {
 				throw new Error("revoked");
-			}),
+			})).compareAndSet(1, { denied: true }),
 			/revoked/,
 		);
 		assert.deepEqual(await journal.snapshot(), { version: 1, data: { valid: true } });
@@ -80,12 +80,12 @@ test("M3 store: unknown physical commit seals only its owned Session", async () 
 	let releaseWrites: (() => void) | undefined;
 	try {
 		const journal = store(m.runtime);
-		await journal.compareAndSet(0, { known: true }, () => {});
+		await journal.compareAndSet(0, { known: true });
 		releaseWrites = blockSqliteWrites(m.runtime.view().sessionFile);
-		await assert.rejects(journal.compareAndSet(1, { uncertain: true }, () => {}));
+		await assert.rejects(journal.compareAndSet(1, { uncertain: true }));
 		assert.equal(m.runtime.view().phase, "failed");
 		assert.equal(peer.runtime.view().phase, "ready");
-		await store(peer.runtime).compareAndSet(0, { independent: true }, () => {});
+		await store(peer.runtime).compareAndSet(0, { independent: true });
 		assert.equal(m.f.requests.length + peer.f.requests.length, 0);
 	} finally {
 		releaseWrites?.();

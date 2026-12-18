@@ -1,10 +1,12 @@
+import type { Authority } from "@pakka/agent";
+
 /** The public Book capabilities consumed by Memo, supplied by the host.
  * This is a structural consumer port, not a Book implementation. Installed integration
  * typechecks it against Dynamite's actual exported HistoryBookService/HistoryClient.
  * No private types or mandatory runtime import are needed by standalone Memo. */
 export interface DynamiteBookPort {
 	readonly bookId: string;
-	connect(actor: { readonly id: string; readonly check: () => void }): DynamiteBookClient;
+	connect(actor: { readonly id: string; readonly authority: Authority }): DynamiteBookClient;
 }
 export interface DynamiteEvidence {
 	readonly artifactId: string;

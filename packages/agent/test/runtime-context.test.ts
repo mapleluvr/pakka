@@ -38,7 +38,7 @@ test(
 			assert.equal(m.f.requests.length, 1);
 			assert.ok(JSON.stringify(m.f.requests[0]).includes("APPROVED-CONTEXT-ONLY-FOR-MEMORY"));
 			assert.ok(
-				!JSON.stringify(await m.runtime.readConversation(ref, () => {})).includes(
+				!JSON.stringify(await m.runtime.readConversation(ref)).includes(
 					"APPROVED-CONTEXT-ONLY-FOR-MEMORY",
 				),
 			);

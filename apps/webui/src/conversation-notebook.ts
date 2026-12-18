@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
-import type { Runtime, ConversationRef, JsonObject } from "@pakka/agent";
+import { createAuthority, type Runtime, type ConversationRef, type JsonObject } from "@pakka/agent";
 import type { PocketAuthority, PocketPeople, PocketCollaboration } from "@pakka/server/pocket";
 import { identity } from "@pakka/protocol";
 import { isRecord } from "@pakka/protocol/extensions";
@@ -167,7 +167,7 @@ export function createConversationNotebook(options: {
 				const data: JsonObject = state;
 				if (Buffer.byteLength(JSON.stringify(data)) > MAX_BYTES) throw new WebUiServiceRefusal("CAPACITY");
 				check(permission);
-				await store.compareAndSet(snapshot.version, data, () => check(permission));
+				await store.withAuthority(createAuthority(() => check(permission))).compareAndSet(snapshot.version, data);
 			};
 			let canEdit = true;
 			try {

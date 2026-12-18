@@ -33,7 +33,7 @@ export function masWorkbenchService(
 		bind(
 			actor: Parameters<ExtensionService["bind"]>[0],
 			target: Parameters<ExtensionService["bind"]>[1],
-			check: () => void,
+			check: Parameters<ExtensionService["bind"]>[2],
 		) {
 			const id = options.people.current(actor).id;
 			const bound = board.bind({

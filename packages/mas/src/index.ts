@@ -9,14 +9,19 @@ export type {
 export { createBroker } from "./broker.ts";
 export { inProcessPlacement } from "./session-endpoint.ts";
 export type * from "./broker-types.ts";
-import type {
-	CatalogSnapshot,
-	CatalogMember,
-	ConversationRef,
-	RuntimeCatalog,
-	RuntimeRecords,
-	ToolInvocationScope,
-	DeliveryReceipt,
+import {
+	composeAuthority,
+	createAuthority,
+	toAuthority,
+	verifyAuthority,
+	type Authority,
+	type CatalogSnapshot,
+	type CatalogMember,
+	type ConversationRef,
+	type RuntimeCatalog,
+	type RuntimeRecords,
+	type ToolInvocationScope,
+	type DeliveryReceipt,
 } from "@pakka/agent";
 import type {
 	Admission,
@@ -100,7 +105,7 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 		runtimeBinding = options.runtime.view(),
 		revision = masInformRevision(options.runtime, options.namespace);
 	// A definite admission refusal permits only a same-session, root/fingerprint-CAS cleanup after client revocation.
-	const checkResponseCleanup = () => {
+	const responseCleanupAuthority = createAuthority(() => {
 		const current = options.runtime.view();
 		if (
 			current.phase !== "ready" ||
@@ -108,7 +113,7 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 			current.sessionFile !== runtimeBinding.sessionFile
 		)
 			throw new Error("MAS response cleanup Runtime binding changed");
-	};
+	});
 	const inform = options.informContext
 		? bindMasInformContext(options.informContext, {
 				namespace: options.namespace,
@@ -120,6 +125,15 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 		: undefined;
 	let cache: CatalogSnapshot = await catalog.snapshot();
 	const revocations = new Map<string, number>();
+	const revocationControllers = new Map<string, AbortController>();
+	function principalSignal(principal: string): AbortSignal {
+		let controller = revocationControllers.get(principal);
+		if (!controller) {
+			controller = new AbortController();
+			revocationControllers.set(principal, controller);
+		}
+		return controller.signal;
+	}
 	let admission: (request: Admission) => boolean | Promise<boolean> = () => true;
 	async function refresh() {
 		cache = await catalog.snapshot();
@@ -130,13 +144,13 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 		if (!found) throw new Error("Stale or foreign member reference");
 		return member(found);
 	}
-	async function change(key: string, phase: MemberPhase, check: () => void, reason?: string) {
+	async function change(key: string, phase: MemberPhase, authority?: Authority, reason?: string) {
 		await refresh();
 		const found = cache.members.find((m) => m.key === key);
 		if (!found) throw new Error("Member missing");
 		const nextData = { ...found.data, phase, reason };
 		if (reason === undefined) Reflect.deleteProperty(nextData, "reason");
-		cache = await catalog.update(key, nextData, cache.version, check);
+		cache = await (authority ? catalog.withAuthority(authority) : catalog).update(key, nextData, cache.version);
 		revision.bump();
 		return member(cache.members.find((m) => m.key === key)!);
 	}
@@ -145,7 +159,7 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 			await refresh();
 			const current = cache.members.find((m) => m.key === key)!;
 			const observed = await catalog.readiness(current.ref);
-			await change(key, observed.phase === "ready" ? "ready" : observed.phase, () => {}, observed.reason);
+			await change(key, observed.phase === "ready" ? "ready" : observed.phase, undefined, observed.reason);
 		}
 	}
 	async function view() {
@@ -182,7 +196,7 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 	function connect(
 		spec: Parameters<Mas["connect"]>[0],
 		invocation?: ToolInvocationScope,
-		parentCheck?: () => void,
+		parentAuthority?: Authority,
 	): MasClient {
 		if (
 			!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(spec.principal) ||
@@ -195,10 +209,11 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 			initiator = spec.initiator ? dto(spec.initiator) : undefined,
 			allowed = new Set(spec.grants),
 			configurationPrincipal = initiator?.id ?? principal,
-			revocationEpoch = revocations.get(principal) ?? 0;
+			revocationEpoch = revocations.get(principal) ?? 0,
+			revocationSignal = principalSignal(principal);
 		if (source) target(source);
 		function check() {
-			parentCheck?.();
+			if (parentAuthority) verifyAuthority(parentAuthority);
 			if ((revocations.get(principal) ?? 0) !== revocationEpoch) throw new Error("Principal revoked");
 			if (options.runtime.view().phase !== "ready") throw new Error("Runtime is not ready");
 			if (source) {
@@ -207,6 +222,12 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 				if (invocation) catalog.checkInvocation(source, invocation);
 			}
 		}
+		const clientAuthority = composeAuthority(
+				parentAuthority,
+				createAuthority({ signal: revocationSignal, verify: check }),
+			),
+			signal = clientAuthority.signal ?? revocationSignal,
+			scopedCatalog = catalog.withAuthority(clientAuthority);
 		function grant(action: MasGrant) {
 			check();
 			if (!allowed.has(action)) throw new Error("Missing " + action + " grant");
@@ -215,9 +236,11 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 			grant(action);
 			if (target(ref).owner !== principal) throw new MasRequestDenied("Caller is not resource owner");
 		}
+		const ownerAuthority = (ref: ConversationRef, action: "abort" | "retire" | "configure" | "fork") =>
+			createAuthority({ signal, verify: () => owner(ref, action) });
 		async function receipt(id: string): Promise<DeliveryReceipt> {
 			check();
-			const found = await catalog.receipt(id, check);
+			const found = await scopedCatalog.receipt(id);
 			if (found.principal !== principal && (!source || !same(found.target, source)))
 				throw new MasRequestDenied("Foreign delivery receipt");
 			return found;
@@ -274,12 +297,12 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 		) {
 			const { to, actual } = await prepareSend(ref, input, action);
 			await admit(to, actual, action);
-			return catalog.deliver(deliverySpec(to, actual, replyTo), check);
+			return scopedCatalog.deliver(deliverySpec(to, actual, replyTo));
 		}
 		async function originalRequest(id: string, targetRef: ConversationRef) {
 			let cursor: string | undefined;
 			do {
-				const page = await catalog.history({ limit: 64, ...(cursor ? { cursor } : {}) }, check, (spec) =>
+				const page = await scopedCatalog.history({ limit: 64, ...(cursor ? { cursor } : {}) }, (spec) =>
 					same(spec.target, targetRef),
 				);
 				check();
@@ -291,15 +314,16 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 		}
 		return Object.freeze({
 			identity: dto({ principal, source }),
+			signal,
 			inbox: async () => {
 				grant("reply");
 				if (!source) throw new Error("Inbox requires source Conversation");
-				return catalog.received(source, check);
+				return scopedCatalog.received(source);
 			},
 			authorize: grant,
-			withAuthority: (additional: () => void) => {
+			withAuthority: (additional: Authority) => {
 				check();
-				if (typeof additional !== "function") throw new Error("Invalid authority check");
+				const normalized = toAuthority(additional);
 				return connect(
 					{
 						principal,
@@ -308,10 +332,7 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 						...(initiator ? { initiator } : {}),
 					},
 					invocation,
-					() => {
-						check();
-						additional();
-					},
+					composeAuthority(clientAuthority, normalized),
 				);
 			},
 			discover: () => {
@@ -335,17 +356,16 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 					address = dto(ref);
 				await refresh();
 				grant("send");
-				const value = await catalog.lookupRequest(
-					{
+				const value = await catalog
+					.withAuthority(createAuthority({ signal, verify: () => grant("send") }))
+					.lookupRequest({
 						principal,
 						source,
 						target: address,
 						requestId: query.requestId,
 						text: query.text,
 						mode: query.mode ?? "prompt",
-					},
-					() => grant("send"),
-				);
+					});
 				grant("send");
 				return value;
 			},
@@ -357,11 +377,14 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 				const recipient = target(ref);
 				if (recipient.phase !== "active") throw new MasRequestDenied("Inform recipient inactive or retired");
 				const startRevision = revision.value,
-					guard = () => {
-						check();
-						if (revision.value !== startRevision)
-							throw new Error("MAS membership changed during inform admission");
-					};
+					guard = createAuthority({
+						signal,
+						verify: () => {
+							check();
+							if (revision.value !== startRevision)
+								throw new Error("MAS membership changed during inform admission");
+						},
+					});
 				return inform.inform(principal, source, recipient.ref, input, guard, async (request) => {
 					let decision: boolean;
 					try {
@@ -378,11 +401,14 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 				grant("inform");
 				const recipient = target(ref),
 					startRevision = revision.value,
-					guard = () => {
-						check();
-						if (revision.value !== startRevision)
-							throw new Error("MAS membership changed during inform lookup");
-					};
+					guard = createAuthority({
+						signal,
+						verify: () => {
+							check();
+							if (revision.value !== startRevision)
+								throw new Error("MAS membership changed during inform lookup");
+						},
+					});
 				return inform.lookup(principal, source, recipient.ref, input, guard);
 			},
 			reply: async (id: string, input: SendSpec) => {
@@ -400,7 +426,7 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 				const reservation = await reserveMasResponse(
 					{ rootReceiptId: id, principal, source, target: found.source, message: prepared.actual },
 					records,
-					check,
+					clientAuthority,
 				);
 				if (reservation.status === "claimed") {
 					let decision: boolean;
@@ -412,49 +438,46 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 						throw new Error("Recipient admission unconfirmed", { cause: error });
 					}
 					if (decision === false) {
-						await releaseMasResponseAfterRefusal(id, reservation.fingerprint, records, checkResponseCleanup);
+						await releaseMasResponseAfterRefusal(id, reservation.fingerprint, records, responseCleanupAuthority);
 						grant("reply");
 						throw new Error("Recipient admission denied");
 					}
 					if (decision !== true) throw new Error("Recipient admission unconfirmed");
 					grant("reply");
 					if (!(await replyRecipientReady(found.source))) {
-						await releaseMasResponseAfterRefusal(id, reservation.fingerprint, records, check);
+						await releaseMasResponseAfterRefusal(id, reservation.fingerprint, records, clientAuthority);
 						throw new MasRequestDenied("Reply recipient became inactive or not ready");
 					}
-					await approveMasResponse(id, reservation.fingerprint, records, check);
+					await approveMasResponse(id, reservation.fingerprint, records, clientAuthority);
 				} else {
 					await admit(prepared.to, prepared.actual, "reply");
 				}
-				return catalog.deliver(deliverySpec(prepared.to, prepared.actual, id), check);
+				return scopedCatalog.deliver(deliverySpec(prepared.to, prepared.actual, id));
 			},
 			receipt,
-			wait: async (id: string, signal?: AbortSignal) => {
+			wait: async (id: string, waitSignal?: AbortSignal) => {
 				await receipt(id);
-				return catalog.wait(id, check, signal);
+				return scopedCatalog.wait(id, waitSignal);
 			},
 			withdraw: async (id: string) => {
 				grant("send");
 				const found = await receipt(id);
 				if (found.principal !== principal) throw new MasRequestDenied("Not delivery sender");
-				return catalog.withdraw(id, check);
+				return scopedCatalog.withdraw(id);
 			},
 			spawn: async (input: Omit<MemberSpec, "owner">) => {
 				await refresh();
 				grant("spawn");
-				const created = await catalog.enroll(
-					[
-						{
-							key: input.key,
-							profile: input.profile,
-							lifetime: input.lifetime,
-							data: { owner: principal, phase: "preparing" },
-							...(source ? { source } : {}),
-							...(invocation ? { invocation } : {}),
-						},
-					],
-					check,
-				);
+				const created = await scopedCatalog.enroll([
+					{
+						key: input.key,
+						profile: input.profile,
+						lifetime: input.lifetime,
+						data: { owner: principal, phase: "preparing" },
+						...(source ? { source } : {}),
+						...(invocation ? { invocation } : {}),
+					},
+				]);
 				revision.bump();
 				await refresh();
 				check();
@@ -462,14 +485,14 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 				return change(
 					input.key,
 					observed.phase === "ready" ? "active" : observed.phase,
-					check,
+					clientAuthority,
 					observed.reason,
 				);
 			},
 			abort: async (ref: ConversationRef) => {
 				await refresh();
 				owner(ref, "abort");
-				await catalog.stop(ref, () => owner(ref, "abort"));
+				await catalog.withAuthority(ownerAuthority(ref, "abort")).stop(ref);
 				return target(ref);
 			},
 			retire: async (ref: ConversationRef) => {
@@ -477,20 +500,22 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 				owner(ref, "retire");
 				const found = target(ref);
 				if (found.phase === "retired") return found;
-				await change(found.key, "stopping", () => owner(ref, "retire"));
-				await catalog.stop(ref, () => owner(ref, "retire"));
-				return change(found.key, "retired", () => owner(ref, "retire"));
+				const retireAuthority = ownerAuthority(ref, "retire");
+				await change(found.key, "stopping", retireAuthority);
+				await catalog.withAuthority(retireAuthority).stop(ref);
+				return change(found.key, "retired", retireAuthority);
 			},
 			configure: async (ref: ConversationRef, profile: string, requestId?: string) => {
 				const saved = dto(ref);
 				await refresh();
 				owner(saved, "configure");
-				const changed = await catalog.configure(
-					saved,
-					profile,
-					() => owner(saved, "configure"),
-					requestId === undefined ? undefined : { requestId, principal: configurationPrincipal },
-				);
+				const changed = await catalog
+					.withAuthority(ownerAuthority(saved, "configure"))
+					.configure(
+						saved,
+						profile,
+						requestId === undefined ? undefined : { requestId, principal: configurationPrincipal },
+					);
 				revision.bump();
 				await refresh();
 				return member(changed);
@@ -504,12 +529,13 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 					selection = dto(change);
 				await refresh();
 				owner(saved, "configure");
-				const changed = await catalog.configureAgent(
-					saved,
-					selection,
-					() => owner(saved, "configure"),
-					requestId === undefined ? undefined : { requestId, principal: configurationPrincipal },
-				);
+				const changed = await catalog
+					.withAuthority(ownerAuthority(saved, "configure"))
+					.configureAgent(
+						saved,
+						selection,
+						requestId === undefined ? undefined : { requestId, principal: configurationPrincipal },
+					);
 				revision.bump();
 				await refresh();
 				return member(changed);
@@ -530,23 +556,23 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 					owner(found.ref, "configure");
 				};
 				authorize();
-				return catalog.configurationReceipt({ ...original, principal: configurationPrincipal }, authorize);
+				return catalog
+					.withAuthority(createAuthority({ signal, verify: authorize }))
+					.configurationReceipt({ ...original, principal: configurationPrincipal });
 			},
 			fork: async (ref: ConversationRef, input: { readonly key: string; readonly entryId: string }) => {
 				await refresh();
 				owner(ref, "fork");
-				const [created] = await catalog.enroll(
-					[
-						{
-							key: input.key,
-							profile: ref.profile,
-							data: { owner: principal, phase: "preparing" },
-							fork: { source: ref, entryId: input.entryId },
-							...(source ? { source } : {}),
-						},
-					],
-					() => owner(ref, "fork"),
-				);
+				const forkAuthority = ownerAuthority(ref, "fork");
+				const [created] = await catalog.withAuthority(forkAuthority).enroll([
+					{
+						key: input.key,
+						profile: ref.profile,
+						data: { owner: principal, phase: "preparing" },
+						fork: { source: ref, entryId: input.entryId },
+						...(source ? { source } : {}),
+					},
+				]);
 				revision.bump();
 				await refresh();
 				const observed = await catalog.readiness(created!.ref);
@@ -554,7 +580,7 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 				return change(
 					input.key,
 					observed.phase === "ready" ? "active" : observed.phase,
-					() => owner(ref, "fork"),
+					forkAuthority,
 					observed.reason,
 				);
 			},
@@ -570,75 +596,94 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 						...(initiator ? { initiator } : {}),
 					},
 					scope,
-					check,
+					clientAuthority,
 				);
 			},
 		});
 	}
-	return Object.freeze({
-		history: catalog.history,
-		lookupReceipt: catalog.lookupReceipt,
-		bootstrap: async (specs: readonly MemberSpec[]) => {
-			await refresh();
-			if (!specs.length || specs.some((s) => typeof s.owner !== "string" || !s.owner))
-				throw new Error("Invalid bootstrap members");
-			if (cache.members.length) {
-				if (
-					cache.members.length !== specs.length ||
-					specs.some((s) => {
-						const found = cache.members.find((m) => m.key === s.key);
-						return (
-							!found ||
-							found.ref.profile !== (s.profile ?? "default") ||
-							found.data.owner !== s.owner ||
-							found.lifetime !== (s.lifetime ?? "persistent")
-						);
-					})
-				)
-					throw new Error("Bootstrap membership conflict");
-			} else
-				await catalog.enroll(
-					specs.map((s) => ({
-						key: s.key,
-						profile: s.profile,
-						lifetime: s.lifetime,
-						data: { owner: s.owner, phase: "preparing" },
-					})),
-					() => {},
-				);
-			revision.bump();
-			await refresh();
-			await ready(cache.members.filter((m) => m.data.phase === "preparing").map((m) => m.key));
-			return view();
-		},
-		activate: async () => {
-			const snapshot = await refresh();
-			const eligible = snapshot.members.filter((entry) => entry.data.phase !== "retired");
-			if (
-				snapshot.members.length === 0 ||
-				eligible.some((entry) => entry.data.phase !== "ready" && entry.data.phase !== "active")
-			)
-				throw new Error("MAS readiness barrier incomplete");
-			for (const entry of eligible)
-				if ((await catalog.readiness(entry.ref)).phase !== "ready")
-					throw new Error("MAS actual readiness failed");
-			const updates = eligible
-				.filter((entry) => entry.data.phase !== "active")
-				.map((entry) => ({ key: entry.key, data: { ...entry.data, phase: "active" } }));
-			if (updates.length) {
-				cache = await catalog.updateMany(updates, snapshot.version, () => {});
+	const make = (bound?: Authority): Mas => {
+		const scopedCatalog = bound ? catalog.withAuthority(bound) : catalog;
+		return Object.freeze({
+			withAuthority: (next: Authority) => make(composeAuthority(bound, next)),
+			history: scopedCatalog.history,
+			lookupReceipt: scopedCatalog.lookupReceipt,
+			bootstrap: async (specs: readonly MemberSpec[]) => {
+				verifyAuthority(bound);
+				await refresh();
+				if (!specs.length || specs.some((s) => typeof s.owner !== "string" || !s.owner))
+					throw new Error("Invalid bootstrap members");
+				if (cache.members.length) {
+					if (
+						cache.members.length !== specs.length ||
+						specs.some((s) => {
+							const found = cache.members.find((m) => m.key === s.key);
+							return (
+								!found ||
+								found.ref.profile !== (s.profile ?? "default") ||
+								found.data.owner !== s.owner ||
+								found.lifetime !== (s.lifetime ?? "persistent")
+							);
+						})
+					)
+						throw new Error("Bootstrap membership conflict");
+				} else
+					await scopedCatalog.enroll(
+						specs.map((s) => ({
+							key: s.key,
+							profile: s.profile,
+							lifetime: s.lifetime,
+							data: { owner: s.owner, phase: "preparing" },
+						})),
+					);
 				revision.bump();
-			}
-			return view();
-		},
-		view,
-		connect: (spec: Parameters<Mas["connect"]>[0]) => connect(spec),
-		revoke: (principal: string) => {
-			revocations.set(principal, (revocations.get(principal) ?? 0) + 1);
-		},
-		setAdmission: (policy: (request: Admission) => boolean | Promise<boolean>) => {
-			if (typeof policy !== "function") throw new Error("Invalid admission policy");
-			admission = policy;
-		},
-	});
+				await refresh();
+				await ready(cache.members.filter((m) => m.data.phase === "preparing").map((m) => m.key));
+				return view();
+			},
+			activate: async () => {
+				verifyAuthority(bound);
+				const snapshot = await refresh();
+				const eligible = snapshot.members.filter((entry) => entry.data.phase !== "retired");
+				if (
+					snapshot.members.length === 0 ||
+					eligible.some((entry) => entry.data.phase !== "ready" && entry.data.phase !== "active")
+				)
+					throw new Error("MAS readiness barrier incomplete");
+				for (const entry of eligible)
+					if ((await catalog.readiness(entry.ref)).phase !== "ready")
+						throw new Error("MAS actual readiness failed");
+				const updates = eligible
+					.filter((entry) => entry.data.phase !== "active")
+					.map((entry) => ({ key: entry.key, data: { ...entry.data, phase: "active" } }));
+				if (updates.length) {
+					cache = await scopedCatalog.updateMany(updates, snapshot.version);
+					revision.bump();
+				}
+				return view();
+			},
+			view: async () => {
+				verifyAuthority(bound);
+				return view();
+			},
+			connect: (spec: Parameters<Mas["connect"]>[0]) => {
+				verifyAuthority(bound);
+				return connect(spec, undefined, bound);
+			},
+			revoke: (principal: string) => {
+				verifyAuthority(bound);
+				revocations.set(principal, (revocations.get(principal) ?? 0) + 1);
+				const controller = revocationControllers.get(principal);
+				if (controller) {
+					revocationControllers.delete(principal);
+					controller.abort(new Error("Principal revoked"));
+				}
+			},
+			setAdmission: (policy: (request: Admission) => boolean | Promise<boolean>) => {
+				verifyAuthority(bound);
+				if (typeof policy !== "function") throw new Error("Invalid admission policy");
+				admission = policy;
+			},
+		});
+	};
+	return make();
 }

@@ -1,3 +1,4 @@
+import { createAuthority } from "@pakka/agent";
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -15,7 +16,7 @@ function gate() {
 	});
 	return { promise, resolve };
 }
-const owner = { id: "owner", check() {} };
+const owner = { id: "owner", authority: createAuthority() };
 async function fixture(t: import("node:test").TestContext, finishFirst = false) {
 	const dir = await mkdtemp(join(tmpdir(), "memo-cancel-review-")),
 		file = join(dir, "memo.sqlite"),

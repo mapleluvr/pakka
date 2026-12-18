@@ -41,21 +41,23 @@ async function managedNotifications(
 		const runtime: Runtime = {
 			...m.runtime,
 			store: (options) => {
-				const original = m.runtime.store(options);
-				if (options.namespace !== "notification.boundary.service") return original;
-				return {
-					...original,
+				const base = m.runtime.store(options);
+				if (options.namespace !== "notification.boundary.service") return base;
+				const wrapStore = (target: ReturnType<Runtime["store"]>): ReturnType<Runtime["store"]> => ({
+					...target,
+					withAuthority: (authority) => wrapStore(target.withAuthority(authority)),
 					snapshot: async () => {
-						const saved = await original.snapshot();
+						const saved = await target.snapshot();
 						await intercept("snapshot", saved.data);
 						return saved;
 					},
-					compareAndSet: async (version, value, check) => {
-						const saved = await original.compareAndSet(version, value, check);
+					compareAndSet: async (version, value, signal) => {
+						const saved = await target.compareAndSet(version, value, signal);
 						await intercept("commit", saved.data);
 						return saved;
 					},
-				};
+				});
+				return wrapStore(base);
 			},
 		};
 		service = await createPocketNotifications({

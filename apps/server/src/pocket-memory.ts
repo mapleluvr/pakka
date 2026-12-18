@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
-import type {
-	ConversationRef,
-	HostOptions,
-	ToolInvocationScope,
-	JsonObject,
-	JsonValue,
-	Runtime,
-	RuntimeContextSource,
-	RuntimeStoreSnapshot,
+import {
+	createAuthority,
+	type ConversationRef,
+	type HostOptions,
+	type ToolInvocationScope,
+	type JsonObject,
+	type JsonValue,
+	type Runtime,
+	type RuntimeContextSource,
+	type RuntimeStoreSnapshot,
 } from "@pakka/agent";
 import type { PocketAuthority, PocketPeople, PocketPerson } from "./pocket-people.js";
 
@@ -645,9 +646,13 @@ async function openMemory(
 				epoch++;
 				busy = true;
 				try {
-					await store.compareAndSet(snapshot.version, encode(snapshot.state), () => {
-						authorize(true, requiresOwner);
-					});
+					await store
+						.withAuthority(
+							createAuthority(() => {
+								authorize(true, requiresOwner);
+							}),
+						)
+						.compareAndSet(snapshot.version, encode(snapshot.state));
 				} catch {
 					try {
 						const actual = await store.snapshot(),

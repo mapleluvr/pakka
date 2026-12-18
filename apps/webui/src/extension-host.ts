@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Runtime, JsonObject, ConversationRef } from "@pakka/agent";
+import { createAuthority, type Runtime, type JsonObject, type ConversationRef } from "@pakka/agent";
 import type { PocketAuthority, PocketPeople, PocketWorkspace } from "@pakka/server/pocket";
 import {
 	decodeSchema,
@@ -245,7 +245,7 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 				before.state.initializations.length > 64
 			)
 				throw new Error("Extension persistence capacity exceeded");
-			await store.compareAndSet(before.version, nativeData(before.state), check);
+			await store.withAuthority(createAuthority(check)).compareAndSet(before.version, nativeData(before.state));
 			check();
 			return value;
 		});
@@ -253,16 +253,13 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 	const initial = await snapshot();
 	if (initial.state.schema === 1) {
 		for (const operation of initial.state.operations) {
-			await operations.commit(
-				{
-					requestId: "legacy:" + operation.id,
-					reads: [{ key: operation.id, version: 0 }],
-					writes: [{ key: operation.id, data: nativeData(operation) }],
-					append: [],
-					work: [{ key: operation.id, state: operation.state === "done" ? null : operation.state }],
-				},
-				() => {},
-			);
+			await operations.commit({
+				requestId: "legacy:" + operation.id,
+				reads: [{ key: operation.id, version: 0 }],
+				writes: [{ key: operation.id, data: nativeData(operation) }],
+				append: [],
+				work: [{ key: operation.id, state: operation.state === "done" ? null : operation.state }],
+			});
 		}
 		await update(
 			(state) => {
@@ -273,7 +270,7 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 		);
 	}
 	const findOperation = async (id: string, check: () => void) => {
-		const record = await operations.get(id, check);
+		const record = await operations.withAuthority(createAuthority(check)).get(id);
 		const value = record.data ? decodeOperation(record.data) : null;
 		if (value && value.id !== id) throw Error("Extension operation identity mismatch");
 		return { version: record.version, value };
@@ -291,17 +288,14 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 				const result = effect(draft);
 				if (draft.value && JSON.stringify(draft.value) !== JSON.stringify(before.value)) {
 					try {
-						await operations.commit(
-							{
-								// A replayed receipt is not a fresh right to invoke the handler.
-								requestId: id + ":" + randomUUID(),
-								reads: [{ key: id, version: before.version }],
-								writes: [{ key: id, data: nativeData(draft.value) }],
-								append: [],
-								work: [{ key: id, state: draft.value.state === "done" ? null : draft.value.state }],
-							},
-							check,
-						);
+						await operations.withAuthority(createAuthority(check)).commit({
+							// A replayed receipt is not a fresh right to invoke the handler.
+							requestId: id + ":" + randomUUID(),
+							reads: [{ key: id, version: before.version }],
+							writes: [{ key: id, data: nativeData(draft.value) }],
+							append: [],
+							work: [{ key: id, state: draft.value.state === "done" ? null : draft.value.state }],
+						});
 					} catch (error) {
 						if (
 							error instanceof Error &&
@@ -779,16 +773,15 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 							return refuse();
 						return runtime
 							.jobs({ namespace: "extension." + input.extension, maxJobs: 64, maxBytes: 262144 })
-							.start(
-								{ actorId: person.id, requestId: id, target, definition, payload: nativeData(payload) },
-								liveCheck,
-							);
+							.withAuthority(createAuthority(liveCheck))
+							.start({ actorId: person.id, requestId: id, target, definition, payload: nativeData(payload) });
 					},
 					receipt: async (jobId: string) => {
 						liveCheck();
 						const receipt = await runtime
 							.jobs({ namespace: "extension." + input.extension, maxJobs: 64, maxBytes: 262144 })
-							.receipt(jobId, liveCheck);
+							.withAuthority(createAuthority(liveCheck))
+							.receipt(jobId);
 						if (receipt.actorId !== person.id || !target || !sameRef(receipt.target, target)) return refuse();
 						return receipt;
 					},

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
-import { createRuntime, type Runtime } from "../src/index.ts";
+import { createRuntime, type Runtime, createAuthority } from "../src/index.ts";
 import { runtimeFixture } from "./runtime-fixture.ts";
 import { deferred, text } from "./fixture.ts";
 
@@ -26,7 +26,7 @@ test("WebUI port: committed transcript is scoped, frozen, sanitized and passive"
 		await bh.connect("operator", ["input.submit"]).submit({ key: "b-1", text: "B-PRIVATE" });
 		await m.runtime.waitForIdle();
 		const before = await readFile(m.runtime.view().sessionFile, "utf8");
-		const snapshot = await m.runtime.readConversation(a, allow);
+		const snapshot = await m.runtime.withAuthority(createAuthority(allow)).readConversation(a);
 		assert.ok(Object.isFrozen(snapshot) && Object.isFrozen(snapshot.entries));
 		assert.equal(snapshot.ref.conversationId, a.conversationId);
 		assert.match(JSON.stringify(snapshot), /A-ONLY/);
@@ -47,7 +47,7 @@ test("WebUI port: committed transcript is scoped, frozen, sanitized and passive"
 			(snapshot.entries as unknown as unknown[]).push({});
 		});
 		await assert.rejects(
-			m.runtime.readConversation({ ...a, sessionId: "foreign" }, allow),
+			m.runtime.withAuthority(createAuthority(allow)).readConversation({ ...a, sessionId: "foreign" }),
 			/reference|scope|foreign/i,
 		);
 	} finally {
@@ -61,16 +61,16 @@ test("WebUI port: display records are idempotent after reopen and absent from re
 	try {
 		assert.equal(typeof m.runtime.writeDisplay, "function", "controlled passive entry port is required");
 		const ref = await m.runtime.createConversation({ key: "display-owner" });
-		const first = await m.runtime.writeDisplay(ref, card, allow);
-		assert.deepEqual(await m.runtime.writeDisplay(ref, card, allow), first);
+		const first = await m.runtime.withAuthority(createAuthority(allow)).writeDisplay(ref, card);
+		assert.deepEqual(await m.runtime.withAuthority(createAuthority(allow)).writeDisplay(ref, card), first);
 		assert.equal(m.f.requests.length, 0);
 		assert.deepEqual(m.runtime.view().budget, { primaryAttempts: 0, auxiliaryAttempts: 0 });
-		await assert.rejects(m.runtime.writeDisplay(ref, { ...card, text: "different" }, allow), /conflict/i);
+		await assert.rejects(m.runtime.withAuthority(createAuthority(allow)).writeDisplay(ref, { ...card, text: "different" }), /conflict/i);
 		const file = m.runtime.view().sessionFile;
 		await m.runtime.close();
 		reopened = await createRuntime({ ...m.config, reopenSessionFile: file });
-		assert.deepEqual(await reopened.writeDisplay(ref, card, allow), first);
-		const snapshot = await reopened.readConversation(ref, allow);
+		assert.deepEqual(await reopened.withAuthority(createAuthority(allow)).writeDisplay(ref, card), first);
+		const snapshot = await reopened.withAuthority(createAuthority(allow)).readConversation(ref);
 		const records = snapshot.entries.filter((entry) => entry.kind === "pakka.display");
 		assert.equal(records.length, 1);
 		assert.equal(records[0]!.display?.text, card.text);
@@ -96,23 +96,23 @@ test("WebUI port: read and passive write recheck authority at their publication/
 		const ref = await m.runtime.createConversation({ key: "revoked" });
 		let checks = 0;
 		await assert.rejects(
-			m.runtime.readConversation(ref, () => {
+			m.runtime.withAuthority(createAuthority(() => {
 				if (++checks > 1) throw new Error("revoked read");
-			}),
+			})).readConversation(ref),
 			/revoked/,
 		);
 		assert.ok(checks > 1, "a check before awaiting native state alone is insufficient");
 		checks = 0;
 		const before = await readFile(m.runtime.view().sessionFile, "utf8");
 		await assert.rejects(
-			m.runtime.writeDisplay(ref, card, () => {
+			m.runtime.withAuthority(createAuthority(() => {
 				if (++checks > 1) throw new Error("revoked write");
-			}),
+			})).writeDisplay(ref, card),
 			/revoked/,
 		);
 		assert.equal(await readFile(m.runtime.view().sessionFile, "utf8"), before);
 		assert.equal(m.f.requests.length, 0);
-		assert.equal((await m.runtime.readConversation(ref, allow)).entries.length, 0);
+		assert.equal((await m.runtime.withAuthority(createAuthority(allow)).readConversation(ref)).entries.length, 0);
 		assert.equal(m.runtime.view().phase, "ready", "permission denial must not poison the Session");
 	} finally {
 		await m.close();
@@ -146,7 +146,7 @@ test("WebUI port: a real native tool's live and committed activity is observable
 		assert.ok(ref);
 		await m.runtime.root().connect("operator", ["input.submit"]).submit({ key: "tool-1", text: "RUN-HELD" });
 		await entered.promise;
-		const live = await m.runtime.readConversation(ref, allow);
+		const live = await m.runtime.withAuthority(createAuthority(allow)).readConversation(ref);
 		assert.equal(live.live.busy, true);
 		assert.equal(live.live.tools[0]?.name, "held");
 		assert.equal(live.live.tools[0]?.status, "running");
@@ -154,7 +154,7 @@ test("WebUI port: a real native tool's live and committed activity is observable
 		assert.equal(m.f.requests.length, 1);
 		finish.resolve();
 		await m.runtime.waitForIdle();
-		const done = await m.runtime.readConversation(ref, allow);
+		const done = await m.runtime.withAuthority(createAuthority(allow)).readConversation(ref);
 		assert.equal(done.live.busy, false);
 		assert.match(JSON.stringify(done.entries), /TOOL-RESULT-CANARY/);
 		assert.match(JSON.stringify(done.entries), /NATIVE-FINAL/);

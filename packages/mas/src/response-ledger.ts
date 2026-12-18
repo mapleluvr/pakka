@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import {
 	RecordsRequestRefusedError,
+	verifyAuthority,
+	type Authority,
 	type ConversationRef,
 	type JsonObject,
 	type RuntimeRecords,
@@ -111,15 +113,16 @@ function decodeCapacity(value: JsonObject, revision: number): CapacityRow {
 	return { kind: "mas-a2a-response-capacity", version: value.version as 1 | 2, count: value.count, roots };
 }
 
-async function readCapacity(records: RuntimeRecords, check: () => void) {
-	const record = await records.get("response.capacity", check),
-		revision = await records.revision("responses", check),
+async function readCapacity(records: RuntimeRecords, authority: Authority) {
+	const scoped = records.withAuthority(authority),
+		record = await scoped.get("response.capacity"),
+		revision = await scoped.revision("responses"),
 		capacity = record.data
 			? decodeCapacity(record.data, revision)
 			: { kind: "mas-a2a-response-capacity" as const, version: 2 as const, count: 0, roots: 0 };
 	if (capacity.count > MAX_RESPONSES || capacity.roots !== revision)
 		throw new Error("MAS response capacity record or append-only index is invalid");
-	check();
+	verifyAuthority(authority);
 	return { record, capacity };
 }
 
@@ -166,7 +169,7 @@ export async function reserveMasResponse(
 		readonly message: SendSpec;
 	},
 	records: RuntimeRecords,
-	check: () => void,
+	authority: Authority,
 ): Promise<{ readonly status: "claimed" | "ready"; readonly fingerprint: string }> {
 	if (
 		!identity(input.rootReceiptId) ||
@@ -194,11 +197,12 @@ export async function reserveMasResponse(
 			target: canonicalRef(input.target),
 			input: message,
 		},
-		fingerprint = responseFingerprint(base);
+		fingerprint = responseFingerprint(base),
+		scoped = records.withAuthority(authority);
 	for (let attempt = 0; attempt < 12; attempt++) {
-		check();
-		const saved = await records.get(key, check),
-			index = await readCapacity(records, check),
+		verifyAuthority(authority);
+		const saved = await scoped.get(key),
+			index = await readCapacity(scoped, authority),
 			capacity = index.capacity;
 		if (saved.data) {
 			if (capacity.roots === 0) throw new Error("MAS response record exists without its capacity index");
@@ -226,21 +230,18 @@ export async function reserveMasResponse(
 			if (capacity.count >= MAX_RESPONSES) throw new MasRequestDenied("MAS response capacity exhausted");
 			const row: ResponseRow = { ...base, fingerprint, status: "admitting" };
 			try {
-				await records.commit(
-					{
-						requestId: "response-retry." + hash([input.rootReceiptId, saved.version, fingerprint]),
-						reads: [
-							{ key, version: saved.version },
-							{ key: "response.capacity", version: index.record.version },
-						],
-						writes: [
-							{ key, data: responseData(row) },
-							{ key: "response.capacity", data: capacityData(capacity.count + 1, capacity.roots) },
-						],
-						append: [],
-					},
-					check,
-				);
+				await scoped.commit({
+					requestId: "response-retry." + hash([input.rootReceiptId, saved.version, fingerprint]),
+					reads: [
+						{ key, version: saved.version },
+						{ key: "response.capacity", version: index.record.version },
+					],
+					writes: [
+						{ key, data: responseData(row) },
+						{ key: "response.capacity", data: capacityData(capacity.count + 1, capacity.roots) },
+					],
+					append: [],
+				});
 				return { status: "claimed", fingerprint };
 			} catch (error) {
 				if (error instanceof RecordsRequestRefusedError && error.code === "conflict") continue;
@@ -253,21 +254,18 @@ export async function reserveMasResponse(
 			throw new MasRequestDenied("MAS response capacity exhausted");
 		const row: ResponseRow = { ...base, fingerprint, status: "admitting" };
 		try {
-			await records.commit(
-				{
-					requestId: "response-save." + hash([input.rootReceiptId, fingerprint]),
-					reads: [
-						{ key, version: saved.version },
-						{ key: "response.capacity", version: index.record.version },
-					],
-					writes: [
-						{ key, data: responseData(row) },
-						{ key: "response.capacity", data: capacityData(capacity.count + 1, capacity.roots + 1) },
-					],
-					append: [{ stream: "responses", data: responseData(row) }],
-				},
-				check,
-			);
+			await scoped.commit({
+				requestId: "response-save." + hash([input.rootReceiptId, fingerprint]),
+				reads: [
+					{ key, version: saved.version },
+					{ key: "response.capacity", version: index.record.version },
+				],
+				writes: [
+					{ key, data: responseData(row) },
+					{ key: "response.capacity", data: capacityData(capacity.count + 1, capacity.roots + 1) },
+				],
+				append: [{ stream: "responses", data: responseData(row) }],
+			});
 			return { status: "claimed", fingerprint };
 		} catch (error) {
 			if (error instanceof RecordsRequestRefusedError && error.code === "conflict") continue;
@@ -284,13 +282,14 @@ async function transitionResponse(
 	fingerprint: string,
 	next: "ready" | "retryable",
 	records: RuntimeRecords,
-	check: () => void,
+	authority: Authority,
 ): Promise<void> {
-	const key = responseKey(rootReceiptId);
+	const key = responseKey(rootReceiptId),
+		scoped = records.withAuthority(authority);
 	for (let attempt = 0; attempt < 12; attempt++) {
-		check();
-		const saved = await records.get(key, check),
-			index = await readCapacity(records, check);
+		verifyAuthority(authority);
+		const saved = await scoped.get(key),
+			index = await readCapacity(scoped, authority);
 		if (!saved.data) throw new Error("MAS response reservation disappeared");
 		const old = decodeResponse(saved.data, rootReceiptId);
 		if (old.fingerprint !== fingerprint) throw new Error("MAS response identity changed during admission");
@@ -301,21 +300,18 @@ async function transitionResponse(
 		const count = index.capacity.count + (next === "ready" ? 0 : -1),
 			row: ResponseRow = { ...old, version: 2, status: next };
 		try {
-			await records.commit(
-				{
-					requestId: `response-${next}.${hash([rootReceiptId, saved.version, fingerprint])}`,
-					reads: [
-						{ key, version: saved.version },
-						{ key: "response.capacity", version: index.record.version },
-					],
-					writes: [
-						{ key, data: responseData(row) },
-						{ key: "response.capacity", data: capacityData(count, index.capacity.roots) },
-					],
-					append: [],
-				},
-				check,
-			);
+			await scoped.commit({
+				requestId: `response-${next}.${hash([rootReceiptId, saved.version, fingerprint])}`,
+				reads: [
+					{ key, version: saved.version },
+					{ key: "response.capacity", version: index.record.version },
+				],
+				writes: [
+					{ key, data: responseData(row) },
+					{ key: "response.capacity", data: capacityData(count, index.capacity.roots) },
+				],
+				append: [],
+			});
 			return;
 		} catch (error) {
 			if (error instanceof RecordsRequestRefusedError && error.code === "conflict") continue;
@@ -329,16 +325,16 @@ export async function approveMasResponse(
 	rootReceiptId: string,
 	fingerprint: string,
 	records: RuntimeRecords,
-	check: () => void,
+	authority: Authority,
 ): Promise<void> {
-	return transitionResponse(rootReceiptId, fingerprint, "ready", records, check);
+	return transitionResponse(rootReceiptId, fingerprint, "ready", records, authority);
 }
 
 export async function releaseMasResponseAfterRefusal(
 	rootReceiptId: string,
 	fingerprint: string,
 	records: RuntimeRecords,
-	check: () => void,
+	authority: Authority,
 ): Promise<void> {
-	return transitionResponse(rootReceiptId, fingerprint, "retryable", records, check);
+	return transitionResponse(rootReceiptId, fingerprint, "retryable", records, authority);
 }

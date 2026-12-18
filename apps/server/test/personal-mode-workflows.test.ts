@@ -60,14 +60,14 @@ test("an empty budget note retains its exact receipt and automatic audit fields 
 	const m = await runtimeFixture();
 	let reopened: Awaited<ReturnType<typeof createRuntime>> | undefined;
 	try {
-		const before = await m.runtime.budgetPolicy(() => {});
+		const before = await m.runtime.budgetPolicy();
 		const change = decodeSessionBudgetChange({
 			requestId: "blank-note",
 			expectedVersion: before.version,
 			limits: { maxConversations: 0, maxPrimaryAttempts: 0, maxAuxiliaryAttempts: 0 },
 			reason: "",
 		});
-		const receipt = await m.runtime.changeBudget({ actorId: "owner", ...change }, () => {});
+		const receipt = await m.runtime.changeBudget({ actorId: "owner", ...change });
 		assert.equal(receipt.reason, "");
 		assert.equal(receipt.actorId, "owner");
 		assert.ok(receipt.at > 0);
@@ -76,9 +76,9 @@ test("an empty budget note retains its exact receipt and automatic audit fields 
 		const file = m.runtime.view().sessionFile;
 		await m.runtime.close();
 		reopened = await createRuntime({ ...m.config, reopenSessionFile: file });
-		const saved = await reopened.budgetReceipt({ actorId: "owner", requestId: change.requestId }, () => {});
+		const saved = await reopened.budgetReceipt({ actorId: "owner", requestId: change.requestId });
 		assert.deepEqual(saved, receipt);
-		assert.equal((await reopened.budgetHistory({}, () => {})).items[0]!.reason, "");
+		assert.equal((await reopened.budgetHistory({})).items[0]!.reason, "");
 		assert.equal(m.f.requests.length, 0);
 	} finally {
 		await reopened?.close();

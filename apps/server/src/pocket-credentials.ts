@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Runtime, RuntimeStoreSnapshot } from "@pakka/agent";
+import { createAuthority, type Runtime, type RuntimeStoreSnapshot } from "@pakka/agent";
 import type { PocketAuthority, PocketPeople } from "./pocket-people.ts";
 
 export interface PocketCredentialStatus {
@@ -205,7 +205,7 @@ export async function createPocketCredentials(options: PocketCredentialsOptions)
 							{ actorId, requestId: saved.requestId, fingerprint, version, configured },
 						],
 					};
-					const result = await store.compareAndSet(before.version, next, authorize);
+					const result = await store.withAuthority(createAuthority(authorize)).compareAndSet(before.version, next);
 					decode(result);
 					authorize();
 					return status(version, configured);

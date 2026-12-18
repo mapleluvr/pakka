@@ -9,7 +9,7 @@ import {
 	getSupportedThinkingLevels,
 	isModelType,
 } from "@earendil-works/pi-ai";
-import type { Runtime, RuntimeRecord, JsonObject } from "@pakka/agent";
+import { createAuthority, type Runtime, type RuntimeRecord, type JsonObject } from "@pakka/agent";
 import type { PocketAuthority, PocketPeople } from "@pakka/server/pocket";
 import {
 	decodeModelConfigurationChange,
@@ -136,24 +136,21 @@ export async function createModelConnections({
 		if (closed || runtime.view().phase !== "ready")
 			throw new Error("Model configuration service unavailable");
 	};
-	const initial = await records.get("configuration", ready);
+	const initial = await records.withAuthority(createAuthority(ready)).get("configuration");
 	if (initial.version === 0 && initial.data === null) {
-		await records.commit(
-			{
-				requestId: "initialize",
-				reads: [{ key: "configuration", version: 0 }],
-				writes: [
-					{
-						key: "configuration",
-						data: metaData({ source: sourceId, seal: randomBytes(32).toString("hex"), pending: null }),
-					},
-				],
-				append: [],
-			},
-			ready,
-		);
+		await records.withAuthority(createAuthority(ready)).commit({
+			requestId: "initialize",
+			reads: [{ key: "configuration", version: 0 }],
+			writes: [
+				{
+					key: "configuration",
+					data: metaData({ source: sourceId, seal: randomBytes(32).toString("hex"), pending: null }),
+				},
+			],
+			append: [],
+		});
 	}
-	metadata(await records.get("configuration", ready), sourceId);
+	metadata(await records.withAuthority(createAuthority(ready)).get("configuration"), sourceId);
 	let loadedDigest: string | null = null;
 	try {
 		loadedDigest = (await readModelFile(path)).digest;
@@ -188,11 +185,12 @@ export async function createModelConnections({
 	}
 	const key = (actorId: string, requestId: string) => "request." + hash([actorId, requestId]);
 	async function current(check: () => void) {
-		const record = await records.get("configuration", check),
+		const scoped = records.withAuthority(createAuthority(check));
+		const record = await scoped.get("configuration"),
 			meta = metadata(record, sourceId),
 			file = await readModelFile(path);
 		check();
-		if ((await records.get("configuration", check)).version !== record.version)
+		if ((await scoped.get("configuration")).version !== record.version)
 			throw new WebUiServiceRefusal("CONFLICT");
 		return { record, meta, file, version: version(record, meta, file) };
 	}
@@ -337,14 +335,19 @@ export async function createModelConnections({
 		lookup: async (actor: PocketAuthority, raw: ModelConfigurationChange) => {
 			const input = decodeModelConfigurationChange(raw),
 				owner = authority(actor, true);
-			return operation(await records.get(key(owner.id, input.requestId), owner.check), owner.id, input);
+			return operation(
+				await records.withAuthority(createAuthority(owner.check)).get(key(owner.id, input.requestId)),
+				owner.id,
+				input,
+			);
 		},
 		write: (actor: PocketAuthority, raw: ModelConfigurationChange): Promise<ModelConfigurationReceipt> =>
 			serial(async () => {
 				const input = decodeModelConfigurationChange(raw),
 					owner = authority(actor, true),
+					scoped = records.withAuthority(createAuthority(owner.check)),
 					operationKey = key(owner.id, input.requestId);
-				const previousRecord = await records.get(operationKey, owner.check),
+				const previousRecord = await scoped.get(operationKey),
 					previous = operation(previousRecord, owner.id, input);
 				if (previous) return previous;
 				const state = await current(owner.check);
@@ -374,21 +377,18 @@ export async function createModelConnections({
 						version: input.expectedVersion,
 						reload: "not-confirmed",
 					});
-					await records.commit(
-						{
-							requestId: "prepare." + hash([owner.id, input.requestId]),
-							reads: [
-								{ key: "configuration", version: state.record.version },
-								{ key: operationKey, version: previousRecord.version },
-							],
-							writes: [
-								{ key: "configuration", data: metaData({ ...state.meta, pending: operationKey }) },
-								{ key: operationKey, data: operationData(owner.id, input, unknown) },
-							],
-							append: [],
-						},
-						owner.check,
-					);
+					await scoped.commit({
+						requestId: "prepare." + hash([owner.id, input.requestId]),
+						reads: [
+							{ key: "configuration", version: state.record.version },
+							{ key: operationKey, version: previousRecord.version },
+						],
+						writes: [
+							{ key: "configuration", data: metaData({ ...state.meta, pending: operationKey }) },
+							{ key: operationKey, data: operationData(owner.id, input, unknown) },
+						],
+						append: [],
+					});
 					prepared = true;
 					// The lock coordinates this API's writers. External editors must not write concurrently.
 					if ((await readModelFile(path)).digest !== state.file.digest)
@@ -399,9 +399,9 @@ export async function createModelConnections({
 					if ((await readModelFile(path)).digest !== candidate.digest)
 						throw new Error("Configuration publication unconfirmed");
 					const reload = await reloadNative(owner);
-					const record = await records.get("configuration", owner.check),
+					const record = await scoped.get("configuration"),
 						meta = metadata(record, sourceId);
-					const currentOperation = await records.get(operationKey, owner.check);
+					const currentOperation = await scoped.get(operationKey);
 					if (meta.pending !== operationKey) throw new Error("Configuration admission changed");
 					const receipt = decodeModelConfigurationReceipt({
 						requestId: input.requestId,
@@ -410,21 +410,18 @@ export async function createModelConnections({
 						version: version({ ...record, version: record.version + 1 }, meta, candidate),
 						reload,
 					});
-					await records.commit(
-						{
-							requestId: "saved." + hash([owner.id, input.requestId]),
-							reads: [
-								{ key: "configuration", version: record.version },
-								{ key: operationKey, version: currentOperation.version },
-							],
-							writes: [
-								{ key: "configuration", data: metaData({ ...meta, pending: null }) },
-								{ key: operationKey, data: operationData(owner.id, input, receipt) },
-							],
-							append: [],
-						},
-						owner.check,
-					);
+					await scoped.commit({
+						requestId: "saved." + hash([owner.id, input.requestId]),
+						reads: [
+							{ key: "configuration", version: record.version },
+							{ key: operationKey, version: currentOperation.version },
+						],
+						writes: [
+							{ key: "configuration", data: metaData({ ...meta, pending: null }) },
+							{ key: operationKey, data: operationData(owner.id, input, receipt) },
+						],
+						append: [],
+					});
 					owner.check();
 					return receipt;
 				} catch (error) {

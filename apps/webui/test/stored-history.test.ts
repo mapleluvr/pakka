@@ -101,7 +101,7 @@ test("Stored history HTTP: an unloaded original Session is readable without taki
 				kind: "chat",
 				text: "CHILD-ROOT-ONLY",
 			},
-			() => {},
+			
 		);
 		const original = "CHILD-FIRST\n" + '中🙂\\\"\n'.repeat(1200) + "CHILD-LAST";
 		await app.runtime.writeDisplay(
@@ -113,12 +113,12 @@ test("Stored history HTTP: an unloaded original Session is readable without taki
 				kind: "chat",
 				text: "ROOT-ONLY",
 			},
-			() => {},
+			
 		);
 		const written = await childRuntime.writeDisplay(
 			parent,
 			{ namespace: "history", actorId: owner.personId, requestId: "original", kind: "chat", text: original },
-			() => {},
+			
 		);
 		const fork = await app.workspace.bind(owner.actor).fork(parent, {
 			requestId: "fork",

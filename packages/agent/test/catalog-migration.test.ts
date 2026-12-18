@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { StoredDocument, StorageWrite, JsonObject } from "@earendil-works/pi-durable";
-import { createRuntime } from "../src/index.ts";
+import { createRuntime, createAuthority } from "../src/index.ts";
 import { runtimeFixture } from "./runtime-fixture.ts";
 import { blockSqliteWrites, readNativeDocument, readStorageText } from "./native-storage.ts";
 
@@ -66,7 +66,7 @@ for (const fault of ["none", "write-lock", "fingerprint", "provenance"] as const
 			const options = { namespace: "legacy-work", maxPending: 2 };
 			try {
 				const catalog = m.runtime.catalog(options);
-				const [member] = await catalog.enroll([{ key: "worker", data: { phase: "active" } }], allow);
+				const [member] = await catalog.withAuthority(createAuthority(allow)).enroll([{ key: "worker", data: { phase: "active" } }]);
 				const original = {
 					requestId: "first",
 					principal: "owner",
@@ -75,10 +75,10 @@ for (const fault of ["none", "write-lock", "fingerprint", "provenance"] as const
 					text: "original",
 					mode: "prompt" as const,
 				};
-				const first = await catalog.deliver(original, allow);
-				await catalog.wait(first.id, allow);
-				const second = await catalog.deliver({ ...original, requestId: "second" }, allow);
-				await catalog.wait(second.id, allow);
+				const first = await catalog.withAuthority(createAuthority(allow)).deliver(original);
+				await catalog.withAuthority(createAuthority(allow)).wait(first.id);
+				const second = await catalog.withAuthority(createAuthority(allow)).deliver({ ...original, requestId: "second" });
+				await catalog.withAuthority(createAuthority(allow)).wait(second.id);
 				const file = m.runtime.view().sessionFile;
 				await m.runtime.close();
 				await legacyCatalog(
@@ -89,9 +89,9 @@ for (const fault of ["none", "write-lock", "fingerprint", "provenance"] as const
 				reopened = await createRuntime({ ...m.config, reopenSessionFile: file });
 				let restored = reopened.catalog(options);
 				if (fault !== "fingerprint" && fault !== "provenance") {
-					assert.equal((await restored.lookupReceipt(first.id, allow))?.status, "done");
+					assert.equal((await restored.withAuthority(createAuthority(allow)).lookupReceipt(first.id))?.status, "done");
 					assert.deepEqual(
-						(await restored.history({}, allow)).items.map((r) => r.receipt.id),
+						(await restored.withAuthority(createAuthority(allow)).history({})).items.map((r) => r.receipt.id),
 						[second.id, first.id],
 					);
 				}
@@ -103,7 +103,7 @@ for (const fault of ["none", "write-lock", "fingerprint", "provenance"] as const
 				);
 				if (fault === "write-lock") release = blockSqliteWrites(file);
 				const next = { ...original, requestId: "third", text: "continue after v1 ceiling" };
-				const result = await restored.deliver(next, allow);
+				const result = await restored.withAuthority(createAuthority(allow)).deliver(next);
 				if (fault !== "none") {
 					assert.equal(result.status, "unknown");
 					assert.equal(reopened.view().phase, "failed");
@@ -116,16 +116,16 @@ for (const fault of ["none", "write-lock", "fingerprint", "provenance"] as const
 					if (fault === "fingerprint" || fault === "provenance") return;
 					reopened = await createRuntime({ ...m.config, reopenSessionFile: file });
 					restored = reopened.catalog(options);
-					assert.equal((await restored.lookupReceipt(first.id, allow))?.status, "done");
-					const retried = await restored.deliver(next, allow);
-					await restored.wait(retried.id, allow);
-				} else await restored.wait(result.id, allow);
+					assert.equal((await restored.withAuthority(createAuthority(allow)).lookupReceipt(first.id))?.status, "done");
+					const retried = await restored.withAuthority(createAuthority(allow)).deliver(next);
+					await restored.withAuthority(createAuthority(allow)).wait(retried.id);
+				} else await restored.withAuthority(createAuthority(allow)).wait(result.id);
 				const migrated = await readNativeDocument(file, "pakka.catalog", options.namespace);
 				assert.equal(migrated.version, 2);
 				assert.equal(migrated.value.deliveries, undefined);
-				assert.equal((await restored.deliver(original, allow)).id, first.id);
-				assert.equal((await restored.receipt(second.id, allow)).status, "done");
-				await assert.rejects(restored.deliver({ ...original, text: "changed" }, allow), /conflict/);
+				assert.equal((await restored.withAuthority(createAuthority(allow)).deliver(original)).id, first.id);
+				assert.equal((await restored.withAuthority(createAuthority(allow)).receipt(second.id)).status, "done");
+				await assert.rejects(restored.withAuthority(createAuthority(allow)).deliver({ ...original, text: "changed" }), /conflict/);
 				assert.equal(m.f.requests.length, 3);
 			} finally {
 				release();

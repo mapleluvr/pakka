@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createRuntime } from "../src/index.ts";
+import { createRuntime, createAuthority } from "../src/index.ts";
 import { runtimeFixture } from "./runtime-fixture.ts";
 
 const check = () => {};
@@ -24,7 +24,7 @@ test("committed artifact feed fixes its upper bound, returns exact versions and 
 			assert.equal(receipt.status, "committed");
 		}
 		const ref = m.runtime.view().conversations[0]!;
-		const history = m.runtime.artifactHistory(ref, "strategy", check);
+		const history = m.runtime.withAuthority(createAuthority(check)).artifactHistory(ref, "strategy");
 		const first = await history.page({ limit: 3, maxBytes: 4096 });
 		assert.equal(first.items.length, 3);
 		assert.equal(first.through, 5);
@@ -51,7 +51,7 @@ test("committed artifact feed fixes its upper bound, returns exact versions and 
 		const file = m.runtime.view().sessionFile;
 		await m.runtime.close();
 		reopened = await createRuntime({ ...m.config, observation: "lazy", reopenSessionFile: file });
-		const after = reopened.artifactHistory(reopened.view().conversations[0]!, "strategy", check);
+		const after = reopened.withAuthority(createAuthority(check)).artifactHistory(reopened.view().conversations[0]!, "strategy");
 		assert.deepEqual(await after.read(first.items[0]!.ref), { kind: "block", id: "block-0", text: "old-0" });
 		assert.equal(m.f.requests.length, 0);
 	} finally {
@@ -73,15 +73,15 @@ test("artifact read capabilities check current authority and reject foreign or c
 		});
 		let allowed = true;
 		const ref = m.runtime.view().conversations[0]!;
-		const history = m.runtime.artifactHistory(ref, "strategy", () => {
+		const history = m.runtime.withAuthority(createAuthority(() => {
 			if (!allowed) throw Error("revoked");
-		});
+		})).artifactHistory(ref, "strategy");
 		const first = await history.page({});
 		await assert.rejects(
 			history.read({ ...first.items[0]!.ref, digest: "0".repeat(64) }),
 			/reference|version|digest/i,
 		);
-		const foreign = m.runtime.artifactHistory(ref, "other", check);
+		const foreign = m.runtime.withAuthority(createAuthority(check)).artifactHistory(ref, "other");
 		await assert.rejects(foreign.page({ cursor: first.startCursor! }), /cursor|scope/i);
 		allowed = false;
 		await assert.rejects(history.read(first.items[0]!.ref), /revoked|authority/i);

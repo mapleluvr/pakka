@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createModels, createProvider, type Model } from "@earendil-works/pi-ai";
 import * as completions from "@earendil-works/pi-ai/api/openai-completions";
-import { createRuntime } from "../src/index.ts";
+import { createRuntime, createAuthority } from "../src/index.ts";
 import { runtimeFixture } from "./runtime-fixture.ts";
 
 function models(endpoint: string, second = true) {
@@ -50,7 +50,7 @@ test("native Models select real provider identity, reasoning and metadata withou
 		const catalog = m.runtime.catalog({ namespace: "native.models", maxDeliveries: 8, maxPending: 4 });
 		const [member] = await catalog.enroll(
 			[{ key: "chat", profile: "default", data: { phase: "active" } }],
-			() => {},
+			
 		);
 		await catalog.deliver(
 			{
@@ -61,14 +61,14 @@ test("native Models select real provider identity, reasoning and metadata withou
 				text: "ALPHA",
 				mode: "prompt",
 			},
-			() => {},
+			
 		);
 		await m.runtime.waitForIdle();
 		assert.equal(m.f.requests[0]!.model, "chat");
 		assert.equal(m.f.requests[0]!.max_tokens, 1234);
 		assert.equal(m.f.requests[0]?.reasoning_effort, "high");
 		assert.equal(m.f.authorization[0], "Bearer local-alpha");
-		const changed = await catalog.configureAgent(member!.ref, { model: "beta/chat" }, () => {});
+		const changed = await catalog.configureAgent(member!.ref, { model: "beta/chat" });
 		await assert.rejects(
 			catalog.deliver(
 				{
@@ -79,7 +79,7 @@ test("native Models select real provider identity, reasoning and metadata withou
 					text: "STALE",
 					mode: "prompt",
 				},
-				() => {},
+				
 			),
 		);
 		await catalog.deliver(
@@ -91,7 +91,7 @@ test("native Models select real provider identity, reasoning and metadata withou
 				text: "BETA",
 				mode: "prompt",
 			},
-			() => {},
+			
 		);
 		await m.runtime.waitForIdle();
 		assert.equal(m.f.requests.length, 2);
@@ -150,7 +150,7 @@ test("native model selection survives catalog refresh and original storage reope
 		const catalog = m.runtime.catalog({ namespace: "native.restore", maxDeliveries: 8, maxPending: 4 });
 		const [member] = await catalog.enroll(
 			[{ key: "chat", profile: "default", configuration: { model: "beta/chat" }, data: { phase: "active" } }],
-			() => {},
+			
 		);
 		await m.runtime.close();
 		reopened = await createRuntime({ ...m.config, reopenSessionFile: before.sessionFile });
@@ -168,18 +168,18 @@ test("native model inheritance and fork preserve the registered provider rather 
 	const allow = () => {};
 	try {
 		const catalog = m.runtime.catalog({ namespace: "native.inheritance", maxDeliveries: 8, maxPending: 4 });
-		const [source] = await catalog.enroll(
+		const [source] = await catalog.withAuthority(createAuthority(allow)).enroll(
 			[{ key: "source", configuration: { model: "beta/chat" }, data: { phase: "active" } }],
-			allow,
+			
 		);
 		assert.ok(source);
-		const [child] = await catalog.enroll(
+		const [child] = await catalog.withAuthority(createAuthority(allow)).enroll(
 			[{ key: "child", inherit: source.ref, data: { phase: "active" } }],
-			allow,
+			
 		);
 		assert.ok(child);
 		assert.equal((await m.runtime.configuration(child.ref)).model, "beta/chat");
-		await catalog.deliver(
+		await catalog.withAuthority(createAuthority(allow)).deliver(
 			{
 				requestId: "cut",
 				principal: "user",
@@ -188,13 +188,13 @@ test("native model inheritance and fork preserve the registered provider rather 
 				text: "FORK CUT",
 				mode: "prompt",
 			},
-			allow,
+			
 		);
 		await m.runtime.waitForIdle();
-		const cutoff = (await m.runtime.readConversation(source.ref, allow)).entries.at(-1)!.id;
-		const [fork] = await catalog.enroll(
+		const cutoff = (await m.runtime.withAuthority(createAuthority(allow)).readConversation(source.ref)).entries.at(-1)!.id;
+		const [fork] = await catalog.withAuthority(createAuthority(allow)).enroll(
 			[{ key: "fork", fork: { source: source.ref, entryId: cutoff }, data: { phase: "active" } }],
-			allow,
+			
 		);
 		assert.ok(fork);
 		assert.equal((await m.runtime.configuration(fork.ref)).model, "beta/chat");
@@ -214,18 +214,18 @@ test("native thinking is configurable for enrollment and inherited independently
 	const allow = () => {};
 	try {
 		const catalog = m.runtime.catalog({ namespace: "native.thinking", maxDeliveries: 8, maxPending: 4 });
-		const [source] = await catalog.enroll(
+		const [source] = await catalog.withAuthority(createAuthority(allow)).enroll(
 			[{ key: "source", configuration: { thinkingLevel: "high" }, data: { phase: "active" } }],
-			allow,
+			
 		);
 		assert.ok(source);
-		const [child] = await catalog.enroll(
+		const [child] = await catalog.withAuthority(createAuthority(allow)).enroll(
 			[{ key: "child", inherit: source.ref, data: { phase: "active" } }],
-			allow,
+			
 		);
 		assert.ok(child);
 		assert.equal((await m.runtime.configuration(child.ref)).thinkingLevel, "high");
-		const changed = await catalog.configureAgent(child.ref, { thinkingLevel: "low" }, allow);
+		const changed = await catalog.withAuthority(createAuthority(allow)).configureAgent(child.ref, { thinkingLevel: "low" });
 		assert.equal((await m.runtime.configuration(changed.ref)).thinkingLevel, "low");
 		const file = m.runtime.view().sessionFile;
 		await m.runtime.close();

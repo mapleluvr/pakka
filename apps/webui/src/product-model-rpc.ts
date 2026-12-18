@@ -1,5 +1,6 @@
 import {
 	BudgetChangeRefusedError,
+	createAuthority,
 	type Runtime,
 	type RuntimeLimits,
 	type ConversationRef,
@@ -196,37 +197,32 @@ export async function executeProductModelRequest(
 		if (input.op.startsWith("budget.")) {
 			if (!("sessionId" in input)) throw new ProductModelRequestError("INVALID_REQUEST");
 			const runtime = options.runtimeFor(input.sessionId),
+				scoped = runtime.withAuthority(createAuthority(check)),
 				actorId = people.current(actor).id;
 			switch (input.op) {
 				case "budget.read":
-					return { kind: "budget", sessionId: input.sessionId, policy: await runtime.budgetPolicy(check) };
+					return { kind: "budget", sessionId: input.sessionId, policy: await scoped.budgetPolicy() };
 				case "budget.history":
 					return {
 						kind: "budget.history",
 						sessionId: input.sessionId,
-						page: await runtime.budgetHistory(
-							{ limit: input.limit, beforeVersion: input.beforeVersion },
-							check,
-						),
+						page: await scoped.budgetHistory({ limit: input.limit, beforeVersion: input.beforeVersion }),
 					};
 				case "budget.receipt":
 					return {
 						kind: "budget.receipt",
 						sessionId: input.sessionId,
-						receipt: await runtime.budgetReceipt({ actorId, requestId: input.originalRequestId }, check),
+						receipt: await scoped.budgetReceipt({ actorId, requestId: input.originalRequestId }),
 					};
 				case "budget.change": {
 					try {
-						const receipt = await runtime.changeBudget(
-							{
-								actorId,
-								requestId: request.requestId,
-								expectedVersion: input.expectedVersion,
-								limits: input.limits,
-								reason: input.reason,
-							},
-							check,
-						);
+						const receipt = await scoped.changeBudget({
+							actorId,
+							requestId: request.requestId,
+							expectedVersion: input.expectedVersion,
+							limits: input.limits,
+							reason: input.reason,
+						});
 						return { kind: "budget.receipt", sessionId: input.sessionId, receipt };
 					} catch (error) {
 						if (error instanceof BudgetChangeRefusedError) throw new ProductModelRequestError(error.code);

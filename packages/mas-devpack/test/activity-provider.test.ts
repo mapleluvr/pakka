@@ -73,7 +73,7 @@ test(
 			const receipt = await sender.send(ref, { requestId: "stream-once", text: "ONE-STREAM" });
 			const until = async (predicate: (snapshot: ConversationSnapshot) => boolean) => {
 				for (let n = 0; n < 400; n++) {
-					const snapshot = await active.runtime.readConversation(ref, () => {});
+					const snapshot = await active.runtime.readConversation(ref);
 					if (predicate(snapshot)) return snapshot;
 					await setTimeout(10);
 				}

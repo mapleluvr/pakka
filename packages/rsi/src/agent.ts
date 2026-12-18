@@ -1,4 +1,4 @@
-import type { HostOptions, ToolInvocationScope } from "@pakka/agent";
+import { createAuthority, type HostOptions, type ToolInvocationScope } from "@pakka/agent";
 import { TicketError, type TicketClient } from "./types.ts";
 import { executeTicketAction, ticketFailure, type TicketAction } from "./commands.ts";
 import { frozen } from "./validation.ts";
@@ -207,7 +207,11 @@ export function createTicketTools(options: TicketToolsOptions): {
 				const operation = Promise.resolve().then(async () => {
 					const client = await resolve(scope);
 					check();
-					const value = await executeTicketAction(client.withAuthority(check), action, input);
+					const value = await executeTicketAction(
+						client.withAuthority(createAuthority({ signal, verify: check })),
+						action,
+						input,
+					);
 					check();
 					return value;
 				});

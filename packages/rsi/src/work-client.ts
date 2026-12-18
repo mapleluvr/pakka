@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Runtime } from "@pakka/agent";
+import { createAuthority, type Runtime } from "@pakka/agent";
 import type { ticketRepository } from "./repository.ts";
 import { workReportRepository, conversationReference, reportStream } from "./work-repository.ts";
 import {
@@ -145,7 +145,9 @@ export function createWorkClient(options: {
 			if (row.version !== input.expectedVersion || input.contentRevision > row.contentRevision)
 				throw new TicketError("conflict", "Ticket or original revision changed");
 			const revision = await store.revision(input.id, input.contentRevision);
-			const snapshot = await runtime.previewConversation(input.conversation, manager, { limit: 1 });
+			const snapshot = await runtime
+				.withAuthority(createAuthority(manager))
+				.previewConversation(input.conversation, { limit: 1 });
 			if (fingerprint(snapshot.ref) !== fingerprint(input.conversation))
 				throw new TicketError("denied", "Original Conversation identity differs");
 			const value: TicketWork = {
@@ -371,10 +373,9 @@ export function createWorkClient(options: {
 					throw new TicketError("conflict", "Report cursor does not belong to this query");
 				}
 			}
-			const page = await store.records.page(
-				{ stream, limit, maxBytes: 64 * 1024, ...(cursor ? { cursor } : {}) },
-				current,
-			);
+			const page = await store.records
+				.withAuthority(createAuthority(current))
+				.page({ stream, limit, maxBytes: 64 * 1024, ...(cursor ? { cursor } : {}) });
 			const items = [],
 				access = [];
 			try {

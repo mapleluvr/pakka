@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ConversationRef, HostOptions, JsonObject, Runtime, ToolInvocationScope } from "@pakka/agent";
+import { createAuthority, type ConversationRef, type HostOptions, type JsonObject, type Runtime, type ToolInvocationScope } from "@pakka/agent";
 import type { PocketAuthority, PocketPeople } from "./pocket-people.ts";
 import type { PocketNotifications } from "./pocket-notifications.ts";
 
@@ -194,7 +194,7 @@ export async function createPocketApprovals(options: PocketApprovalsOptions): Pr
 					rows: value.rows.map((row) => ({ ...row, ref: { ...row.ref }, arguments: row.arguments })),
 				};
 				try {
-					await store.compareAndSet(value.version, data, check);
+					await store.withAuthority(createAuthority(check)).compareAndSet(value.version, data);
 					return output;
 				} catch (error) {
 					if ((await read()).version <= value.version) throw error;

@@ -67,14 +67,14 @@ test(
 				const value: JsonObject = JSON.parse(JSON.stringify(saved));
 				const outbox = value.outbox as Record<string, { receipt: { native: Record<string, unknown> } }>;
 				corrupt(outbox[done.id]!.receipt.native);
-				await store.compareAndSet((await store.snapshot()).version, value, () => {});
+				await store.compareAndSet((await store.snapshot()).version, value);
 				await assert.rejects(async () => {
 					const restored = await createBroker(options);
 					await restored.view();
 				}, /native receipt|provenance/i);
 				assert.equal(target.f.requests.length, 1);
 			}
-			await store.compareAndSet((await store.snapshot()).version, saved, () => {});
+			await store.compareAndSet((await store.snapshot()).version, saved);
 			const reopened = await createBroker(options),
 				fresh = reopened.connect({ principal: "operator", source: null, grants: ["send"] });
 			assert.equal((await fresh.wait(done.id)).status, "done");

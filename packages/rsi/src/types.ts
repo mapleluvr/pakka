@@ -1,3 +1,4 @@
+import type { Authority } from "@pakka/agent";
 import type { AgentRef as ConversationRef } from "@pakka/protocol/pocket";
 
 export type TicketState = "open" | "active" | "waiting" | "closed";
@@ -64,13 +65,13 @@ export interface TicketDispatcher {
 	send(
 		route: TicketRoute,
 		input: { readonly requestId: string; readonly text: string },
-		check: () => void,
+		authority: Authority,
 	): Promise<TicketDelivery>;
-	observe(route: TicketRoute, receiptId: string, check: () => void): Promise<TicketDelivery>;
+	observe(route: TicketRoute, receiptId: string, authority: Authority): Promise<TicketDelivery>;
 	lookup(
 		route: TicketRoute,
 		input: { readonly requestId: string; readonly text: string },
-		check: () => void,
+		authority: Authority,
 	): Promise<TicketDelivery | null>;
 }
 export interface TicketRun {
@@ -298,7 +299,7 @@ export interface TicketClient extends TicketWorkClient {
 		readonly handlers: readonly TicketHandler[];
 	};
 	/** Compose with an existing lease; does not replace the original authority. */
-	withAuthority(check: () => void): TicketClient;
+	withAuthority(authority: Authority): TicketClient;
 }
 export interface TicketService {
 	/** Trusted composition only. Do not expose this factory through RPC or model tools. */

@@ -321,18 +321,19 @@ test("WebUI collaboration: actual store CAS rolls back effect and receipt togeth
 		const wrapped: Runtime = {
 			...f.m.runtime,
 			store: (options) => {
-				const native = f.m.runtime.store(options);
-				return {
-					snapshot: () => native.snapshot(),
-					compareAndSet: async (version, data, check) => {
+				const wrap = (native: ReturnType<Runtime["store"]>): ReturnType<Runtime["store"]> => ({
+					withAuthority: (authority) => wrap(native.withAuthority(authority)),
+					snapshot: (signal) => native.snapshot(signal),
+					compareAndSet: async (version, data, signal) => {
 						attempts++;
 						if (mode === "before") throw new Error("Controlled failure before native CAS");
-						const result = await native.compareAndSet(version, data, check);
+						const result = await native.compareAndSet(version, data, signal);
 						commits++;
 						if (mode === "after") throw new Error("Controlled lost native CAS return");
 						return result;
 					},
-				};
+				});
+				return wrap(f.m.runtime.store(options));
 			},
 		};
 		const collaboration = await createPocketCollaboration({

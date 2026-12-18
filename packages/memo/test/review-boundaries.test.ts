@@ -6,8 +6,9 @@ import { tmpdir } from "node:os";
 import { fork } from "node:child_process";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
+import { createAuthority } from "@pakka/agent";
 import { openMemo, type MemoOptions } from "../src/index.ts";
-const owner = { id: "owner", check() {} };
+const owner = { id: "owner", authority: createAuthority() };
 const write = {
 	libraryId: "work",
 	requestId: "first",
@@ -37,9 +38,9 @@ test("Wiki body is denied when the actor lease expires during citation filtering
 	let checks = 0;
 	const reader = f.service.connect({
 		id: "owner",
-		check() {
+		authority: createAuthority(() => {
 			if (++checks >= 3) throw Error("Lease revoked during citation filter");
-		},
+		}),
 	});
 	await assert.rejects(reader.read({ ...ref, pageId: page.pageId! }), { code: "denied" });
 });
@@ -77,7 +78,7 @@ test("malformed grant role is invalid and cannot poison other libraries or leave
 		await t.test(name, async (t) => {
 			const f = await fixture(t);
 			f.service.createLibrary({ id: "other", title: "Other", ownerId: "alice" });
-			const alice = f.service.connect({ id: "alice", check() {} });
+			const alice = f.service.connect({ id: "alice", authority: createAuthority() });
 			await assert.rejects(
 				f.client.grant({ libraryId: "work", requestId: "bad", actorId: "bob", role: role as never }),
 				{ code: "invalid" },

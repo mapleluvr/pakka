@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Runtime, RuntimeRecord, JsonObject } from "@pakka/agent";
+import { createAuthority, type Runtime, type RuntimeRecord, type JsonObject } from "@pakka/agent";
 import type { PocketAuthority, PocketPeople } from "@pakka/server/pocket";
 import {
 	decodeModelDefaults,
@@ -88,13 +88,13 @@ export function createPersonModelDefaults({
 	return Object.freeze({
 		read: async (actor: PocketAuthority) => {
 			const owner = binding(actor);
-			return view(await records.get(owner.key, owner.check), owner.id);
+			return view(await records.withAuthority(createAuthority(owner.check)).get(owner.key), owner.id);
 		},
 		lookup: async (actor: PocketAuthority, raw: ModelDefaultsChange) => {
 			const owner = binding(actor),
 				request = original(owner.id, raw);
 			return receipt(
-				await records.get(request.key, owner.check),
+				await records.withAuthority(createAuthority(owner.check)).get(request.key),
 				owner.id,
 				request.input.requestId,
 				request.fingerprint,
@@ -102,12 +102,13 @@ export function createPersonModelDefaults({
 		},
 		write: async (actor: PocketAuthority, raw: ModelDefaultsChange): Promise<ModelDefaultsReceipt> => {
 			const owner = binding(actor),
+				scoped = records.withAuthority(createAuthority(owner.check)),
 				request = original(owner.id, raw),
 				input = request.input;
-			const prior = await records.get(request.key, owner.check);
+			const prior = await scoped.get(request.key);
 			const previous = receipt(prior, owner.id, input.requestId, request.fingerprint);
 			if (previous) return previous;
-			const current = await records.get(owner.key, owner.check);
+			const current = await scoped.get(owner.key);
 			view(current, owner.id);
 			if (current.version !== input.expectedVersion) throw new WebUiServiceRefusal("CONFLICT");
 			if (input.model) {
@@ -140,31 +141,28 @@ export function createPersonModelDefaults({
 				},
 			};
 			try {
-				await records.commit(
-					{
-						requestId: "save." + hash([owner.id, input.requestId]),
-						reads: [
-							{ key: owner.key, version: current.version },
-							{ key: request.key, version: prior.version },
-						],
-						writes: [
-							{ key: owner.key, data },
-							{ key: request.key, data: operation },
-						],
-						append: [],
-					},
-					owner.check,
-				);
+				await scoped.commit({
+					requestId: "save." + hash([owner.id, input.requestId]),
+					reads: [
+						{ key: owner.key, version: current.version },
+						{ key: request.key, version: prior.version },
+					],
+					writes: [
+						{ key: owner.key, data },
+						{ key: request.key, data: operation },
+					],
+					append: [],
+				});
 			} catch (error) {
 				// Resolve a failed acknowledgement only through the same atomic operation record, never by retrying.
 				const confirmed = receipt(
-					await records.get(request.key, owner.check),
+					await scoped.get(request.key),
 					owner.id,
 					input.requestId,
 					request.fingerprint,
 				);
 				if (confirmed) return confirmed;
-				if ((await records.get(owner.key, owner.check)).version !== current.version)
+				if ((await scoped.get(owner.key)).version !== current.version)
 					throw new WebUiServiceRefusal("CONFLICT");
 				throw error;
 			}

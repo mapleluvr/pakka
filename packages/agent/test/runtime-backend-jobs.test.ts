@@ -61,16 +61,16 @@ test(
 				ref = m.runtime.view().conversations[0]!;
 			const admitted = await port.start(
 				{ requestId: "hold", actorId: "human", target: ref, definition: "hold", payload: {} },
-				() => {},
+				
 			);
 			await reached(entered.promise);
 			const controller = new AbortController();
-			const wait = port.wait(admitted.id, () => {}, controller.signal);
+			const wait = port.wait(admitted.id, controller.signal);
 			controller.abort(new Error("UI-LEFT"));
 			await assert.rejects(wait, /UI-LEFT/);
-			assert.equal((await port.receipt(admitted.id, () => {})).state, "running");
-			await port.abort(admitted.id, () => {});
-			const stopped = await port.wait(admitted.id, () => {});
+			assert.equal((await port.receipt(admitted.id)).state, "running");
+			await port.abort(admitted.id);
+			const stopped = await port.wait(admitted.id);
 			assert.equal(stopped.state, "unknown");
 			assert.equal(stopped.nativeTerminal, "aborted");
 			assert.equal(m.f.requests.length, 0);
@@ -113,21 +113,21 @@ test(
 				definition: "effect",
 				payload: {},
 			};
-			const admitted = await m.runtime.jobs(options).start(spec, () => {});
+			const admitted = await m.runtime.jobs(options).start(spec);
 			await reached(effected.promise);
 			const file = m.runtime.view().sessionFile;
 			await m.runtime.close();
 			reopened = await createRuntime({ ...m.config, reopenSessionFile: file });
 			const port = reopened.jobs(options);
 			assert.equal(executions, 1);
-			const settled = await port.wait(admitted.id, () => {});
+			const settled = await port.wait(admitted.id);
 			assert.equal(settled.state, "unknown");
 			assert.equal(m.f.requests.length, 1);
 			assert.equal(executions, 1);
-			assert.equal((await port.start(spec, () => {})).id, admitted.id);
+			assert.equal((await port.start(spec)).id, admitted.id);
 			assert.equal(m.f.requests.length, 1);
 			await assert.rejects(
-				port.start({ ...spec, payload: { changed: true } }, () => {}),
+				port.start({ ...spec, payload: { changed: true } }),
 				/conflict/i,
 			);
 		} finally {
@@ -173,30 +173,30 @@ test(
 				definition: "checkpoint",
 				payload: {},
 			};
-			const admitted = await m.runtime.jobs(options).start(spec, () => {});
+			const admitted = await m.runtime.jobs(options).start(spec);
 			await reached(checkpointed.promise);
-			const prepared = await m.runtime.jobs(options).receipt(admitted.id, () => {});
+			const prepared = await m.runtime.jobs(options).receipt(admitted.id);
 			assert.equal(prepared.state, "queued");
 			assert.deepEqual(prepared.checkpoint, { stage: "complete" });
 			const file = m.runtime.view().sessionFile;
 			await m.runtime.close();
 			reopened = await createRuntime({ ...m.config, reopenSessionFile: file });
 			let port = reopened.jobs(options);
-			const restored = await port.receipt(admitted.id, () => {});
+			const restored = await port.receipt(admitted.id);
 			assert.equal(restored.state, "queued");
 			assert.deepEqual(restored.checkpoint, { stage: "complete" });
-			const done = await port.wait(admitted.id, () => {});
+			const done = await port.wait(admitted.id);
 			assert.equal(done.state, "done", JSON.stringify(done));
 			assert.deepEqual(done.result, { observed: 1 });
 			assert.equal(Object.isFrozen(done), true);
 			await reopened.close();
 			reopened = await createRuntime({ ...m.config, reopenSessionFile: file });
 			port = reopened.jobs(options);
-			assert.deepEqual(await port.receipt(admitted.id, () => {}), done);
+			assert.deepEqual(await port.receipt(admitted.id), done);
 			assert.equal(m.f.requests.length, 1);
 			assert.equal(preparations, 1);
 			await assert.rejects(
-				reopened.jobs({ ...options, namespace: "foreign" }).receipt(admitted.id, () => {}),
+				reopened.jobs({ ...options, namespace: "foreign" }).receipt(admitted.id),
 				/unknown|missing/i,
 			);
 		} finally {
@@ -237,12 +237,12 @@ test(
 				ref = m.runtime.view().conversations[0]!;
 			const admitted = await port.start(
 				{ requestId: "late", actorId: "human", target: ref, definition: "revocation", payload: {} },
-				() => {},
+				
 			);
 			await reached(entered.promise);
 			allowed = false;
 			release.resolve();
-			const settled = await port.wait(admitted.id, () => {});
+			const settled = await port.wait(admitted.id);
 			assert.equal(settled.state, "unknown");
 			assert.equal(m.f.requests.length, 0);
 			assert.equal(m.runtime.view().phase, "ready");

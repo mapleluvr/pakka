@@ -1,4 +1,12 @@
-import type { Runtime, ConversationRef, HostOptions, ToolInvocationScope } from "@pakka/agent";
+import {
+	composeAuthority,
+	createAuthority,
+	verifyAuthority,
+	type Runtime,
+	type ConversationRef,
+	type HostOptions,
+	type ToolInvocationScope,
+} from "@pakka/agent";
 import type { Mas, MasClient } from "@pakka/mas";
 import { MemoError } from "./contracts.ts";
 import { createMemoTools } from "./agent.ts";
@@ -47,16 +55,11 @@ export async function createMasResearchDriver(options: {
 		check,
 		async idle(authority) {
 			check();
-			authority();
-			const state = await runtime.previewConversation(
-				target,
-				() => {
-					check();
-					authority();
-				},
-				{ limit: 1, maxBytes: 16384 },
-			);
-			authority();
+			verifyAuthority(authority);
+			const state = await runtime
+				.withAuthority(composeAuthority(createAuthority(check), authority))
+				.previewConversation(target, { limit: 1, maxBytes: 16384 });
+			verifyAuthority(authority);
 			return !state.live.busy;
 		},
 		checkInvocation(scope) {
@@ -69,36 +72,36 @@ export async function createMasResearchDriver(options: {
 		},
 		async send(input, authority) {
 			check();
-			authority();
+			verifyAuthority(authority);
 			const value = await client.withAuthority(authority).send(target, { ...input, mode: "followUp" });
-			authority();
+			verifyAuthority(authority);
 			return frozen({ id: value.id, state: value.status });
 		},
 		async lookup(input, authority) {
 			check();
-			authority();
+			verifyAuthority(authority);
 			const value = await client.withAuthority(authority).lookup(target, { ...input, mode: "followUp" });
-			authority();
+			verifyAuthority(authority);
 			return value ? frozen({ id: value.id, state: value.status }) : null;
 		},
 		async observe(receiptId, authority) {
 			check();
-			authority();
+			verifyAuthority(authority);
 			const value = await client.withAuthority(authority).receipt(receiptId);
-			authority();
+			verifyAuthority(authority);
 			return frozen({ id: value.id, state: value.status });
 		},
 		async cancel(requestId, authority) {
 			id(requestId);
 			check();
-			authority();
+			verifyAuthority(authority);
 			let original = routeCancels.get(routeKey);
 			if (original?.requestId !== requestId) {
 				const attempt = { requestId, settled: Promise.resolve() };
 				attempt.settled = Promise.resolve()
 					.then(async () => {
 						check();
-						authority();
+						verifyAuthority(authority);
 						await client.withAuthority(authority).abort(target);
 					})
 					.catch((error) => {
@@ -109,7 +112,7 @@ export async function createMasResearchDriver(options: {
 				original = attempt;
 			}
 			await original.settled;
-			authority();
+			verifyAuthority(authority);
 		},
 	} satisfies ResearchDriver);
 }
@@ -147,7 +150,7 @@ export function createPatchouliTools(resolve: (scope: ToolInvocationScope) => Pa
 				committed = true;
 				if (revoked || signal?.aborted)
 					throw new MemoError("unknown", "Research tools revoked after completion");
-				service.publicationCheck(result)();
+				await service.publicationCheck(result)();
 				return JSON.stringify({ status: "ok", value: result });
 			} catch (error) {
 				return JSON.stringify(

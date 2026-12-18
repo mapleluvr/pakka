@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
+import { createAuthority } from "@pakka/agent";
 import { createMas } from "../src/index.ts";
 import { runtimeFixture } from "../../agent/test/runtime-fixture.ts";
 import { deferred } from "../../agent/test/fixture.ts";
@@ -24,17 +25,15 @@ test("M4: composed authority is rechecked at admission commit and cannot remove 
 		const base = mas.connect({ principal: "a", source: a!.ref, grants: ["send"] });
 		assert.equal(typeof Reflect.get(base, "authorize"), "function", "Missing pure grant authorization");
 		assert.equal(typeof Reflect.get(base, "withAuthority"), "function", "Missing composed effect gate");
-		const extended = base as typeof base & {
-			authorize(action: "send" | "spawn"): void;
-			withAuthority(check: () => void): typeof base;
-		};
-		extended.authorize("send");
-		assert.throws(() => extended.authorize("spawn"), /grant/);
+		base.authorize("send");
+		assert.throws(() => base.authorize("spawn"), /grant/);
 		assert.equal(m.f.requests.length, 0);
 		let enabled = true;
-		const bound = extended.withAuthority(() => {
-			if (!enabled) throw new Error("Contribution revoked");
-		});
+		const bound = base.withAuthority(
+			createAuthority(() => {
+				if (!enabled) throw new Error("Contribution revoked");
+			}),
+		);
 		mas.setAdmission(async () => {
 			entered.resolve();
 			await release.promise;
@@ -47,7 +46,7 @@ test("M4: composed authority is rechecked at admission commit and cannot remove 
 		await assert.rejects(operation, /revoked/);
 		assert.equal(m.f.requests.length, 0);
 		mas.revoke("a");
-		assert.throws(() => extended.withAuthority(() => {}), /revoked/);
+		assert.throws(() => base.withAuthority(createAuthority()), /revoked/);
 	} finally {
 		release.resolve();
 		await m.close();

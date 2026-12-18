@@ -1,3 +1,4 @@
+import { createAuthority } from "@pakka/agent";
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { runtimeFixture } from "../../agent/test/runtime-fixture.ts";
@@ -77,8 +78,8 @@ test("report notifications: saved H report reaches J by exact MAS identity and l
 		let sends = 0;
 		const lostSender = {
 			...originalSender,
-			withAuthority(check: () => void) {
-				const bound = originalSender.withAuthority(check);
+			withAuthority(authority: Parameters<typeof originalSender.withAuthority>[0]) {
+				const bound = originalSender.withAuthority(authority);
 				return {
 					...bound,
 					async send(...args: Parameters<typeof bound.send>) {
@@ -94,7 +95,7 @@ test("report notifications: saved H report reaches J by exact MAS identity and l
 			namespace: "report-outbox",
 			tickets: manager,
 			routes: [{ handlerId: "J", target: Jref, client: lostSender }],
-			check() {},
+			authority: createAuthority(),
 		});
 		await assert.rejects(
 			notifier.notify({
@@ -148,7 +149,7 @@ test("report notifications: saved H report reaches J by exact MAS identity and l
 					client: restoredMas.connect({ principal: "operator", source: null, grants: ["send", "observe"] }),
 				},
 			],
-			check() {},
+			authority: createAuthority(),
 		});
 		assert.equal(m.f.requests.length, 1, "construction/reopen must not send or execute");
 		const reconciled = await restored.reconcile(input.requestId);
@@ -217,8 +218,8 @@ test("report notifications: unconfirmed unsent checkpoint stays unknown and neve
 		let attempts = 0;
 		const offline = {
 			...client,
-			withAuthority(check: () => void) {
-				const bound = client.withAuthority(check);
+			withAuthority(authority: Parameters<typeof client.withAuthority>[0]) {
+				const bound = client.withAuthority(authority);
 				return {
 					...bound,
 					async send() {
@@ -233,7 +234,7 @@ test("report notifications: unconfirmed unsent checkpoint stays unknown and neve
 			namespace: "unknown-outbox",
 			tickets,
 			routes: [{ handlerId: "J", target, client: offline }],
-			check() {},
+			authority: createAuthority(),
 		};
 		const notifier = await adapters.createMasReportNotifier(options);
 		const input = {

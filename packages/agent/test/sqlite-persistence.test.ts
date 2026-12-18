@@ -22,7 +22,7 @@ test("new runtime uses SQLite and reopens the exact committed native records", a
 		await seed(root, "SQLITE-SOURCE");
 		await m.runtime
 			.store({ namespace: "sqlite-contract", maxBytes: 4096 })
-			.compareAndSet(0, { result: "committed", attemptId: "attempt-1" }, () => {});
+			.compareAndSet(0, { result: "committed", attemptId: "attempt-1" });
 		const file = m.runtime.view().sessionFile;
 		assert.equal(basename(file), "main.sqlite");
 		assert.equal((await readFile(file)).subarray(0, 16).toString(), "SQLite format 3\0");
@@ -125,7 +125,7 @@ test("backend description mismatch rejects reopen without changing committed byt
 	try {
 		await m.runtime
 			.store({ namespace: "preserve", maxBytes: 1024 })
-			.compareAndSet(0, { known: true }, () => {});
+			.compareAndSet(0, { known: true });
 		const file = m.runtime.view().sessionFile;
 		await m.runtime.close();
 		const bytes = await readFile(file);

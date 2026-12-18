@@ -1,3 +1,4 @@
+import { createAuthority } from "@pakka/agent";
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -5,7 +6,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { DatabaseSync } from "node:sqlite";
 import { openMemo, type MemoService } from "../src/index.ts";
-const actor = { id: "owner", check() {} };
+const actor = { id: "owner", authority: createAuthority() };
 const write = {
 	libraryId: "work",
 	requestId: "first",
@@ -79,7 +80,7 @@ test("query-bound cursors survive reopen but reject tampering and actor substitu
 	});
 	await f.client.grant({ libraryId: "work", actorId: "guest", role: "reader", requestId: "grant" });
 	await assert.rejects(
-		f.service.connect({ id: "guest", check() {} }).list({ libraryId: "work", cursor: first.cursor! }),
+		f.service.connect({ id: "guest", authority: createAuthority() }).list({ libraryId: "work", cursor: first.cursor! }),
 		{ code: "invalid" },
 	);
 });

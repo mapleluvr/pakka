@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { readFile } from "node:fs/promises";
 import { readStorageText } from "./native-storage.ts";
-import { createRuntime } from "../src/index.ts";
+import { createRuntime, createAuthority } from "../src/index.ts";
 import { runtimeFixture, runtimeLimits } from "./runtime-fixture.ts";
 
 async function catalog(runtime: Awaited<ReturnType<typeof createRuntime>>) {
@@ -34,12 +34,12 @@ test("M2: configuration and membership are atomic; rejected batch has no partial
 	try {
 		const c = await catalog(m.runtime);
 		await assert.rejects(
-			c.enroll(
+			c.withAuthority(createAuthority(allow)).enroll(
 				[
 					{ key: "a", data: { owner: "admin" } },
 					{ key: "b", profile: "missing", data: {} },
 				],
-				allow,
+				
 			),
 			/profile/,
 		);
@@ -47,12 +47,12 @@ test("M2: configuration and membership are atomic; rejected batch has no partial
 		assert.equal(m.runtime.view().conversations.length, 1);
 		const file = m.runtime.view().sessionFile,
 			beforeWal = await readFile(file + "-wal");
-		const members = await c.enroll(
+		const members = await c.withAuthority(createAuthority(allow)).enroll(
 			[
 				{ key: "a", data: { owner: "admin" } },
 				{ key: "b", data: { owner: "a" } },
 			],
-			allow,
+			
 		);
 		assert.equal(members.length, 2);
 		assert.ok(Object.isFrozen(members[0]!.ref));
@@ -81,15 +81,15 @@ test("M2: native admission shares fingerprint commit, retries conflict and reope
 	let reopened: Awaited<ReturnType<typeof createRuntime>> | undefined;
 	try {
 		const c = await catalog(m.runtime);
-		const [a, b] = await c.enroll(
+		const [a, b] = await c.withAuthority(createAuthority(allow)).enroll(
 			[
 				{ key: "a", data: {} },
 				{ key: "b", data: {} },
 			],
-			allow,
+			
 		);
 		for (const member of [a!, b!])
-			await c.update(member.key, { phase: "active" }, (await c.snapshot()).version, allow);
+			await c.withAuthority(createAuthority(allow)).update(member.key, { phase: "active" }, (await c.snapshot()).version);
 		const spec = {
 			requestId: "r1",
 			principal: "a",
@@ -98,18 +98,18 @@ test("M2: native admission shares fingerprint commit, retries conflict and reope
 			text: "M2-DELIVERY",
 			mode: "prompt" as const,
 		};
-		const first = await c.deliver(spec, allow);
+		const first = await c.withAuthority(createAuthority(allow)).deliver(spec);
 		assert.ok(["placed", "done"].includes(first.status));
-		const retry = await c.deliver(spec, allow);
+		const retry = await c.withAuthority(createAuthority(allow)).deliver(spec);
 		assert.equal(first.id, retry.id);
-		await assert.rejects(c.deliver({ ...spec, text: "CONFLICT" }, allow), /conflict/);
-		const settled = await c.wait(first.id, allow);
+		await assert.rejects(c.withAuthority(createAuthority(allow)).deliver({ ...spec, text: "CONFLICT" }), /conflict/);
+		const settled = await c.withAuthority(createAuthority(allow)).wait(first.id);
 		assert.equal(settled.status, "done");
 		assert.equal(m.f.requests.length, 1);
 		await m.runtime.close();
 		reopened = await createRuntime({ ...m.config, reopenSessionFile: m.runtime.view().sessionFile });
 		const restored = await catalog(reopened);
-		assert.equal((await restored.deliver(spec, allow)).id, first.id);
+		assert.equal((await restored.withAuthority(createAuthority(allow)).deliver(spec)).id, first.id);
 		assert.equal(m.f.requests.length, 1);
 	} finally {
 		await reopened?.close();
@@ -123,17 +123,17 @@ test("M2: late revoked guard, forged reference and unproven task ownership rejec
 		const c = await catalog(m.runtime);
 		let count = 0;
 		await assert.rejects(
-			c.enroll([{ key: "revoked", data: {} }], () => {
+			c.withAuthority(createAuthority(() => {
 				if (++count >= 2) throw new Error("revoked");
-			}),
+			})).enroll([{ key: "revoked", data: {} }]),
 			/revoked/,
 		);
 		assert.equal((await c.snapshot()).members.length, 0);
-		await assert.rejects(c.enroll([{ key: "temp", lifetime: "task-bound", data: {} }], allow), /invocation/);
-		const [b] = await c.enroll([{ key: "b", data: {} }], allow);
-		await c.update("b", { phase: "active" }, (await c.snapshot()).version, allow);
+		await assert.rejects(c.withAuthority(createAuthority(allow)).enroll([{ key: "temp", lifetime: "task-bound", data: {} }]), /invocation/);
+		const [b] = await c.withAuthority(createAuthority(allow)).enroll([{ key: "b", data: {} }]);
+		await c.withAuthority(createAuthority(allow)).update("b", { phase: "active" }, (await c.snapshot()).version);
 		await assert.rejects(
-			c.deliver(
+			c.withAuthority(createAuthority(allow)).deliver(
 				{
 					requestId: "fake",
 					principal: "admin",
@@ -142,7 +142,7 @@ test("M2: late revoked guard, forged reference and unproven task ownership rejec
 					text: "unauthorized",
 					mode: "prompt",
 				},
-				allow,
+				
 			),
 			/reference/,
 		);

@@ -3,6 +3,7 @@ import { strict as assert } from "node:assert";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createAuthority } from "@pakka/agent";
 
 async function fixture(t: import("node:test").TestContext) {
 	const mod = await import(new URL("../src/index.ts", import.meta.url).href);
@@ -14,7 +15,7 @@ async function fixture(t: import("node:test").TestContext) {
 		service.close();
 		await rm(directory, { recursive: true, force: true });
 	});
-	const owner = { id: "owner", check() {} };
+	const owner = { id: "owner", authority: createAuthority() };
 	service.createLibrary({ id: "work", title: "Work", ownerId: owner.id });
 	return {
 		file,
@@ -102,7 +103,7 @@ test("library roles filter directory/search/history, deny identity spoofing and 
 		markdown: "secret canary",
 	});
 	await manager.grant({ libraryId: "work", requestId: "reader", actorId: "guest", role: "reader" });
-	const guest = f.service.connect({ id: "guest", check() {} });
+	const guest = f.service.connect({ id: "guest", authority: createAuthority() });
 	await manager.write(create);
 	assert.deepEqual(
 		(await guest.libraries()).items.map((r: { id: string }) => r.id),
@@ -133,24 +134,26 @@ test("write receipt survives publication revocation without reporting a definite
 		revoked = false;
 	const client = f.service.connect({
 		id: "owner",
-		check() {
+		authority: createAuthority(() => {
 			if (revoked) throw Error("revoked");
 			checks++;
-		},
+		}),
 	});
 	// Another reader sees only committed state; revoke as soon as the write is visible.
 	const { DatabaseSync } = await import("node:sqlite");
 	const reader = new DatabaseSync(f.file, { readOnly: true });
 	try {
-		const scoped = client.withAuthority(() => {
-			const row = reader
-				.prepare("SELECT count(*) AS n FROM receipts WHERE actor_id='owner' AND request_id='original'")
-				.get();
-			if (Number(row?.n) > 0) {
-				revoked = true;
-				throw Error("revoked after commit");
-			}
-		});
+		const scoped = client.withAuthority(
+			createAuthority(() => {
+				const row = reader
+					.prepare("SELECT count(*) AS n FROM receipts WHERE actor_id='owner' AND request_id='original'")
+					.get();
+				if (Number(row?.n) > 0) {
+					revoked = true;
+					throw Error("revoked after commit");
+				}
+			}),
+		);
 		await assert.rejects(scoped.write(create), { code: "unknown" });
 		assert.ok(checks > 0);
 		assert.equal((await f.service.connect(f.owner).lookup("original")).revision, 1);
@@ -219,7 +222,7 @@ test("Markdown export/import preserves identity and detects stale edited exports
 	assert.equal(imported.revision, 2);
 	await assert.rejects(client.importMarkdown({ requestId: "stale-import", document }), { code: "conflict" });
 	await client.grant({ libraryId: "work", requestId: "grant-editor", actorId: "editor", role: "editor" });
-	const editor = f.service.connect({ id: "editor", check() {} });
+	const editor = f.service.connect({ id: "editor", authority: createAuthority() });
 	await assert.rejects(
 		editor.remove({ libraryId: "work", pageId: first.pageId, baseRevision: 2, requestId: "remove" }),
 		{ code: "denied" },

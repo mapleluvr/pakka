@@ -64,22 +64,25 @@ async function setup(options: { failAfterEffect?: boolean; pauseStart?: boolean 
 			store: (configuration: RuntimeStoreOptions) => {
 				const actual = m.runtime.store(configuration);
 				if (configuration.namespace !== "approval.calls" || !options.pauseStart) return actual;
-				return Object.freeze({
-					snapshot: actual.snapshot,
-					compareAndSet: async (...args: Parameters<typeof actual.compareAndSet>) => {
-						const saved = await actual.compareAndSet(...args);
-						if (
-							Array.isArray(args[1].rows) &&
-							args[1].rows.some(
-								(row) => row && typeof row === "object" && !Array.isArray(row) && row.state === "running",
-							)
-						) {
-							began = true;
-							await gate;
-						}
-						return saved;
-					},
-				});
+				const wrap = (inner: typeof actual): typeof actual =>
+					Object.freeze({
+						withAuthority: (authority: Parameters<typeof actual.withAuthority>[0]) => wrap(inner.withAuthority(authority)),
+						snapshot: inner.snapshot,
+						compareAndSet: async (...args: Parameters<typeof inner.compareAndSet>) => {
+							const saved = await inner.compareAndSet(...args);
+							if (
+								Array.isArray(args[1].rows) &&
+								args[1].rows.some(
+									(row) => row && typeof row === "object" && !Array.isArray(row) && row.state === "running",
+								)
+							) {
+								began = true;
+								await gate;
+							}
+							return saved;
+						},
+					});
+				return wrap(actual);
 			},
 		});
 		approvals = await createPocketApprovals({
@@ -158,7 +161,7 @@ for (const allow of [true, false])
 					f.approvals.bind(f.owner).decide(f.target, { id: pending.id, allow: !allow }),
 					/conflict|denied/i,
 				);
-				const native = await f.m.runtime.readConversation(f.target, () => {});
+				const native = await f.m.runtime.readConversation(f.target);
 				assert.ok(
 					native.entries.some((row) =>
 						row.messages.some(

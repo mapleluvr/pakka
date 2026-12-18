@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, realpath, readdir, readFile, writeFile, rename, unlink, link, mkdir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { execFile } from "node:child_process";
-import type { ConversationRef, JsonObject, Runtime } from "@pakka/agent";
+import { createAuthority, type ConversationRef, type JsonObject, type Runtime } from "@pakka/agent";
 import type { PocketAuthority, PocketPeople, PocketPermission } from "./pocket-people.ts";
 
 export interface PocketFileRoot {
@@ -451,7 +451,7 @@ export async function createPocketFiles(options: PocketFilesOptions): Promise<Po
 				})),
 			};
 			try {
-				await store.compareAndSet(current.version, data, check);
+				await store.withAuthority(createAuthority(check)).compareAndSet(current.version, data);
 				return;
 			} catch (error) {
 				if ((await snapshot()).version <= current.version) throw error;
@@ -663,7 +663,7 @@ export async function createPocketFiles(options: PocketFilesOptions): Promise<Po
 				for (const id of ids) {
 					const target = runtime.view().conversations.find((r) => r.conversationId === id);
 					if (!target) return deny();
-					const view = await runtime.readConversation(target, () => changing(ref, root, true));
+					const view = await runtime.withAuthority(createAuthority(() => changing(ref, root, true))).readConversation(target);
 					if (view.live.busy) return conflict();
 				}
 				changing(ref, root, true);

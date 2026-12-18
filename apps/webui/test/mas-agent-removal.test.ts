@@ -107,7 +107,7 @@ test(
 			assert.deepEqual(members.find((row) => row.key === "kept-child")!.ref, child.ref);
 			assert.equal(app.runtime.view().budget.primaryAttempts, spent);
 			const catalog = app.runtime.catalog({ namespace: "fixed.profiles", maxDeliveries: 16, maxPending: 4 }),
-				receipt = await catalog.receipt(first.id, () => {});
+				receipt = await catalog.receipt(first.id);
 			assert.equal(receipt.status, "done");
 			assert.equal(receipt.entryId, first.entryId);
 			const reader = mas!.connect({ principal: ownerId, source: null, grants: ["send", "observe"] });
@@ -122,7 +122,7 @@ test(
 			assert.equal(m.f.requests.length, 3);
 			assert.equal(JSON.stringify(m.f.requests.at(-1)!.tools ?? []).includes("mas_spawn"), false);
 			assert.match(
-				JSON.stringify((await app.runtime.readConversation(restored, () => {})).entries),
+				JSON.stringify((await app.runtime.readConversation(restored)).entries),
 				/kept-child/,
 			);
 			assert.deepEqual(m.f.errors, []);

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { join } from "node:path";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import { runtimeFixture } from "./runtime-fixture.ts";
-import { createHistorianSession, type HistoricalPlan } from "../src/index.ts";
+import { createHistorianSession, type HistoricalPlan, createAuthority } from "../src/index.ts";
 import { blockSqliteWrites } from "./native-storage.ts";
 
 test("native Historian setup failure releases its request closure while the shared Session remains open", async () => {
@@ -53,7 +53,7 @@ test("native Historian setup failure releases its request closure while the shar
 			expectedVersion: 0,
 			records: [{ text: "fixed" }],
 		});
-		const ref = (await m.runtime.artifactHistory(source, "source", () => {}).page()).items[0]!.ref;
+		const ref = (await m.runtime.artifactHistory(source, "source").page()).items[0]!.ref;
 		const work = m.runtime.historicalWork({
 			namespace: "cleanup-review",
 			session: native,
@@ -83,7 +83,7 @@ test("native Historian setup failure releases its request closure while the shar
 			},
 		});
 		async function execute(id: string, blocked: boolean) {
-			await work.prepare(plan(id), () => {});
+			await work.prepare(plan(id));
 			// The per-job validator must become collectible without closing the shared Session.
 			const marker = { id, bytes: new Uint8Array(1024 * 1024) },
 				weak = new WeakRef(marker);
@@ -93,8 +93,8 @@ test("native Historian setup failure releases its request closure while the shar
 			};
 			const unblock = blocked ? blockSqliteWrites(join(storageDir, "main.sqlite")) : () => {};
 			try {
-				if (blocked) await assert.rejects(work.run(id, () => {}, validate));
-				else assert.equal((await work.run(id, () => {}, validate)).status, "completed");
+				if (blocked) await assert.rejects(work.withAuthority(createAuthority(validate)).run(id, () => {}));
+				else assert.equal((await work.withAuthority(createAuthority(validate)).run(id, () => {})).status, "completed");
 			} finally {
 				unblock();
 			}

@@ -51,7 +51,7 @@ test("WebUI people: malformed nested persisted identity seals the service withou
 		await store.compareAndSet(
 			before.version,
 			{ ...before.data, sessions: [{ personId: "forged" }] },
-			() => {},
+			
 		);
 		const corrupted = await store.snapshot();
 		await assert.rejects(people.authenticate(original.token), /Invalid persisted/);

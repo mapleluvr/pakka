@@ -72,7 +72,7 @@ test("local product reads native instructions and resource indexes without loadi
 		});
 		const [member] = await catalog.enroll(
 			[{ key: "reader", profile: "default", data: { phase: "active" } }],
-			() => {},
+			
 		);
 		assert.ok(member);
 		const host = await app.runtime.conversation(member.ref);
@@ -97,7 +97,7 @@ test("local product reads native instructions and resource indexes without loadi
 		assert.doesNotMatch(first, /BODY-NOT-AUTO-LOADED|CURRENT-CHILD-INSTRUCTION-SENTINEL/);
 		await assert.rejects(access(sentinel), { code: "ENOENT" });
 		assert.equal(await readFile(join(p.agentDir, "settings.json"), "utf8"), settings);
-		const configured = await catalog.configureAgent(member.ref, { cwd: child }, () => {});
+		const configured = await catalog.configureAgent(member.ref, { cwd: child });
 		const current = await app.runtime.conversation(configured.ref);
 		await current
 			.connect("configured-operator", ["input.submit"])

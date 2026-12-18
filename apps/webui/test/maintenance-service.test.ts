@@ -98,7 +98,7 @@ test("records-only restored work rejects absent/wrong fingerprints and retains t
 				append: [],
 				work: [{ key: "run", state: "planned" }],
 			},
-			() => {},
+			
 		);
 		await m.app.close();
 		const backup = join(m.f.root, "pending-backup");

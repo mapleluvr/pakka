@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
-import { createRuntime } from "../src/index.ts";
+import { createRuntime, createAuthority } from "../src/index.ts";
 import { runtimeFixture } from "./runtime-fixture.ts";
 import { blockSqliteWrites } from "./native-storage.ts";
 
@@ -21,23 +21,23 @@ test("records: atomic heads, history and original receipts survive reopen withou
 			writes: [{ key: "ticket-a", data: { title: "Original", revision: 1 } }],
 			append: [{ stream: "events-a", data: { kind: "created", revision: 1 } }],
 		};
-		const receipt = await store.commit(input, check);
+		const receipt = await store.withAuthority(createAuthority(check)).commit(input);
 		assert.equal(receipt.sequence, 1);
-		assert.equal((await store.get("ticket-a", check)).version, 1);
-		assert.deepEqual(await store.commit(input, check), receipt);
+		assert.equal((await store.withAuthority(createAuthority(check)).get("ticket-a")).version, 1);
+		assert.deepEqual(await store.withAuthority(createAuthority(check)).commit(input), receipt);
 		await assert.rejects(
-			store.commit({ ...input, writes: [{ key: "ticket-a", data: { title: "Forged" } }] }, check),
+			store.withAuthority(createAuthority(check)).commit({ ...input, writes: [{ key: "ticket-a", data: { title: "Forged" } }] }),
 			/identity|conflict/i,
 		);
-		await assert.rejects(store.commit({ ...input, requestId: "stale" }, check), /version|conflict/i);
-		assert.equal((await store.page({ stream: "events-a", limit: 10 }, check)).items.length, 1);
+		await assert.rejects(store.withAuthority(createAuthority(check)).commit({ ...input, requestId: "stale" }), /version|conflict/i);
+		assert.equal((await store.withAuthority(createAuthority(check)).page({ stream: "events-a", limit: 10 })).items.length, 1);
 		const sessionFile = m.runtime.view().sessionFile;
 		await m.runtime.close();
 		reopened = await createRuntime({ ...m.config, reopenSessionFile: sessionFile });
 		const after = records(reopened);
-		assert.deepEqual(await after.receipt("create", check), receipt);
-		assert.deepEqual(await after.commit(input, check), receipt);
-		assert.deepEqual((await after.get("ticket-a", check)).data, { title: "Original", revision: 1 });
+		assert.deepEqual(await after.withAuthority(createAuthority(check)).receipt("create"), receipt);
+		assert.deepEqual(await after.withAuthority(createAuthority(check)).commit(input), receipt);
+		assert.deepEqual((await after.withAuthority(createAuthority(check)).get("ticket-a")).data, { title: "Original", revision: 1 });
 		assert.equal(m.f.requests.length, 0);
 	} finally {
 		await reopened?.close();
@@ -50,23 +50,23 @@ test("records: finite pages traverse growing history and bind cursors to the ori
 	try {
 		const store = records(m.runtime);
 		for (let i = 0; i < 140; i++)
-			await store.commit(
+			await store.withAuthority(createAuthority(check)).commit(
 				{
 					requestId: `write-${i}`,
 					reads: [],
 					writes: [],
 					append: [{ stream: "history", data: { n: i, text: "x".repeat(1100) } }],
 				},
-				check,
+				
 			);
-		let page = await store.page({ stream: "history", limit: 20, maxBytes: 4096 }, check);
+		let page = await store.withAuthority(createAuthority(check)).page({ stream: "history", limit: 20, maxBytes: 4096 });
 		assert.ok(page.items.length > 0 && page.items.length < 20);
 		assert.ok(Buffer.byteLength(JSON.stringify(page)) < 4096);
 		assert.ok(page.cursor);
-		await assert.rejects(store.page({ stream: "other", cursor: page.cursor!, limit: 20 }, check), /cursor/i);
+		await assert.rejects(store.withAuthority(createAuthority(check)).page({ stream: "other", cursor: page.cursor!, limit: 20 }), /cursor/i);
 		const seen = page.items.map((r) => r.data.n);
 		while (page.cursor) {
-			page = await store.page({ stream: "history", cursor: page.cursor, limit: 20, maxBytes: 4096 }, check);
+			page = await store.withAuthority(createAuthority(check)).page({ stream: "history", cursor: page.cursor, limit: 20, maxBytes: 4096 });
 			seen.push(...page.items.map((r) => r.data.n));
 		}
 		assert.deepEqual(
@@ -76,8 +76,8 @@ test("records: finite pages traverse growing history and bind cursors to the ori
 		const denied = () => {
 			throw Error("revoked");
 		};
-		await assert.rejects(store.page({ stream: "history" }, denied), /revoked/);
-		await assert.rejects(store.get("missing", denied), /revoked/);
+		await assert.rejects(store.withAuthority(createAuthority(denied)).page({ stream: "history" }), /revoked/);
+		await assert.rejects(store.withAuthority(createAuthority(denied)).get("missing"), /revoked/);
 	} finally {
 		await m.close();
 	}
@@ -87,17 +87,17 @@ test("records: a rejected second record or revoked commit cannot partially mutat
 	const m = await runtimeFixture();
 	try {
 		const store = records(m.runtime);
-		await store.commit(
+		await store.withAuthority(createAuthority(check)).commit(
 			{
 				requestId: "one",
 				reads: [{ key: "b", version: 0 }],
 				writes: [{ key: "b", data: { value: 1 } }],
 				append: [],
 			},
-			check,
+			
 		);
 		await assert.rejects(
-			store.commit(
+			store.withAuthority(createAuthority(check)).commit(
 				{
 					requestId: "bad",
 					reads: [
@@ -110,28 +110,28 @@ test("records: a rejected second record or revoked commit cannot partially mutat
 					],
 					append: [{ stream: "audit", data: { value: 2 } }],
 				},
-				check,
+				
 			),
 			/version|conflict/i,
 		);
-		assert.equal((await store.get("a", check)).data, null);
-		assert.equal((await store.page({ stream: "audit" }, check)).items.length, 0);
-		assert.equal(await store.receipt("bad", check), null);
+		assert.equal((await store.withAuthority(createAuthority(check)).get("a")).data, null);
+		assert.equal((await store.withAuthority(createAuthority(check)).page({ stream: "audit" })).items.length, 0);
+		assert.equal(await store.withAuthority(createAuthority(check)).receipt("bad"), null);
 		await assert.rejects(
-			store.commit(
+			store.withAuthority(createAuthority(() => {
+					throw Error("revoked");
+				})).commit(
 				{
 					requestId: "denied",
 					reads: [{ key: "a", version: 0 }],
 					writes: [{ key: "a", data: { value: 3 } }],
 					append: [],
 				},
-				() => {
-					throw Error("revoked");
-				},
+				
 			),
 			{ name: "RecordsRequestRefusedError", code: "denied" },
 		);
-		assert.equal((await store.get("a", check)).data, null);
+		assert.equal((await store.withAuthority(createAuthority(check)).get("a")).data, null);
 	} finally {
 		await m.close();
 	}
@@ -144,14 +144,14 @@ test("records: a real SQLite write fault never publishes a successful receipt", 
 		const lock = blockSqliteWrites(m.runtime.view().sessionFile);
 		try {
 			await assert.rejects(
-				store.commit(
+				store.withAuthority(createAuthority(check)).commit(
 					{
 						requestId: "locked",
 						reads: [{ key: "a", version: 0 }],
 						writes: [{ key: "a", data: { value: 1 } }],
 						append: [],
 					},
-					check,
+					
 				),
 			);
 		} finally {

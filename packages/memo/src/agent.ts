@@ -1,4 +1,4 @@
-import type { HostOptions, Runtime, ConversationRef, ToolInvocationScope } from "@pakka/agent";
+import { createAuthority, type HostOptions, type Runtime, type ConversationRef, type ToolInvocationScope } from "@pakka/agent";
 import { MemoError, type MemoActor, type MemoService, type MemoClient } from "./contracts.ts";
 import { shape, string, id, integer, references, reference, frozen, invalid } from "./validation.ts";
 type Tool = NonNullable<HostOptions["tools"]>[number];
@@ -11,7 +11,9 @@ export interface MemoInvocationBinding {
 export function bindMemoInvocation(binding: MemoInvocationBinding, scope: ToolInvocationScope): MemoClient {
 	const source = structuredClone(binding.source),
 		catalog = binding.runtime.catalog({ namespace: "memo.invocations", maxDeliveries: 1, maxPending: 1 });
-	return binding.service.connect(binding.actor).withAuthority(() => catalog.checkInvocation(source, scope));
+	return binding.service
+		.connect(binding.actor)
+		.withAuthority(createAuthority(() => catalog.checkInvocation(source, scope)));
 }
 const identity = { type: "string", minLength: 1, maxLength: 160 };
 const text = { type: "string" };
@@ -229,7 +231,7 @@ export function createMemoTools(options: {
 				const operation = Promise.resolve().then(async () => {
 					const resolved = await resolve(scope);
 					check();
-					const client = resolved.withAuthority(check),
+					const client = resolved.withAuthority(createAuthority({ signal, verify: check })),
 						value = await execute(client, name, input);
 					const verify =
 						name === "memo_read" || name === "memo_search" ? client.publicationCheck(value) : undefined;
@@ -245,7 +247,7 @@ export function createMemoTools(options: {
 						"Memo response could not be published; reconcile the original request",
 					);
 				}
-				result.verify?.();
+				await result.verify?.();
 				return JSON.stringify({ status: "ok", value: result.value });
 			} catch (error) {
 				return JSON.stringify(

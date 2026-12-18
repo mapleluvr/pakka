@@ -78,7 +78,7 @@ test(
 				async () => {
 					const native = await f.m.runtime
 						.jobs({ namespace: namespace + ".jobs", maxJobs: 16, maxBytes: 1048576 })
-						.receipt(row.jobId!, () => {});
+						.receipt(row.jobId!);
 					assert.equal(native.state, "queued");
 					assert.equal(native.checkpoint.waits, 1);
 				},
@@ -121,7 +121,7 @@ test(
 				async () => {
 					const actual = await f.m.runtime
 						.jobs({ namespace: namespace + ".jobs", maxJobs: 16, maxBytes: 1048576 })
-						.receipt(row.jobId!, () => {});
+						.receipt(row.jobId!);
 					assert.equal(actual.state, "queued");
 					assert.equal(actual.checkpoint.completed, 0);
 					assert.equal(actual.checkpoint.nextDueAt, input.dueAt);

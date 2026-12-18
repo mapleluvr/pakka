@@ -1,4 +1,5 @@
 import type {
+	Authority,
 	CatalogOptions,
 	ConversationRef,
 	DeliveryReceipt,
@@ -80,11 +81,13 @@ export type MasConfigurationRequest = Omit<CatalogConfigurationRequest, "princip
 export interface MasClient {
 	/** Serializable identity is descriptive only; the bound closures carry authority. */
 	readonly identity: { readonly principal: string; readonly source: ConversationRef | null };
+	/** Aborted immediately when this principal is revoked or a bound authority signal aborts. */
+	readonly signal: AbortSignal;
 	inbox(): Promise<readonly DeliveryReceipt[]>;
 	/** Check an already-held grant without effects; this never grants new authority. */
 	authorize(action: MasGrant): void;
 	/** Narrow an existing lease; original checks survive every further binding. */
-	withAuthority(check: () => void): MasClient;
+	withAuthority(authority: Authority): MasClient;
 	discover(): readonly Member[];
 	inspect(ref: ConversationRef): Promise<Member>;
 	send(target: ConversationRef, input: SendSpec): Promise<DeliveryReceipt>;
@@ -127,16 +130,17 @@ export interface MasOptions extends CatalogOptions {
 }
 /** Trusted composition root; do not expose connect/revoke/activation to business tools. */
 export interface Mas {
+	withAuthority(authority: Authority): Mas;
 	bootstrap(members: readonly MemberSpec[]): Promise<MasView>;
 	activate(): Promise<MasView>;
 	view(): Promise<MasView>;
 	/** Trusted read port, separate from model-side observe grants. */
 	history(
 		query: CatalogHistoryQuery,
-		check: () => void,
 		accepts?: (spec: CatalogDeliverySpec) => boolean,
+		signal?: AbortSignal,
 	): Promise<CatalogHistoryPage>;
-	lookupReceipt(id: string, check: () => void): Promise<DeliveryReceipt | null>;
+	lookupReceipt(id: string, signal?: AbortSignal): Promise<DeliveryReceipt | null>;
 	connect(spec: {
 		readonly principal: string;
 		readonly source: ConversationRef | null;

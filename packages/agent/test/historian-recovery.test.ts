@@ -1,3 +1,4 @@
+import { createAuthority } from "../src/index.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { join } from "node:path";
@@ -61,7 +62,7 @@ async function setup(reply: (n: number) => Answer | Promise<Answer>) {
 		records: [{ kind: "block", text: "Old observed event" }],
 	});
 	const source = runtime.view().conversations[0]!,
-		artifact = (await runtime.artifactHistory(source, "history-source", check).page()).items[0]!.ref;
+		artifact = (await runtime.withAuthority(createAuthority(check)).artifactHistory(source, "history-source").page()).items[0]!.ref;
 	const open = () =>
 		runtime.historicalWork({
 			namespace: "history-recovery",
@@ -120,8 +121,8 @@ test("Historian repairs one malformed submission within the same native Conversa
 	}));
 	try {
 		const work = f.open();
-		await work.prepare(f.plan, check);
-		const result = await work.run(f.plan.id, check);
+		await work.withAuthority(createAuthority(check)).prepare(f.plan);
+		const result = await work.withAuthority(createAuthority(check)).run(f.plan.id);
 		assert.equal(result.status, "completed");
 		assert.equal(result.attempts, 2);
 		assert.equal(result.result?.compresser?.attemptIds.length, 2);
@@ -131,7 +132,7 @@ test("Historian repairs one malformed submission within the same native Conversa
 			"Repair retains native tool history",
 		);
 		await f.reopen();
-		assert.deepEqual(await f.open().run(f.plan.id, check), result);
+		assert.deepEqual(await f.open().withAuthority(createAuthority(check)).run(f.plan.id), result);
 		assert.equal(f.m.f.requests.length, 2);
 	} finally {
 		await f.close();
@@ -149,26 +150,26 @@ test("two historical-work clients compete for one dispatch claim and a newer Boo
 	try {
 		const a = f.open(),
 			b = f.open();
-		await a.prepare(f.plan, check);
-		const running = a.run(f.plan.id, check);
+		await a.withAuthority(createAuthority(check)).prepare(f.plan);
+		const running = a.withAuthority(createAuthority(check)).run(f.plan.id);
 		await entered.promise;
-		await assert.rejects(b.run(f.plan.id, check), /unconfirmed|result|complete/i);
-		await f.runtime.records({ namespace: "history-recovery" }).commit(
+		await assert.rejects(b.withAuthority(createAuthority(check)).run(f.plan.id), /unconfirmed|result|complete/i);
+		await f.runtime.records({ namespace: "history-recovery" }).withAuthority(createAuthority(check)).commit(
 			{
 				requestId: "ordinary-edit",
 				reads: [{ key: "head", version: 0 }],
 				writes: [{ key: "head", data: { text: "Confirmed Agent edit" } }],
 				append: [],
 			},
-			check,
+			
 		);
 		release.resolve();
 		const result = await running;
 		assert.equal(result.status, "completed");
-		await assert.rejects(a.publish(f.plan.id, publication("Generated result"), check), { code: "conflict" });
-		assert.equal((await a.lookup(f.plan.id, check))?.status, "completed");
+		await assert.rejects(a.withAuthority(createAuthority(check)).publish(f.plan.id, publication("Generated result")), { code: "conflict" });
+		assert.equal((await a.withAuthority(createAuthority(check)).lookup(f.plan.id))?.status, "completed");
 		assert.equal(
-			(await f.runtime.records({ namespace: "history-recovery" }).get("head", check)).data?.text,
+			(await f.runtime.records({ namespace: "history-recovery" }).withAuthority(createAuthority(check)).get("head")).data?.text,
 			"Confirmed Agent edit",
 		);
 		assert.equal(f.m.f.requests.length, 1);
@@ -182,14 +183,14 @@ test("a sealed original native result repairs a missing business completion chec
 	const f = await setup(() => ({ tool: "submit_history", args: { text: "Original sealed candidate" } }));
 	try {
 		const work = f.open();
-		await work.prepare(f.plan, check);
-		const result = await work.run(f.plan.id, check);
+		await work.withAuthority(createAuthority(check)).prepare(f.plan);
+		const result = await work.withAuthority(createAuthority(check)).run(f.plan.id);
 		// Restore the exact persisted pre-publication state representing loss of the final business checkpoint.
 		// The independent native store keeps its original sealed result and original child identity.
 		const store = f.runtime.records({ namespace: "history-recovery" }),
 			key = "@historian:job:" + createHash("sha256").update(JSON.stringify(f.plan.id)).digest("hex"),
-			row = await store.get(key, check);
-		await store.commit(
+			row = await store.withAuthority(createAuthority(check)).get(key);
+		await store.withAuthority(createAuthority(check)).commit(
 			{
 				requestId: "simulate-missing-checkpoint",
 				reads: [{ key, version: row.version }],
@@ -197,17 +198,17 @@ test("a sealed original native result repairs a missing business completion chec
 				append: [],
 				work: [{ key, state: "unknown" }],
 			},
-			check,
+			
 		);
 		await f.reopen();
-		const recovered = await f.open().recover(f.plan.id, check);
+		const recovered = await f.open().withAuthority(createAuthority(check)).recover(f.plan.id);
 		assert.equal(recovered.status, "completed");
 		assert.deepEqual(recovered.result, result.result);
 		assert.equal(f.m.f.requests.length, 1);
-		const receipt = await f.open().publish(f.plan.id, publication("Original sealed candidate"), check);
+		const receipt = await f.open().withAuthority(createAuthority(check)).publish(f.plan.id, publication("Original sealed candidate"));
 		await f.reopen();
 		assert.deepEqual(
-			await f.open().publish(f.plan.id, publication("Original sealed candidate"), check),
+			await f.open().withAuthority(createAuthority(check)).publish(f.plan.id, publication("Original sealed candidate")),
 			receipt,
 		);
 		assert.equal(f.m.f.requests.length, 1);
@@ -227,13 +228,13 @@ test("retiring an uncertain historical job requires explicit acknowledgement, pr
 	});
 	try {
 		const work = f.open();
-		await work.prepare(f.plan, check);
-		const running = work.run(f.plan.id, check, undefined, controller.signal);
+		await work.withAuthority(createAuthority(check)).prepare(f.plan);
+		const running = work.withAuthority(createAuthority(check)).run(f.plan.id, undefined, controller.signal);
 		await entered.promise;
 		controller.abort();
 		release.resolve();
 		await running;
-		assert.equal((await work.lookup(f.plan.id, check))?.status, "unknown");
+		assert.equal((await work.withAuthority(createAuthority(check)).lookup(f.plan.id))?.status, "unknown");
 		assert.equal(
 			(await f.service.snapshot()).conversations.length,
 			1,
@@ -248,19 +249,19 @@ test("retiring an uncertain historical job requires explicit acknowledgement, pr
 			append: [],
 		};
 		await assert.rejects(
-			work.retire(f.plan.id, { reason: "Operator review", acknowledgeUnknown: false }, transaction, check),
+			work.withAuthority(createAuthority(check)).retire(f.plan.id, { reason: "Operator review", acknowledgeUnknown: false }, transaction),
 			/acknowledge/i,
 		);
-		assert.equal((await store.get("gap", check)).data, null);
-		const receipt = await work.retire(
+		assert.equal((await store.withAuthority(createAuthority(check)).get("gap")).data, null);
+		const receipt = await work.withAuthority(createAuthority(check)).retire(
 			f.plan.id,
 			{ reason: "Operator review", acknowledgeUnknown: true },
 			transaction,
-			check,
+			
 		);
-		assert.equal((await work.lookup(f.plan.id, check))?.status, "retired");
-		assert.equal((await work.lookup(f.plan.id, check))?.attempts, 1);
-		assert.equal((await store.get("gap", check)).data?.reason, "Operator acknowledged unknown");
+		assert.equal((await work.withAuthority(createAuthority(check)).lookup(f.plan.id))?.status, "retired");
+		assert.equal((await work.withAuthority(createAuthority(check)).lookup(f.plan.id))?.attempts, 1);
+		assert.equal((await store.withAuthority(createAuthority(check)).get("gap")).data?.reason, "Operator acknowledged unknown");
 		assert.equal(
 			(await f.service.snapshot()).conversations.length,
 			0,
@@ -270,7 +271,7 @@ test("retiring an uncertain historical job requires explicit acknowledgement, pr
 		assert.deepEqual(
 			await f
 				.open()
-				.retire(f.plan.id, { reason: "Operator review", acknowledgeUnknown: true }, transaction, check),
+				.withAuthority(createAuthority(check)).retire(f.plan.id, { reason: "Operator review", acknowledgeUnknown: true }, transaction),
 			receipt,
 		);
 		assert.equal(f.m.f.requests.length, 1);
@@ -287,11 +288,11 @@ test("historical retirement stays terminal when sealed-result recovery resumes a
 	try {
 		const real = f.open(),
 			store = f.runtime.records({ namespace: "history-recovery" });
-		await real.prepare(f.plan, check);
-		await real.run(f.plan.id, check);
+		await real.withAuthority(createAuthority(check)).prepare(f.plan);
+		await real.withAuthority(createAuthority(check)).run(f.plan.id);
 		const key = "@historian:job:" + createHash("sha256").update(JSON.stringify(f.plan.id)).digest("hex"),
-			row = await store.get(key, check);
-		await store.commit(
+			row = await store.withAuthority(createAuthority(check)).get(key);
+		await store.withAuthority(createAuthority(check)).commit(
 			{
 				requestId: "missing-final-checkpoint",
 				reads: [{ key, version: row.version }],
@@ -299,7 +300,7 @@ test("historical retirement stays terminal when sealed-result recovery resumes a
 				append: [],
 				work: [{ key, state: "unknown" }],
 			},
-			check,
+			
 		);
 		// The actual original native result is recovered before this boundary is paused.
 		// Only scheduling is controlled; SQLite, the native seal and retirement remain real.
@@ -309,16 +310,16 @@ test("historical retirement stays terminal when sealed-result recovery resumes a
 				identity: async () => (await f.service.snapshot()).sessionId,
 				active: () => false,
 				retired: async () => {
-					await real.recover(f.plan.id, check);
+					await real.withAuthority(createAuthority(check)).recover(f.plan.id);
 				},
 				validate: async () => {
-					await real.prepare(f.plan, check);
+					await real.withAuthority(createAuthority(check)).prepare(f.plan);
 				},
 				run: async () => {
 					throw new Error("Recovery must not request a new native run");
 				},
 				recover: async () => {
-					const result = (await real.recover(f.plan.id, check)).result;
+					const result = (await real.withAuthority(createAuthority(check)).recover(f.plan.id)).result;
 					assert.ok(result);
 					entered.resolve();
 					await release.promise;
@@ -327,24 +328,24 @@ test("historical retirement stays terminal when sealed-result recovery resumes a
 			},
 			{ maxPending: 4, maxAttempts: 8 },
 		);
-		const pending = raced.recover(f.plan.id, check);
+		const pending = raced.withAuthority(createAuthority(check)).recover(f.plan.id);
 		await entered.promise;
-		await real.retire(
+		await real.withAuthority(createAuthority(check)).retire(
 			f.plan.id,
 			{ reason: "Explicit disposition", acknowledgeUnknown: true },
 			{ requestId: "retire-original", reads: [], writes: [], append: [] },
-			check,
+			
 		);
 		release.resolve();
 		assert.equal((await pending).status, "retired");
 		await assert.rejects(
-			raced.publish(f.plan.id, publication("Rejected old result"), check),
+			raced.withAuthority(createAuthority(check)).publish(f.plan.id, publication("Rejected old result")),
 			/retired|publishable/i,
 		);
-		assert.equal((await store.get("head", check)).data, null);
+		assert.equal((await store.withAuthority(createAuthority(check)).get("head")).data, null);
 		assert.equal(f.m.f.requests.length, 1);
 		await f.reopen();
-		assert.equal((await f.open().lookup(f.plan.id, check))?.status, "retired");
+		assert.equal((await f.open().withAuthority(createAuthority(check)).lookup(f.plan.id))?.status, "retired");
 	} finally {
 		release.resolve();
 		await f.close();
@@ -356,8 +357,8 @@ test("historical admission reserves encoded record capacity for the sealed resul
 	try {
 		const work = f.open(),
 			plan = { ...f.plan, request: { ...f.plan.request, prompt: "\u0001".repeat(20000) } };
-		await assert.rejects(work.prepare(plan, check), /bounded historical plan/i);
-		assert.equal(await work.lookup(plan.id, check), null);
+		await assert.rejects(work.withAuthority(createAuthority(check)).prepare(plan), /bounded historical plan/i);
+		assert.equal(await work.withAuthority(createAuthority(check)).lookup(plan.id), null);
 		assert.equal(f.m.f.requests.length, 0);
 	} finally {
 		await f.close();

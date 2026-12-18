@@ -86,7 +86,7 @@ test(
 					false,
 					"ordinary root/child bootstrap must not hydrate full execution history",
 				);
-				const preview = await runtime.previewConversation(target.ref, () => {});
+				const preview = await runtime.previewConversation(target.ref);
 				assert.ok(
 					preview.entries.some((entry) =>
 						entry.messages.some((message) => JSON.stringify(message.content).includes(target.text)),

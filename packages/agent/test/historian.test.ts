@@ -1,3 +1,4 @@
+import { createAuthority } from "../src/index.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { join } from "node:path";
@@ -62,7 +63,7 @@ test("Historian executes an exact historical plan once and atomically adopts the
 			records: [{ kind: "block", text: "Fixed old event" }],
 		});
 		const source = m.runtime.view().conversations[0]!,
-			feed = m.runtime.artifactHistory(source, "history-source", check),
+			feed = m.runtime.withAuthority(createAuthority(check)).artifactHistory(source, "history-source"),
 			first = (await feed.page()).items[0]!.ref;
 		const work = m.runtime.historicalWork({
 			namespace: "history-test",
@@ -79,15 +80,15 @@ test("Historian executes an exact historical plan once and atomically adopts the
 			maxCalls: 2,
 			request: { modelKey: "summary", prompt: "Merge the fixed event", outputTool },
 		};
-		await work.prepare(plan, check);
+		await work.withAuthority(createAuthority(check)).prepare(plan);
 		assert.equal(m.f.requests.length, 0);
-		const result = await work.run(plan.id, check);
+		const result = await work.withAuthority(createAuthority(check)).run(plan.id);
 		assert.equal(result.status, "completed");
 		assert.ok(result.result?.toolCall);
-		const again = await work.run(plan.id, check);
+		const again = await work.withAuthority(createAuthority(check)).run(plan.id);
 		assert.deepEqual(again, result);
 		assert.equal(m.f.requests.length, 1);
-		const receipt = await work.publish(
+		const receipt = await work.withAuthority(createAuthority(check)).publish(
 			plan.id,
 			{
 				requestId: "publish-one",
@@ -95,12 +96,12 @@ test("Historian executes an exact historical plan once and atomically adopts the
 				writes: [{ key: "book-head", data: { revision: 1, text: result.result!.toolCall!.arguments.text } }],
 				append: [],
 			},
-			check,
+			
 		);
 		assert.ok(receipt.sequence > 0);
-		assert.equal((await work.lookup(plan.id, check))?.status, "published");
+		assert.equal((await work.withAuthority(createAuthority(check)).lookup(plan.id))?.status, "published");
 		assert.equal(
-			(await m.runtime.records({ namespace: "history-test" }).get("book-head", check)).data?.revision,
+			(await m.runtime.records({ namespace: "history-test" }).withAuthority(createAuthority(check)).get("book-head")).data?.revision,
 			1,
 		);
 		assert.equal(

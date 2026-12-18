@@ -45,7 +45,7 @@ test("Runtime project profiles: real tool reads follow the selected cwd and pers
 	try {
 		let catalog = runtime.catalog(catalogOptions);
 		const original = (
-			await catalog.enroll([{ key: "project", profile: "default", data: { phase: "active" } }], () => {})
+			await catalog.enroll([{ key: "project", profile: "default", data: { phase: "active" } }])
 		)[0]!.ref;
 		assert.equal(await inspect(original), m.f.cwd);
 		let sent = await catalog.deliver(
@@ -57,11 +57,11 @@ test("Runtime project profiles: real tool reads follow the selected cwd and pers
 				text: "Read the project",
 				mode: "prompt",
 			},
-			() => {},
+			
 		);
-		assert.equal((await catalog.wait(sent.id, () => {})).status, "done");
+		assert.equal((await catalog.wait(sent.id)).status, "done");
 		assert.match(JSON.stringify(m.f.requests[1]), /FIRST-PROJECT-CONTENT/);
-		const changed = (await catalog.configure(original, "second", () => {})).ref;
+		const changed = (await catalog.configure(original, "second")).ref;
 		assert.equal(
 			await inspect(changed),
 			other,
@@ -78,9 +78,9 @@ test("Runtime project profiles: real tool reads follow the selected cwd and pers
 				text: "Read the other project",
 				mode: "prompt",
 			},
-			() => {},
+			
 		);
-		assert.equal((await catalog.wait(sent.id, () => {})).status, "done");
+		assert.equal((await catalog.wait(sent.id)).status, "done");
 		assert.match(JSON.stringify(m.f.requests[3]), /SECOND-PROJECT-CONTENT/);
 		const sessionFile = runtime.view().sessionFile,
 			budget = runtime.view().budget;
@@ -108,9 +108,9 @@ test("Runtime project profiles: real tool reads follow the selected cwd and pers
 				text: "Read after reopening",
 				mode: "prompt",
 			},
-			() => {},
+			
 		);
-		assert.equal((await catalog.wait(sent.id, () => {})).status, "done");
+		assert.equal((await catalog.wait(sent.id)).status, "done");
 		assert.match(JSON.stringify(m.f.requests[5]), /SECOND-PROJECT-CONTENT/);
 	} finally {
 		await runtime.close();

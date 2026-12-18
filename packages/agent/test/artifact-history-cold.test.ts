@@ -19,7 +19,7 @@ test("cold artifact reads inspect only requested immutable batches and fail clos
 			});
 		const source = m.runtime.view().conversations[0]!,
 			file = m.runtime.view().sessionFile;
-		const original = (await m.runtime.artifactHistory(source, "strategy", () => {}).page({ limit: 1 }))
+		const original = (await m.runtime.artifactHistory(source, "strategy").page({ limit: 1 }))
 			.items[0]!.ref;
 		await m.runtime.close();
 		const key = hash(
@@ -34,7 +34,7 @@ test("cold artifact reads inspect only requested immutable batches and fail clos
 		}));
 		reopened = await createRuntime({ ...m.config, observation: "lazy", reopenSessionFile: file });
 		assert.equal(reopened.view().phase, "ready", "Cold start must not preload every artifact batch");
-		const history = reopened.artifactHistory(reopened.view().conversations[0]!, "strategy", () => {});
+		const history = reopened.artifactHistory(reopened.view().conversations[0]!, "strategy");
 		assert.deepEqual(await history.read(original), { kind: "block", text: "event-0" });
 		await assert.rejects(history.page({ afterVersion: 3, through: 4 }), /digest|batch/i);
 		assert.equal(reopened.view().phase, "failed");

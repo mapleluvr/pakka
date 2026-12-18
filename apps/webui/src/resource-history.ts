@@ -1,4 +1,4 @@
-import { StoredHistoryReadRefusal, type Runtime, type ConversationRef } from "@pakka/agent";
+import { createAuthority, StoredHistoryReadRefusal, type Runtime, type ConversationRef } from "@pakka/agent";
 import {
 	scopeContentReference,
 	scopeConversationEntries,
@@ -145,7 +145,9 @@ export function createResourceHistory(options: {
 			run(actor, raw, signal, async (reference, check, active): Promise<ConversationHistory> => {
 				const current = loaded(reference);
 				if (current) {
-					const snapshot = await current.owner.previewConversation(current.target, check, page);
+					const snapshot = await current.owner
+						.withAuthority(createAuthority(check))
+						.previewConversation(current.target, page);
 					return decodeConversationHistory({
 						status: "loaded",
 						snapshot: {
@@ -176,7 +178,7 @@ export function createResourceHistory(options: {
 			run(actor, raw, signal, async (reference, check, active): Promise<WebUiResults["resource.content"]> => {
 				const current = loaded(reference);
 				let chunk;
-				if (current) chunk = await current.owner.readContent(current.target, content, range, check);
+				if (current) chunk = await current.owner.withAuthority(createAuthority(check)).readContent(current.target, content, range);
 				else {
 					if (!sessions) throw new StoredHistoryReadRefusal("unavailable");
 					const result = await sessions.readStored(

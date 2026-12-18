@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { runtimeFixture } from "./runtime-fixture.ts";
-import { createHistorianSession } from "../src/index.ts";
+import { createHistorianSession, createAuthority } from "../src/index.ts";
 
 test("HistoricalWork lookup checks current read authority after its records helper returns", async () => {
 	const m = await runtimeFixture((endpoint) => ({
@@ -54,7 +54,7 @@ test("HistoricalWork lookup checks current read authority after its records help
 			records: [{ kind: "block", text: "Fixed evidence" }],
 		});
 		const source = m.runtime.view().conversations[0]!;
-		const ref = (await m.runtime.artifactHistory(source, "source", () => {}).page()).items[0]!.ref;
+		const ref = (await m.runtime.artifactHistory(source, "source").page()).items[0]!.ref;
 		const work = m.runtime.historicalWork({
 			namespace: "publication-history",
 			session,
@@ -84,14 +84,14 @@ test("HistoricalWork lookup checks current read authority after its records help
 					},
 				},
 			},
-			() => {},
+			
 		);
-		assert.equal((await work.lookup("planned", check))?.status, "planned");
+		assert.equal((await work.withAuthority(createAuthority(check)).lookup("planned"))?.status, "planned");
 		revoked = true;
-		await assert.rejects(work.lookup("planned", check));
+		await assert.rejects(work.withAuthority(createAuthority(check)).lookup("planned"));
 		revoked = false;
 		armed = true;
-		const late = await work.lookup("planned", check).then(
+		const late = await work.withAuthority(createAuthority(check)).lookup("planned").then(
 			(value) => ({ status: "ok", value }),
 			() => ({ status: "denied" }),
 		);

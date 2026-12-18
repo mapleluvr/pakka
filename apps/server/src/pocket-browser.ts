@@ -5,7 +5,7 @@ import { access, lstat, mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
-import type { ConversationRef, JsonObject, Runtime } from "@pakka/agent";
+import { createAuthority, type ConversationRef, type JsonObject, type Runtime } from "@pakka/agent";
 import { browserNetwork } from "./pocket-browser-network.ts";
 import { cleanupBrowserProfile } from "./browser-profile-cleanup.ts";
 import type { PocketAuthority, PocketPeople } from "./pocket-people.ts";
@@ -301,7 +301,7 @@ export async function createPocketBrowser(options: PocketBrowserOptions): Promis
 				rows: value.rows.map((row) => ({ ...row, ref: { ...row.ref } })),
 			};
 			try {
-				await store.compareAndSet(value.version, data, check);
+				await store.withAuthority(createAuthority(check)).compareAndSet(value.version, data);
 				return;
 			} catch (error) {
 				if ((await saved()).version <= value.version) throw error;

@@ -1,4 +1,4 @@
-import type { DeliveryReceipt } from "@pakka/agent";
+import { createAuthority, type DeliveryReceipt } from "@pakka/agent";
 import { createMas } from "./index.ts";
 import type { MasOptions } from "./types.ts";
 import type { RelayEnvelope, SessionEndpoint, SessionPlacement } from "./broker-types.ts";
@@ -28,6 +28,11 @@ export function inProcessPlacement(options: MasOptions): SessionPlacement {
 					)
 						throw new Error("Relay Session identity unavailable");
 				};
+				const authorityFor = (envelope: RelayEnvelope, signal?: AbortSignal) =>
+					createAuthority({
+						...(signal ? { signal } : {}),
+						verify: () => check(envelope, signal),
+					});
 				const principal = (envelope: RelayEnvelope) =>
 					"relay." + digest([options.namespace, envelope.principal, envelope.source]);
 				const verifyReceipt = (envelope: RelayEnvelope, receipt: DeliveryReceipt) => {
@@ -52,7 +57,7 @@ export function inProcessPlacement(options: MasOptions): SessionPlacement {
 					activate: () => mas.activate(),
 					deliver: async (envelope, signal) => {
 						check(envelope, signal);
-						return catalog.deliver(
+						return catalog.withAuthority(authorityFor(envelope, signal)).deliver(
 							{
 								requestId: "relay." + envelope.id,
 								principal: principal(envelope),
@@ -61,18 +66,22 @@ export function inProcessPlacement(options: MasOptions): SessionPlacement {
 								text: envelope.input.text,
 								mode: envelope.input.mode ?? "prompt",
 							},
-							() => check(envelope, signal),
+							signal,
 						);
 					},
 					receipt: async (envelope, nativeId) => {
 						check(envelope);
-						return verifyReceipt(envelope, await catalog.receipt(nativeId, () => check(envelope)));
+						return verifyReceipt(
+							envelope,
+							await catalog.withAuthority(authorityFor(envelope)).receipt(nativeId),
+						);
 					},
 					wait: async (envelope, nativeId) => {
 						check(envelope);
-						const receipt = await catalog.receipt(nativeId, () => check(envelope));
+						const scoped = catalog.withAuthority(authorityFor(envelope));
+						const receipt = await scoped.receipt(nativeId);
 						verifyReceipt(envelope, receipt);
-						return verifyReceipt(envelope, await catalog.wait(nativeId, () => check(envelope)));
+						return verifyReceipt(envelope, await scoped.wait(nativeId));
 					},
 				} satisfies SessionEndpoint);
 			})());

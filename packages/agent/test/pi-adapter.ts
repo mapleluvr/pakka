@@ -13,6 +13,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { AgentMessage, PrepareRequest } from "@earendil-works/pi-agent-core";
 import { type Model, type Api, type Usage, type SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { verifyAuthority, type Authority } from "../src/authority.ts";
 import { copy, hash } from "../src/artifact-journal.ts";
 import type { AdapterControl, AdapterFrame, Notice } from "../src/durable-adapter.ts";
 import type {
@@ -377,11 +378,11 @@ export class PiAdapter {
 		cap: number,
 		signal: AbortSignal,
 		timeoutMs: number,
-		check: () => void,
+		authority: Authority,
 	): Promise<Omit<InferenceResult, "attemptId">> {
 		const definition = this.#inferenceModels.get(request.modelKey);
 		if (!definition) throw new Error("Model is not allowlisted");
-		check();
+		verifyAuthority(authority);
 		const model = { ...definition.model, maxTokens: Math.min(cap, definition.model.maxTokens) };
 		const answer = await this.#session.modelRuntime.completeSimple(
 			model,
@@ -399,7 +400,7 @@ export class PiAdapter {
 				maxRetries: 0,
 				sessionId: "pakka-aux-" + randomUUID(),
 				onPayload: async () => {
-					check();
+					verifyAuthority(authority);
 				},
 			},
 		);

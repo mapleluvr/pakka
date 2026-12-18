@@ -39,13 +39,19 @@ test(
 			const wrapped: Runtime = {
 				...m.runtime,
 				store: (options) => {
-					const store = m.runtime.store(options);
-					const compareAndSet: RuntimeStore["compareAndSet"] = async (expected, data, check) => {
-						entered.release();
-						await resume.promise;
-						return store.compareAndSet(expected, data, check);
+					const wrapStore = (target: RuntimeStore): RuntimeStore => {
+						const compareAndSet: RuntimeStore["compareAndSet"] = async (expected, data, signal) => {
+							entered.release();
+							await resume.promise;
+							return target.compareAndSet(expected, data, signal);
+						};
+						return Object.freeze({
+							...target,
+							withAuthority: (authority) => wrapStore(target.withAuthority(authority)),
+							compareAndSet,
+						});
 					};
-					return Object.freeze({ ...store, compareAndSet });
+					return wrapStore(m.runtime.store(options));
 				},
 			};
 			const credentials = await createPocketCredentials({
@@ -117,7 +123,7 @@ test("WebUI private configuration: nonzero empty storage is corruption and never
 			namespace: "credential-corruption-people",
 		});
 		const store = m.runtime.store({ namespace: "credential-corruption", maxBytes: 262144 });
-		await store.compareAndSet(0, {}, () => {});
+		await store.compareAndSet(0, {});
 		let fallback = 0;
 		await assert.rejects(
 			createPocketCredentials({
@@ -154,7 +160,7 @@ test("WebUI private configuration: a failing host resolver cannot publish its se
 		assert.equal(m.runtime.view().budget.primaryAttempts, 1);
 		const ref = m.runtime.view().conversations[0]!;
 		assert.doesNotMatch(
-			JSON.stringify([host.view(), await m.runtime.readConversation(ref, () => {})]),
+			JSON.stringify([host.view(), await m.runtime.readConversation(ref)]),
 			/SYNTHETIC-RESOLVER-PRIVATE-ERROR/,
 		);
 	} finally {

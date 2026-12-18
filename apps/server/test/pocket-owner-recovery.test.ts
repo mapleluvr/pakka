@@ -24,7 +24,7 @@ test("offline recovery preserves original people and data, revokes owner logins 
 		const viewer = await people.redeem(invite.token!, "Existing viewer");
 		await m.runtime
 			.store({ namespace: "pocket.bootstrap", maxBytes: 65536 })
-			.compareAndSet(0, { schema: 2, phase: "ready", ownerId: owner.person.id }, () => {});
+			.compareAndSet(0, { schema: 2, phase: "ready", ownerId: owner.person.id });
 		const view = m.runtime.view(),
 			recoveryId = randomUUID();
 		await m.runtime.close();
@@ -79,7 +79,7 @@ test("owner recovery expires after ten minutes and rejects a demoted original ow
 		const owner = await people.initializeOwner("Original owner");
 		await m.runtime
 			.store({ namespace: "pocket.bootstrap", maxBytes: 65536 })
-			.compareAndSet(0, { schema: 2, phase: "ready", ownerId: owner.person.id }, () => {});
+			.compareAndSet(0, { schema: 2, phase: "ready", ownerId: owner.person.id });
 		const view = m.runtime.view(),
 			recoveryId = randomUUID();
 		await m.runtime.close();

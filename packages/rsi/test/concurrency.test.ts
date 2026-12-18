@@ -14,9 +14,9 @@ test("independent ticket services reconcile simultaneous identical submissions t
 		const runtime = {
 			...m.runtime,
 			records: (options: Parameters<typeof m.runtime.records>[0]) => {
-				const native = m.runtime.records(options);
-				return {
+				const wrap = (native: ReturnType<typeof m.runtime.records>): ReturnType<typeof m.runtime.records> => ({
 					...native,
+					withAuthority: (authority) => wrap(native.withAuthority(authority)),
 					commit: async (...args: Parameters<typeof native.commit>) => {
 						if (intercept && args[0].requestId.startsWith("mutation:")) {
 							if (++count === 2) entered.resolve();
@@ -24,7 +24,8 @@ test("independent ticket services reconcile simultaneous identical submissions t
 						}
 						return native.commit(...args);
 					},
-				};
+				});
+				return wrap(m.runtime.records(options));
 			},
 		};
 		const actor = { id: "author", role: () => "submitter" as const, check() {} };

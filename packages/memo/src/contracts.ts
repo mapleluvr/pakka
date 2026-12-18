@@ -1,3 +1,6 @@
+import type { Authority } from "@pakka/agent";
+import type { PublicationVerifier } from "./publication.ts";
+
 export type MemoRole = "reader" | "editor" | "manager";
 export type MemoErrorCode = "invalid" | "denied" | "conflict" | "busy" | "unavailable" | "unknown";
 export class MemoError extends Error {
@@ -10,7 +13,7 @@ export class MemoError extends Error {
 }
 export interface MemoActor {
 	readonly id: string;
-	readonly check: () => void;
+	readonly authority: Authority;
 }
 export interface WikiRef {
 	readonly kind: "wiki";
@@ -128,10 +131,9 @@ export interface SourceCheck {
 export interface SourceProvider {
 	/** Synchronous current authorization, including authority to share into this library. */
 	check(input: SourceCheck): void;
-	/** Capture current authorization for this exact original read/search reply before any DTO conversion.
-	 * The returned verifier is synchronous and retains identities/permissions, not reply bodies.
-	 * Provider wrappers must preserve this capability and the original reply identity when supplied. */
-	publicationCheck?(result: unknown): () => void;
+	/** Capture current authorization for this read/search reply (supports cloned plain-data payloads).
+	 * The returned verifier may be synchronous or asynchronous and retains identities/permissions, not reply bodies. */
+	publicationCheck?(result: unknown): PublicationVerifier;
 	/** One bounded source-local page. References must retain this source identity/version. */
 	search?(
 		input: SourceCheck & { readonly query: string; readonly limit: number; readonly cursor?: string },
@@ -158,9 +160,9 @@ export interface MemoClient {
 	list(query: ListQuery): Promise<Page<Entry>>;
 	search(query: SearchQuery): Promise<Page<Entry>>;
 	read(ref: MemoRef, options?: ReadOptions): Promise<Content>;
-	/** Capture a synchronous verifier for an original read/search result from this client.
-	 * A consumer calls it after its final await, before publishing transformed bytes. */
-	publicationCheck(result: unknown): () => void;
+	/** Capture an async verifier for a read/search result from this client (supports cloned plain-data payloads).
+	 * A consumer awaits it before publishing transformed bytes. */
+	publicationCheck(result: unknown): () => Promise<void>;
 	history(query: HistoryQuery): Promise<Page<Revision>>;
 	changes(query: { readonly libraryId: string } & PageQuery): Promise<Page<Change>>;
 	write(input: WritePage): Promise<Receipt>;
@@ -181,7 +183,7 @@ export interface MemoClient {
 	lookup(requestId: string): Promise<Receipt | null>;
 	exportMarkdown(input: { readonly libraryId: string; readonly pageId: string }): Promise<string>;
 	importMarkdown(input: { readonly requestId: string; readonly document: string }): Promise<Receipt>;
-	withAuthority(check: () => void): MemoClient;
+	withAuthority(authority: Authority): MemoClient;
 }
 export interface MemoService {
 	/** Trusted initial provisioning, deliberately absent from the model-facing client. */

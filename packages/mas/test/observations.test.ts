@@ -1,3 +1,4 @@
+import { createAuthority } from "@pakka/agent";
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { createRuntime } from "../../agent/src/index.ts";
@@ -72,7 +73,7 @@ test("MAS observations: human attribution, reply association and native receipts
 			sent.id,
 		);
 		assert.deepEqual(
-			(await mas.history({}, () => {})).items[0]!.initiator,
+			(await mas.history({})).items[0]!.initiator,
 			{ kind: "human", id: "human-owner" },
 			"Reconciliation preserves the original initiator rather than creating or relabeling input",
 		);
@@ -80,14 +81,14 @@ test("MAS observations: human attribution, reply association and native receipts
 		const responder = mas.connect({ principal: "b", source: b!.ref, grants: ["reply", "observe"] });
 		const reply = await responder.reply(sent.id, { requestId: "answer", text: "OBSERVED-ANSWER" });
 		await responder.wait(reply.id);
-		const first = await mas.history({ limit: 1 }, () => {});
+		const first = await mas.history({ limit: 1 });
 		assert.equal(first.items.length, 1);
 		assert.equal(first.items[0]!.receipt.id, reply.id);
 		assert.equal(first.items[0]!.replyTo, sent.id);
 		assert.equal(first.items[0]!.text, "OBSERVED-ANSWER");
 		assert.ok(first.nextCursor);
 		assert.ok(Object.isFrozen(first.items[0]));
-		const older = await mas.history({ limit: 1, cursor: first.nextCursor }, () => {});
+		const older = await mas.history({ limit: 1, cursor: first.nextCursor });
 		assert.equal(older.items[0]!.receipt.id, sent.id);
 		assert.deepEqual(older.items[0]!.initiator, { kind: "human", id: "human-owner" });
 		assert.ok(Number.isSafeInteger(older.items[0]!.at));
@@ -96,18 +97,18 @@ test("MAS observations: human attribution, reply association and native receipts
 			budget = m.runtime.view().budget.primaryAttempts;
 		assert.equal(calls, 2);
 		await assert.rejects(
-			mas.history({ limit: 65 }, () => {}),
+			mas.history({ limit: 65 }),
 			/bounded|limit|query/i,
 		);
 		await assert.rejects(
-			mas.history({ cursor: "not-a-receipt" }, () => {}),
+			mas.history({ cursor: "not-a-receipt" }),
 			/cursor/i,
 		);
 		let checks = 0;
 		await assert.rejects(
-			mas.history({}, () => {
+			mas.withAuthority(createAuthority(() => {
 				if (++checks > 1) throw Error("REVOKED-OBSERVER");
-			}),
+			})).history({}),
 			/REVOKED-OBSERVER/,
 		);
 		assert.equal(m.f.requests.length, calls);
@@ -117,7 +118,7 @@ test("MAS observations: human attribution, reply association and native receipts
 		reopened = await createRuntime({ ...m.config, reopenSessionFile: sessionFile });
 		const restored = await createMas({ runtime: reopened, ...options });
 		assert.deepEqual(
-			(await restored.history({}, () => {})).items.map((row) => [
+			(await restored.history({})).items.map((row) => [
 				row.receipt.id,
 				row.text,
 				row.replyTo,

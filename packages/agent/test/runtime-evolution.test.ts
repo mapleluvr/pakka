@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createRuntime, type Runtime } from "../src/index.ts";
+import { createRuntime, type Runtime, createAuthority } from "../src/index.ts";
 import { inferencePolicy, target } from "./strategy-fixture.ts";
 import { runtimeFixture, runtimeLimits } from "./runtime-fixture.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -62,7 +62,7 @@ for (const version of [1, 2] as const)
 			assert.ok(reopened);
 			assert.deepEqual(reopened.view().conversations, before.conversations);
 			assert.deepEqual(reopened.view().budget, { primaryAttempts: 1, auxiliaryAttempts: 0 });
-			assert.deepEqual(await reopened.budgetPolicy(allow), {
+			assert.deepEqual(await reopened.withAuthority(createAuthority(allow)).budgetPolicy(), {
 				version: 0,
 				limits: runtimeLimits,
 				budget: before.budget,
@@ -116,7 +116,7 @@ test("Runtime evolution: additional profiles preserve existing identities and ca
 		assert.equal(reopened.view().sessionId, before.sessionId);
 		const peer = await reopened.createConversation({ key: "research-peer", profile: "research" });
 		assert.equal(peer.profile, "research");
-		const history = await reopened.budgetHistory({}, allow);
+		const history = await reopened.withAuthority(createAuthority(allow)).budgetHistory({});
 		assert.equal(history.items.length, 1);
 		assert.equal(history.items[0]?.source, "bootstrap");
 		assert.deepEqual(history.items[0]?.addedProfiles, ["research"]);
@@ -132,7 +132,7 @@ test("Runtime evolution: additional profiles preserve existing identities and ca
 		);
 		reopened = await createRuntime({ ...m.config, profiles, reopenSessionFile: before.sessionFile });
 		assert.ok(reopened.view().conversations.some((ref) => ref.conversationId === peer.conversationId));
-		assert.equal((await reopened.budgetHistory({}, allow)).items.length, 1);
+		assert.equal((await reopened.withAuthority(createAuthority(allow)).budgetHistory({})).items.length, 1);
 		assert.equal(m.f.requests.length, 0);
 	} finally {
 		await reopened?.close();
@@ -151,7 +151,7 @@ test("Runtime budget: owner top-up preserves spending, exact receipts and the sa
 		await user.submit({ key: "one", text: "ONE LOCAL CALL" });
 		await runtime.waitForIdle();
 		assert.equal(runtime.view().budget.primaryAttempts, 1);
-		const before = await runtime.budgetPolicy(allow);
+		const before = await runtime.withAuthority(createAuthority(allow)).budgetPolicy();
 		const request = {
 			actorId: "owner",
 			requestId: "top-up",
@@ -159,16 +159,16 @@ test("Runtime budget: owner top-up preserves spending, exact receipts and the sa
 			limits: { ...initial, maxPrimaryAttempts: 2 },
 			reason: "Continue this workspace",
 		};
-		const receipt = await runtime.changeBudget(request, allow);
+		const receipt = await runtime.withAuthority(createAuthority(allow)).changeBudget(request);
 		assert.equal(receipt.source, "management");
 		assert.equal(receipt.version, 1);
 		assert.deepEqual(receipt.before, initial);
 		assert.deepEqual(receipt.after, request.limits);
 		assert.equal(receipt.budget.primaryAttempts, 1);
-		assert.deepEqual(await runtime.changeBudget(request, allow), receipt);
+		assert.deepEqual(await runtime.withAuthority(createAuthority(allow)).changeBudget(request), receipt);
 		assert.equal(Object.isFrozen(receipt.after), true);
 		await assert.rejects(
-			runtime.changeBudget({ ...request, reason: "Different original" }, allow),
+			runtime.withAuthority(createAuthority(allow)).changeBudget({ ...request, reason: "Different original" }),
 			/conflict/i,
 		);
 		await user.submit({ key: "two", text: "SECOND LOCAL CALL" });
@@ -185,13 +185,13 @@ test("Runtime budget: owner top-up preserves spending, exact receipts and the sa
 		);
 		assert.equal(reopened.view().budget.primaryAttempts, 2);
 		assert.deepEqual(reopened.view().conversations, identities);
-		assert.deepEqual(await reopened.budgetReceipt({ actorId: "owner", requestId: "top-up" }, allow), receipt);
-		assert.deepEqual(await reopened.changeBudget(request, allow), receipt);
+		assert.deepEqual(await reopened.withAuthority(createAuthority(allow)).budgetReceipt({ actorId: "owner", requestId: "top-up" }), receipt);
+		assert.deepEqual(await reopened.withAuthority(createAuthority(allow)).changeBudget(request), receipt);
 		assert.equal(m.f.requests.length, 2, "reopening and receipt lookup must not replay generation");
 		await reopened.close();
 		reopened = await createRuntime({ ...m.config, limits: undefined, reopenSessionFile: file });
 		assert.deepEqual(
-			await reopened.budgetPolicy(allow),
+			await reopened.withAuthority(createAuthority(allow)).budgetPolicy(),
 			{
 				version: 1,
 				limits: request.limits,
@@ -208,11 +208,11 @@ test("Runtime budget: owner top-up preserves spending, exact receipts and the sa
 		});
 		assert.equal(reopened.view().limits.maxPrimaryAttempts, 3);
 		assert.equal(reopened.view().budget.primaryAttempts, 2);
-		const newest = await reopened.budgetHistory({ limit: 1 }, allow);
+		const newest = await reopened.withAuthority(createAuthority(allow)).budgetHistory({ limit: 1 });
 		assert.equal(newest.items[0]?.source, "bootstrap");
 		assert.equal(newest.items[0]?.before.maxPrimaryAttempts, 2);
 		assert.equal(newest.items[0]?.after.maxPrimaryAttempts, 3);
-		const older = await reopened.budgetHistory({ beforeVersion: newest.nextBeforeVersion, limit: 1 }, allow);
+		const older = await reopened.withAuthority(createAuthority(allow)).budgetHistory({ beforeVersion: newest.nextBeforeVersion, limit: 1 });
 		assert.deepEqual(older.items, [receipt]);
 	} finally {
 		await reopened?.close();
@@ -237,16 +237,16 @@ test("Runtime budget: lower ceilings block only new reservations, and stale or u
 			reason: "Pause future spending",
 		};
 		await assert.rejects(
-			runtime.changeBudget(proposal, () => {
+			runtime.withAuthority(createAuthority(() => {
 				throw Error("revoked");
-			}),
+			})).changeBudget(proposal),
 			/denied|revoked/i,
 		);
-		assert.equal(await runtime.budgetReceipt({ actorId: "owner", requestId: "lower" }, allow), null);
-		await runtime.changeBudget(proposal, allow);
+		assert.equal(await runtime.withAuthority(createAuthority(allow)).budgetReceipt({ actorId: "owner", requestId: "lower" }), null);
+		await runtime.withAuthority(createAuthority(allow)).changeBudget(proposal);
 		assert.equal(runtime.view().budget.primaryAttempts, 2);
 		await assert.rejects(
-			runtime.changeBudget({ ...proposal, requestId: "stale" }, allow),
+			runtime.withAuthority(createAuthority(allow)).changeBudget({ ...proposal, requestId: "stale" }),
 			/version|conflict/i,
 		);
 		await user.submit({ key: "blocked", text: "NO NEW CALL" });
@@ -254,39 +254,39 @@ test("Runtime budget: lower ceilings block only new reservations, and stale or u
 		assert.equal(m.f.requests.length, 2);
 		assert.equal(runtime.view().budget.primaryAttempts, 2);
 		assert.equal(runtime.view().phase, "ready");
-		await runtime.changeBudget(
+		await runtime.withAuthority(createAuthority(allow)).changeBudget(
 			{
 				...proposal,
 				requestId: "resume",
 				expectedVersion: 1,
 				limits: { ...runtimeLimits, maxPrimaryAttempts: 3 },
 			},
-			allow,
+			
 		);
 		await user.submit({ key: "new-after-top-up", text: "NEW EXPLICIT INPUT" });
 		await runtime.waitForIdle();
 		assert.equal(m.f.requests.length, 3);
 		assert.equal(runtime.view().budget.primaryAttempts, 3);
 		await assert.rejects(
-			runtime.budgetHistory({}, () => {
+			runtime.withAuthority(createAuthority(() => {
 				throw Error("revoked");
-			}),
+			})).budgetHistory({}),
 			/denied|revoked/i,
 		);
 		for (const limit of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1])
 			await assert.rejects(
-				runtime.changeBudget(
+				runtime.withAuthority(createAuthority(allow)).changeBudget(
 					{
 						...proposal,
 						requestId: "invalid",
 						expectedVersion: 2,
 						limits: { ...runtimeLimits, maxPrimaryAttempts: limit },
 					},
-					allow,
+					
 				),
 				/invalid/i,
 			);
-		assert.equal((await runtime.budgetPolicy(allow)).version, 2);
+		assert.equal((await runtime.withAuthority(createAuthority(allow)).budgetPolicy()).version, 2);
 	} finally {
 		await m.close();
 	}
@@ -306,7 +306,7 @@ test("Runtime budget: unknown SQLite writes seal the Session and leave neither a
 		};
 		const file = m.runtime.view().sessionFile;
 		release = blockSqliteWrites(file);
-		await assert.rejects(m.runtime.changeBudget(request, allow));
+		await assert.rejects(m.runtime.withAuthority(createAuthority(allow)).changeBudget(request));
 		assert.equal(m.runtime.view().phase, "failed");
 		assert.equal(m.runtime.view().limits.maxPrimaryAttempts, runtimeLimits.maxPrimaryAttempts);
 		release();
@@ -314,8 +314,8 @@ test("Runtime budget: unknown SQLite writes seal the Session and leave neither a
 		await m.runtime.close();
 		reopened = await createRuntime({ ...m.config, reopenSessionFile: file });
 		assert.deepEqual(reopened.view().limits, runtimeLimits);
-		assert.equal(await reopened.budgetReceipt({ actorId: "owner", requestId: "locked" }, allow), null);
-		assert.deepEqual((await reopened.budgetHistory({}, allow)).items, []);
+		assert.equal(await reopened.withAuthority(createAuthority(allow)).budgetReceipt({ actorId: "owner", requestId: "locked" }), null);
+		assert.deepEqual((await reopened.withAuthority(createAuthority(allow)).budgetHistory({})).items, []);
 		assert.equal(m.f.requests.length, 0);
 	} finally {
 		release?.();
@@ -354,7 +354,7 @@ test("Runtime budget: zero admits primary, auxiliary and peer creation without r
 		const file = r.view().sessionFile;
 		await r.close();
 		reopened = await createRuntime({ ...m.config, limits: undefined, reopenSessionFile: file });
-		assert.deepEqual(await reopened.budgetPolicy(allow), {
+		assert.deepEqual(await reopened.withAuthority(createAuthority(allow)).budgetPolicy(), {
 			version: 0,
 			limits: zero,
 			budget: { primaryAttempts: 1, auxiliaryAttempts: 1 },
@@ -367,11 +367,11 @@ test("Runtime budget: zero admits primary, auxiliary and peer creation without r
 			limits: { ...zero, maxConversations: 2 },
 			reason: "Cap peers",
 		};
-		const receipt = await reopened.changeBudget(change, allow);
+		const receipt = await reopened.withAuthority(createAuthority(allow)).changeBudget(change);
 		await reopened.close();
 		reopened = await createRuntime({ ...m.config, limits: undefined, reopenSessionFile: file });
 		assert.deepEqual(
-			await reopened.budgetReceipt({ actorId: change.actorId, requestId: change.requestId }, allow),
+			await reopened.withAuthority(createAuthority(allow)).budgetReceipt({ actorId: change.actorId, requestId: change.requestId }),
 			receipt,
 		);
 		assert.deepEqual(reopened.view().limits, change.limits);

@@ -1,3 +1,4 @@
+import { createAuthority } from "@pakka/agent";
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { createRuntime } from "../../../packages/agent/src/index.ts";
@@ -206,9 +207,9 @@ test("WebUI people: version-one state reads without migration and authority rece
 		const store = m.runtime.store({ namespace: "test-people", maxBytes: 262144 });
 		const modern = await store.snapshot();
 		const { changes: _changes, personalOwnerId: _personalOwnerId, modeGeneration: _modeGeneration, ...legacy } = modern.data;
-		await store.compareAndSet(modern.version, { ...legacy, schema: 1 }, () => {
+		await store.withAuthority(createAuthority(() => {
 			people.current(admin);
-		});
+		})).compareAndSet(modern.version, { ...legacy, schema: 1 });
 		const before = await store.snapshot();
 		assert.equal(await people.lookupChange(admin, change), null);
 		assert.deepEqual(

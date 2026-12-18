@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { ConversationRef, JsonObject } from "@pakka/agent";
+import { createAuthority, type ConversationRef, type JsonObject } from "@pakka/agent";
 import {
 	decodeRevision,
 	recordsRefusal,
@@ -138,7 +138,7 @@ export function workReportRepository(repository: Repository) {
 	const { records, verified, check } = repository;
 	async function work(id: string, workId: string) {
 		return verified(async () => {
-			const cell = await records.get(workKey(id, workId), check);
+			const cell = await records.get(workKey(id, workId));
 			if (!cell.data) throw new TicketError("denied", "Original work not registered");
 			const value = decodeWork(cell.data);
 			if (value.ticketId !== id || value.id !== workId) throw Error("Original work identity differs");
@@ -147,7 +147,7 @@ export function workReportRepository(repository: Repository) {
 	}
 	async function summary(id: string, reportId: string) {
 		return verified(async () => {
-			const cell = await records.get(reportKey(id, reportId), check);
+			const cell = await records.get(reportKey(id, reportId));
 			if (!cell.data) throw new TicketError("denied", "Report not found");
 			const value = decodeSummary(cell.data);
 			if (value.ticketId !== id || value.id !== reportId) throw Error("Report identity differs");
@@ -157,7 +157,7 @@ export function workReportRepository(repository: Repository) {
 	async function report(id: string, reportId: string, version?: number) {
 		return verified(async () => {
 			const head = version === undefined ? await summary(id, reportId) : null;
-			const cell = await records.get(reportVersionKey(id, reportId, version ?? head!.value.version), check);
+			const cell = await records.get(reportVersionKey(id, reportId, version ?? head!.value.version));
 			if (!cell.data) throw new TicketError("denied", "Report not found");
 			const value = decodeReport(cell.data);
 			if (
@@ -173,7 +173,7 @@ export function workReportRepository(repository: Repository) {
 	}
 	async function revision(id: string, revision: number) {
 		return verified(async () => {
-			const cell = await records.get(`revision:${id}:${revision}`, check);
+			const cell = await records.get(`revision:${id}:${revision}`);
 			const value = decodeRevision(cell.data);
 			if (value.revision !== revision) throw Error("Original content revision differs");
 			return { cell, value };
@@ -192,18 +192,19 @@ export function workReportRepository(repository: Repository) {
 		check();
 		authorize();
 		try {
-			await records.commit(
-				{
+			await records
+				.withAuthority(
+					createAuthority(() => {
+						check();
+						authorize();
+					}),
+				)
+				.commit({
 					requestId: "work-report-attempt:" + randomUUID(),
 					reads: [...input.reads, { key, version: 0 }],
 					writes: [...input.writes, { key, data: json(input.request) }],
 					append: [...(input.append ?? [])],
-				},
-				() => {
-					check();
-					authorize();
-				},
-			);
+				});
 		} catch (error) {
 			if (recordsRefusal(error)) {
 				if (error.code !== "conflict") throw new TicketError(error.code, error.message);

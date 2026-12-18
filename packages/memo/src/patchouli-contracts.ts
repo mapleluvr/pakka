@@ -1,4 +1,4 @@
-import type { ToolInvocationScope } from "@pakka/agent";
+import type { Authority, ToolInvocationScope } from "@pakka/agent";
 import type { MemoActor, MemoClient, MemoOptions, MemoRef, Receipt } from "./contracts.ts";
 export interface ResearchDelivery {
 	readonly id: string;
@@ -12,15 +12,15 @@ export interface ResearchInput {
 export interface ResearchDriver {
 	readonly identity: Readonly<Record<string, unknown>>;
 	check(): void;
-	idle(check: () => void): Promise<boolean>;
+	idle(authority: Authority): Promise<boolean>;
 	checkInvocation(scope: ToolInvocationScope): void;
-	send(input: ResearchInput, check: () => void): Promise<ResearchDelivery>;
-	lookup(input: ResearchInput, check: () => void): Promise<ResearchDelivery | null>;
-	observe(receiptId: string, check: () => void): Promise<ResearchDelivery>;
+	send(input: ResearchInput, authority: Authority): Promise<ResearchDelivery>;
+	lookup(input: ResearchInput, authority: Authority): Promise<ResearchDelivery | null>;
+	observe(receiptId: string, authority: Authority): Promise<ResearchDelivery>;
 	/** Same request on one live Runtime shares its original cancellation through settlement.
 	 * Check authority before effects; a rejected call must have no delayed, unguarded effects.
 	 * A new Runtime may retry the same request only while the original run still holds its slot. */
-	cancel(requestId: string, check: () => void): Promise<void>;
+	cancel(requestId: string, authority: Authority): Promise<void>;
 }
 export interface ResearchScope {
 	readonly libraryId: string;
@@ -79,8 +79,8 @@ export interface PatchouliService {
 	connect(actor: MemoActor): PatchouliClient;
 	knowledgeForInvocation(scope: ToolInvocationScope): MemoClient;
 	finish(scope: ToolInvocationScope, input: { readonly runId: string }): Promise<ResearchRun>;
-	/** Same-service, exact completion result. Recheck synchronously after a consumer awaits it;
+	/** Same-service completion result (supports cloned plain-data payloads). Await before publishing;
 	 * lost publication authority does not undo the completed run. */
-	publicationCheck(result: ResearchRun): () => void;
+	publicationCheck(result: ResearchRun): () => Promise<void>;
 	close(): void;
 }

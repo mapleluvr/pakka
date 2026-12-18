@@ -1,9 +1,10 @@
-import type {
-	ConversationRef,
-	DeliveryReceipt,
-	Runtime,
-	ConversationConfigurationChange,
-	CatalogConfigurationReceipt,
+import {
+	createAuthority,
+	type ConversationRef,
+	type DeliveryReceipt,
+	type Runtime,
+	type ConversationConfigurationChange,
+	type CatalogConfigurationReceipt,
 } from "@pakka/agent";
 import {
 	MasRequestDenied,
@@ -138,7 +139,7 @@ export function createMasWorkbench(options: { readonly mas: Mas; readonly runtim
 					grants: ["send", "steer", "observe"],
 					initiator: { kind: "human", id },
 				})
-				.withAuthority(current);
+				.withAuthority(createAuthority(current));
 			const project = (member: Member, members: readonly Member[]): WorkbenchMember => {
 				check("read", member.ref);
 				const parent = members.find((row) => masAgentPrincipal(row.ref) === member.owner),
@@ -193,7 +194,7 @@ export function createMasWorkbench(options: { readonly mas: Mas; readonly runtim
 				if (query.from && !byKey.has(query.from)) return denied();
 				if (query.to && !byKey.has(query.to)) return denied();
 				if (query.cursor) {
-					const cursor = await mas.lookupReceipt(query.cursor, current);
+					const cursor = await mas.withAuthority(createAuthority(current)).lookupReceipt(query.cursor);
 					if (!cursor || !visible(cursor.target) || (cursor.source && !visible(cursor.source)))
 						return denied();
 				}
@@ -215,7 +216,9 @@ export function createMasWorkbench(options: { readonly mas: Mas; readonly runtim
 				let cursor = query.cursor;
 				const collected: import("@pakka/agent").CatalogDeliveryObservation[] = [];
 				do {
-					const page = await mas.history({ limit: 64, ...(cursor ? { cursor } : {}) }, current, accepts);
+					const page = await mas
+						.withAuthority(createAuthority(current))
+						.history({ limit: 64, ...(cursor ? { cursor } : {}) }, accepts);
 					for (const item of page.items) {
 						if (!query.status || item.receipt.status === query.status) collected.push(item);
 						if (collected.length > limit) break;
@@ -271,7 +274,9 @@ export function createMasWorkbench(options: { readonly mas: Mas; readonly runtim
 				check("read", saved);
 				const member = await rawClient.inspect(saved);
 				check("read", saved);
-				const snapshot = await runtime.readConversation(saved, () => check("read", saved));
+				const snapshot = await runtime
+					.withAuthority(createAuthority(() => check("read", saved)))
+					.readConversation(saved);
 				check("read", saved);
 				const readiness =
 					member.phase === "failed"
@@ -307,7 +312,7 @@ export function createMasWorkbench(options: { readonly mas: Mas; readonly runtim
 						grants: ["reply", "observe", "steer"],
 						initiator: { kind: "human", id },
 					})
-					.withAuthority(() => check("send", saved));
+					.withAuthority(createAuthority(() => check("send", saved)));
 			};
 			const readReceipt = async (receiptId: string, member?: ConversationRef) => {
 				current();
@@ -333,9 +338,11 @@ export function createMasWorkbench(options: { readonly mas: Mas; readonly runtim
 				const owner = authorizeOwner(saved);
 				const client = mas
 					.connect({ principal: owner.owner, source: null, grants: [action] })
-					.withAuthority(() => {
-						authorizeOwner(saved);
-					});
+					.withAuthority(
+						createAuthority(() => {
+							authorizeOwner(saved);
+						}),
+					);
 				await client[action](saved);
 				check("manage", saved);
 				return inspect(saved);
@@ -358,7 +365,7 @@ export function createMasWorkbench(options: { readonly mas: Mas; readonly runtim
 							grants: ["configure"],
 							initiator: { kind: "human", id },
 						})
-						.withAuthority(() => authorizeOwner(ref));
+						.withAuthority(createAuthority(() => authorizeOwner(ref)));
 					return project(await client.configure(ref, profile, requestId), all());
 				},
 				configureAgent: async (
@@ -374,7 +381,7 @@ export function createMasWorkbench(options: { readonly mas: Mas; readonly runtim
 							grants: ["configure"],
 							initiator: { kind: "human", id },
 						})
-						.withAuthority(() => authorizeOwner(ref));
+						.withAuthority(createAuthority(() => authorizeOwner(ref)));
 					return project(await client.configureAgent(ref, change, requestId), all());
 				},
 				configurationReceipt: async (input: MasConfigurationRequest) => {
@@ -389,7 +396,7 @@ export function createMasWorkbench(options: { readonly mas: Mas; readonly runtim
 							grants: ["configure"],
 							initiator: { kind: "human", id },
 						})
-						.withAuthority(() => authorizeOwner(original.target, true))
+						.withAuthority(createAuthority(() => authorizeOwner(original.target, true)))
 						.configurationReceipt(original);
 				},
 				view: async () => {
@@ -460,7 +467,7 @@ export function createMasWorkbench(options: { readonly mas: Mas; readonly runtim
 						data = structuredClone(input),
 						permission = data.mode === undefined || data.mode === "prompt" ? "send" : "steer";
 					check(permission, saved);
-					const client = rawClient.withAuthority(() => check(permission, saved));
+					const client = rawClient.withAuthority(createAuthority(() => check(permission, saved)));
 					const value = await client.send(saved, data);
 					check(permission, saved);
 					return value;
@@ -491,7 +498,7 @@ export function createMasWorkbench(options: { readonly mas: Mas; readonly runtim
 						check(permission, peer);
 					};
 					recheck();
-					const value = await client.withAuthority(recheck).reply(receiptId, data);
+					const value = await client.withAuthority(createAuthority(recheck)).reply(receiptId, data);
 					recheck();
 					return value;
 				},
@@ -502,7 +509,7 @@ export function createMasWorkbench(options: { readonly mas: Mas; readonly runtim
 						check("read", before.target);
 						if (before.source) check("read", before.source);
 					};
-					const value = await client.withAuthority(recheck).wait(receiptId, signal);
+					const value = await client.withAuthority(createAuthority(recheck)).wait(receiptId, signal);
 					recheck();
 					return value;
 				},
@@ -513,7 +520,7 @@ export function createMasWorkbench(options: { readonly mas: Mas; readonly runtim
 						if (before.source) check("send", before.source);
 					};
 					recheck();
-					const value = await client.withAuthority(recheck).withdraw(receiptId);
+					const value = await client.withAuthority(createAuthority(recheck)).withdraw(receiptId);
 					recheck();
 					return value;
 				},

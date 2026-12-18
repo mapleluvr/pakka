@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { ConversationRef, Runtime, RuntimeStore } from "@pakka/agent";
+import { createAuthority, type ConversationRef, type Runtime, type RuntimeStore } from "@pakka/agent";
 import type { PocketAuthority, PocketPeople } from "./pocket-people.js";
 import { decodeTarget } from "@pakka/protocol/extension-rpc";
 import {
@@ -476,10 +476,14 @@ async function open(
 					throw new PocketCollaborationRefusal("CAPACITY", "Collaboration capacity exceeded");
 				const data = metadata(draft);
 				try {
-					const committed = await store.compareAndSet(version, data, () => {
-						checkChat();
-						read(actor, saved, permission);
-					});
+					const committed = await store
+						.withAuthority(
+							createAuthority(() => {
+								checkChat();
+								read(actor, saved, permission);
+							}),
+						)
+						.compareAndSet(version, data);
 					state = decode(committed.data, sessionId, committed.version);
 					version = committed.version;
 				} catch (error) {

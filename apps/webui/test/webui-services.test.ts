@@ -419,7 +419,7 @@ test("WebUI budget publication: post-commit check failure retains an unknown eff
 	try {
 		const runtime = p.app.runtime,
 			sessionId = runtime.view().sessionId;
-		const initial = await runtime.budgetPolicy(() => {});
+		const initial = await runtime.budgetPolicy();
 		const change = {
 			requestId: "budget-publication",
 			expectedVersion: initial.version,

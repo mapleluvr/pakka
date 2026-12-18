@@ -164,7 +164,7 @@ for (const unconfirmed of [false, true])
 						assert.ok(row && typeof row === "object" && !Array.isArray(row));
 						return { ...row, ...(row.requestId === "original-click" ? { state: "running" } : {}) };
 					});
-					await store.compareAndSet(snapshot.version, { ...snapshot.data, rows }, () => {});
+					await store.compareAndSet(snapshot.version, { ...snapshot.data, rows });
 				}
 				const file = f.m.runtime.view().sessionFile;
 				await f.m.runtime.close();

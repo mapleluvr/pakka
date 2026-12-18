@@ -1,3 +1,4 @@
+import { createAuthority } from "@pakka/agent";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
@@ -72,7 +73,7 @@ for (const revocation of ["bundle", "invocation"] as const)
 					},
 				},
 			});
-			const client = service.connect({ id: "owner", check() {} });
+			const client = service.connect({ id: "owner", authority: createAuthority() });
 			runId = (
 				await client.request({ requestId: "finish", subject: "Complete without publication", refs: [] })
 			).runId;
