@@ -65,5 +65,6 @@
 - [x] `primary-request` 用真实 Pi / SQLite / 本地 HTTP 区分预演与发送、容量与不明拒绝、原路由与换路、授权与采纳；冷重开、队列和多主体竞争保留领域交界断言。归 heavy，纳入 affected runtime / history / webui 与 release；现有 core 继续覆盖调度、权限和原生投影。双协议实包回读另作专项。
 - [x] Windows，Node 24.15.0，npm 11.12.1，Pi 1.7.0，Durable 1.7.0-pakka.1。B5 联合候选 tree `3bfc4d596c4175d0ab8f6a98ef09a87d8958b810`（含本机路由装配，交付记录另记）：pack:agent（含 build）、check、两项 OpenSpec strict、变更源码格式均通过。19 文件 155/155；含目录失效后保留已完成工具组、恢复后原结果一次续行的回归。B4 扩大到 104 文件时内存保护中止，已完成 10 文件 36 项，无全量或发行验证结论。
 - [x] B5 降级自查：真实 Pi 与本机 HTTP，临时 Dynamite A4 双协议 8/8；自动整理关闭、11 次工具、输入上限 8,000 时各 3 次裁切，无上限 0 次；放不下时重开调整后仅一人续行。子进程退出或关闭 4/4，预留后发送前、收包后和关闭在途分别保留 preparing、possible-send 和 unknown，工具各一次，重开无重发。未使用外部模型或变更固定安装。完整本地证据 `B-primary-runtime-B5-20261222.zip`（505064 B），SHA-256 `1664cd1a6a4caa247a4b1412f57db54f73bb53f4268234fcea8e533dbf3a8a9e`。
+- [x] 回审 · B7（tree `b2b190765d552e90032b33e0fe07221c94229c00`，环境同 B5）。修正工具后凭据未就绪却误判停点过期；保留此前不同路由的容量拒绝。B 线降级自查：修复后仅新增一次请求，原工具执行一次；改历史、部分输出、失联、缩输出前的原路由及旧记录缺准备证据均不盲续。定向 20 文件 171/171；旧 B5 存储 3/3、真子进程 4/4、双协议 A4 临时实包 8/8；pack:agent、check、本项 OpenSpec strict、变更源码格式通过。完整本地证据 `B-primary-runtime-B7-20261222.zip`（182835 B），SHA-256 `25ad69a7985a5abd56dba962f49a978f9f215943fc89f0fbba714cc39fce9609`。
 
 交付状态区分：每批在独立工作分支完成后向 `dev` 提 PR（附 Intent / Mechanism / Verification），未经明确授权不直接向 `dev` 批量集成或向 `main` 发起发布 PR，亦不在产品验收完成前归档本 OpenSpec change。

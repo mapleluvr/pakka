@@ -5,12 +5,12 @@ import { createRuntime, type ProjectionPreview } from "../src/index.ts";
 import { runtimeFixture } from "./runtime-fixture.ts";
 import { createModels, createProvider } from "@earendil-works/pi-ai";
 import * as completions from "@earendil-works/pi-ai/api/openai-completions";
-function source(endpoint: string, provider = "primary", onAuth = () => {}) {
+function source(endpoint: string, provider = "primary", onAuth = () => {}, api = completions) {
 	const models = createModels();
 	models.setProvider(
 		createProvider({
 			id: provider,
-			api: { "openai-completions": completions },
+			api: { "openai-completions": api },
 			auth: {
 				apiKey: {
 					name: provider,
@@ -164,6 +164,201 @@ for (const scenario of [
 				assert.equal(m.runtime.view().budget.primaryAttempts, 2);
 			}
 		} finally {
+			await m.close();
+		}
+	});
+}
+test("primary: error after provider entry without onPayload has no proof of local refusal", async () => {
+	let entered = 0;
+	const m = await runtimeFixture((endpoint) => ({
+		model: "primary/local-model",
+		models: source(endpoint, "primary", allow, {
+			...completions,
+			streamSimple: () => {
+				entered++;
+				throw Error("credentials unavailable");
+			},
+		}),
+	}));
+	try {
+		const ref = m.runtime.view().conversations[0]!;
+		const original = await m.runtime
+			.root()
+			.connect("user", ["input.submit"])
+			.submit({ key: "one", text: "GO" });
+		await m.runtime.waitForIdle();
+		const work = await m.runtime.primaryWork(ref, { receiptId: original.id }, allow);
+		assert.equal(entered, 1);
+		assert.equal(m.f.requests.length, 0);
+		assert.equal(work?.attempts[0]?.status, "unknown");
+		assert.equal(work?.eligibility.reason, "unresolved");
+	} finally {
+		await m.close();
+	}
+});
+
+for (const scenario of ["repair", "edit", "partial", "lost", "joint-auth", "joint-loss"]) {
+	test("primary: after unsafe tool, credential failure and recovery / " + scenario, async () => {
+		let effects = 0,
+			credentials = 0,
+			repaired = false;
+		const joint = scenario.startsWith("joint-");
+		const m = await runtimeFixture(
+			(endpoint) => {
+				const auth = () => {
+					credentials++;
+					if (
+						!repaired &&
+						effects &&
+						(scenario === "repair" || scenario === "edit" || (scenario === "joint-auth" && credentials === 3))
+					)
+						throw Error("temporarily unavailable");
+				};
+				const models = source(endpoint, "primary", auth);
+				models.setProvider(source(endpoint, "second").getProvider("second")!);
+				return {
+					...(joint
+						? { models, model: "primary/local-model" }
+						: {
+								resolveApiKey: async () => {
+									auth();
+									return "fixture";
+								},
+							}),
+					tools: [
+						{
+							name: "stamp",
+							description: "stamp",
+							parameters: { type: "object", properties: {} },
+							replay: "unsafe",
+							async execute() {
+								effects++;
+								return "ONCE-ONLY";
+							},
+						},
+					],
+				};
+			},
+			undefined,
+			(p, n) => {
+				if (n === 1) return { tool: "stamp" };
+				if (joint && n === 2) return overflow(5000, p.max_tokens!, 9096);
+				if (scenario === "partial") return { text: "PARTIAL", finishReason: "content_filter" };
+				if (scenario === "lost" || scenario === "joint-loss") return { disconnect: true };
+				return { text: "ANSWER" };
+			},
+		);
+		let r = m.runtime;
+		try {
+			const namespace = { namespace: "repair", maxPending: 4 };
+			const cat = r.catalog(namespace);
+			let target = (await cat.enroll([{ key: "worker", data: { phase: "active" } }], allow))[0]!.ref;
+			const input = {
+				requestId: "original",
+				text: "GO",
+				principal: "p",
+				mode: "prompt",
+				target,
+				source: null,
+			} as const;
+			const sent = await cat.deliver(input, allow);
+			await r.waitForIdle();
+			const receipt = await cat.lookupRequest(input, allow);
+			assert.equal(receipt?.reason, "model_error");
+			const file = r.view().sessionFile;
+			const before = await r.primaryWork(target, { receiptId: sent.id }, allow);
+			const attempts = joint ? 3 : 2;
+			assert.equal(credentials, attempts);
+			assert.equal(before?.attempts.length, attempts);
+			assert.equal(before?.toolGroups[0]?.complete, true);
+			assert.equal(before?.attempts.at(-1)?.reserved, true);
+			assert.equal(effects, 1);
+			const local = ["repair", "edit", "joint-auth"].includes(scenario);
+			const http = attempts - Number(local);
+			assert.equal(m.f.requests.length, http);
+			await r.close();
+			repaired = true;
+			r = await createRuntime({ ...m.config, reopenSessionFile: file });
+			const proof = await r.primaryWork(target, { receiptId: sent.id }, allow);
+			assert.ok(proof);
+			assert.deepEqual(proof.attempts, before!.attempts);
+			assert.equal(credentials, attempts);
+			assert.equal(m.f.requests.length, http);
+			assert.equal(proof.unresolved, !local);
+			const last = proof.attempts.at(-1)!;
+			if (joint) {
+				const prior = proof.attempts[1]!;
+				assert.equal(prior.reason, "joint-limit");
+				assert.equal(last.retryOf, prior.attemptId);
+				assert.equal(last.outputTokens, 4096);
+			}
+			const action = {
+				workId: proof.workId,
+				revision: proof.revision,
+				principal: "p",
+				continuationId: "resume",
+			};
+			if (!local || joint) {
+				assert.equal(proof.eligibility.status, "denied");
+				assert.equal(proof.eligibility.reason, local ? "unavailable" : "unresolved");
+				await assert.rejects(r.continuePrimary(target, action, allow));
+				assert.equal(m.f.requests.length, http);
+				if (!joint) return;
+				target = (await r.catalog(namespace).configureAgent(target, { model: "second/local-model" }, allow))
+					.ref;
+				const changed = await r.primaryWork(target, { workId: proof.workId }, allow);
+				if (!local) {
+					assert.equal(changed?.eligibility.reason, "unresolved");
+					await assert.rejects(r.continuePrimary(target, { ...action, revision: changed!.revision }, allow));
+					assert.equal(m.f.requests.length, http);
+					return;
+				}
+				assert.equal(changed?.eligibility.reason, "route-changed");
+				action.revision = changed!.revision;
+			} else {
+				assert.equal(proof.eligibility.status, "continue");
+				if (scenario === "edit") {
+					const owner = (await r.conversation(target)).connect("owner", ["real_context.write"]);
+					owner.activateStrategy({ id: "edit", hooks: ["real_context.write"] });
+					assert.equal(
+						(
+							await owner.commit(owner.capture(), {
+								type: "edit",
+								targetId: receipt!.entryId!,
+								text: "changed",
+							})
+						).status,
+						"committed",
+					);
+					const changed = await r.primaryWork(target, { workId: proof.workId }, allow);
+					assert.equal(changed?.eligibility.reason, "stale");
+					await assert.rejects(r.continuePrimary(target, action, allow));
+					await assert.rejects(r.continuePrimary(target, { ...action, revision: changed!.revision }, allow));
+					assert.equal(m.f.requests.length, http);
+					return;
+				}
+			}
+			assert.equal(last.status, "local-refusal");
+			assert.equal(last.reason, "unavailable");
+			await r.continuePrimary(target, action, allow);
+			await r.waitForIdle();
+			assert.equal(m.f.requests.length, http + 1);
+			assert.equal(effects, 1);
+			assert.equal(r.view().budget.primaryAttempts, attempts + 1);
+			const messages = m.f.requests.at(-1)!.messages;
+			assert.deepEqual(messages.slice(0, -2), m.f.requests[0]!.messages);
+			assert.deepEqual(
+				messages.slice(-2).map((m) => m.role),
+				["assistant", "tool"],
+			);
+			assert.equal(messages.at(-1)?.content, "ONCE-ONLY");
+			assert.equal(messages.at(-1)?.tool_call_id, "call-1");
+			const done = await r.primaryWork(target, { continuationId: "resume" }, allow);
+			assert.equal(done?.eligibility.reason, "settled");
+			assert.equal(done?.attempts.at(-1)?.provider, joint ? "second" : last.provider);
+			if (!joint) assert.deepEqual(await r.catalog(namespace).lookupRequest(input, allow), receipt);
+		} finally {
+			await r.close();
 			await m.close();
 		}
 	});
@@ -329,50 +524,65 @@ test("primary: two tool steps and a steer survive the pause; revoke after admiss
 	}
 });
 
-for (const mode of ["cut", "switch", "missing-adoption"]) {
+for (const mode of ["cut", "switch", "switch-back", "switch-rejected", "missing-adoption"]) {
 	test("primary: confirmed provider input refusal + " + mode, async () => {
+		let offline = false;
 		const m = await runtimeFixture(
-			{ profiles: [{ id: "other", model: "next" }], primaryCapacity: () => ({ encoding: "o200k_base" }) },
+			{
+				profiles: [{ id: "other", model: "next" }],
+				primaryCapacity: () => ({ encoding: "o200k_base" }),
+				resolveApiKey: async () => {
+					if (offline) throw Error("offline");
+					return "fixture";
+				},
+			},
 			undefined,
-			(_, n) =>
-				n === 2
-					? {
-							error: 400,
-							detail: {
-								code: "context_length_exceeded",
-								type: "invalid_request_error",
-								message: "Input length (5800) exceeds model's maximum context length (4800)",
-							},
-						}
-					: { text: "ok" },
+			(p, n) =>
+				mode === "switch-rejected" && n === 3
+					? overflow(5000, p.max_tokens!, 6000)
+					: n === 2
+						? {
+								error: 400,
+								detail: {
+									code: "context_length_exceeded",
+									type: "invalid_request_error",
+									message: "Input length (5800) exceeds model's maximum context length (4800)",
+								},
+							}
+						: { text: "ok" },
 		);
 		try {
 			const cat = m.runtime.catalog({ namespace: "input-limit", maxPending: 3 });
 			const [member] = await cat.enroll([{ key: "worker", data: { phase: "active" } }], allow);
 			let target = member!.ref;
+			let authorized = 0;
 			const host = await m.runtime.conversation(target);
 			const client = host.connect("owner", ["real_context.write", "context_artifacts.write"]);
-			client.activateStrategy({ id: "context", hooks: ["real_context.write", "context_artifacts.write"] });
-			let authorized = 0;
-			client.bindStrategy("context").installProjector(async (frame, _, preview) => {
-				const plan = { status: "apply" as const, basis: frame.basis };
-				const base = await preview!(plan);
-				if (!base.cutTarget) return plan;
-				authorized++;
-				const entries = frame.projection.filter((e) =>
-					e.messages.some((m) => m.role === "user" || m.role === "assistant"),
-				);
-				const selected = entries.slice(0, 2).map((e) => e.sourceEntryId);
-				assert.ok(!selected.some((id) => base.protectedEntryIds.includes(id)));
-				const cut = { ...plan, replacements: [{ sourceEntryIds: selected, summary: "reference" }] };
-				const result = await preview!(cut);
-				assert.ok(result.inputTokens! <= base.cutTarget);
-				return {
-					...cut,
-					fingerprint: result.fingerprint,
-					...(mode === "cut" ? { adoption: { transactionId: "authorized", records: [{ selected }] } } : {}),
-				};
-			});
+			const install = () => {
+				client.activateStrategy({ id: "context", hooks: ["real_context.write", "context_artifacts.write"] });
+				return client.bindStrategy("context").installProjector(async (frame, _, preview) => {
+					const plan = { status: "apply" as const, basis: frame.basis };
+					const base = await preview!(plan);
+					if (!base.cutTarget) return plan;
+					authorized++;
+					const entries = frame.projection.filter((e) =>
+						e.messages.some((m) => m.role === "user" || m.role === "assistant"),
+					);
+					const selected = entries.slice(0, 2).map((e) => e.sourceEntryId);
+					assert.ok(!selected.some((id) => base.protectedEntryIds.includes(id)));
+					const cut = { ...plan, replacements: [{ sourceEntryIds: selected, summary: "reference" }] };
+					const result = await preview!(cut);
+					assert.ok(result.inputTokens! <= base.cutTarget);
+					return {
+						...cut,
+						fingerprint: result.fingerprint,
+						...(mode !== "missing-adoption"
+							? { adoption: { transactionId: "authorized", records: [{ selected }] } }
+							: {}),
+					};
+				});
+			};
+			const unplug = install();
 			const submit = { principal: "actor", mode: "prompt" as const, target, source: null };
 			await cat.deliver({ ...submit, text: stamp, requestId: "past" }, allow);
 			await m.runtime.waitForIdle();
@@ -387,26 +597,50 @@ for (const mode of ["cut", "switch", "missing-adoption"]) {
 				revision: stop!.revision,
 			};
 			await assert.rejects(m.runtime.continuePrimary(target, action, allow));
-			if (mode === "switch") {
+			if (mode.startsWith("switch")) {
+				unplug();
+				offline = mode === "switch-back";
 				target = (await cat.configureAgent(target, { model: "next" }, allow)).ref;
 				await assert.rejects(m.runtime.primaryWork(submit.target, {}, allow));
 				const route = await m.runtime.primaryWork(target, { workId: stop!.workId }, allow);
 				assert.equal(route?.eligibility.reason, "route-changed");
 				await assert.rejects(m.runtime.continuePrimary(target, action, allow));
 				await m.runtime.continuePrimary(target, { ...action, revision: route!.revision }, allow);
+				if (mode !== "switch") {
+					await m.runtime.waitForIdle();
+					assert.equal(m.f.requests.length, offline ? 2 : 3);
+					if (!offline) {
+						const second = await m.runtime.primaryWork(target, { workId: action.workId }, allow);
+						assert.equal(second?.attempts.at(-1)?.reason, "joint-limit");
+						assert.equal(second?.eligibility.status, "denied");
+					}
+					offline = false;
+					target = (await cat.configureAgent(target, { model: "local-model" }, allow)).ref;
+					install();
+					const back = await m.runtime.primaryWork(target, { workId: stop!.workId }, allow);
+					assert.equal(back?.eligibility.status, "cut");
+					await m.runtime.continuePrimary(
+						target,
+						{ ...action, revision: back!.revision, continuationId: "back", cut: true },
+						allow,
+					);
+				}
 			} else await m.runtime.continuePrimary(target, { ...action, cut: true }, allow);
 			await m.runtime.waitForIdle();
 			const after = await m.runtime.primaryWork(target, { continuationId: "cont" }, allow);
 			assert.equal(authorized, mode === "switch" ? 0 : 1);
-			assert.equal(m.f.requests.length, mode === "missing-adoption" ? 2 : 3);
-			assert.equal(after!.attempts.at(-1)?.adoptionId, mode === "cut" ? "authorized" : null);
-			assert.equal(after!.continuations[0]?.cut, mode !== "switch");
+			assert.equal(m.f.requests.length, mode === "missing-adoption" ? 2 : mode === "switch-rejected" ? 4 : 3);
+			assert.equal(
+				after!.attempts.at(-1)?.adoptionId,
+				authorized && mode !== "missing-adoption" ? "authorized" : null,
+			);
+			assert.equal(after!.continuations.at(-1)?.cut, mode !== "switch");
 			if (mode === "missing-adoption") assert.equal(after?.eligibility.status, "cut");
 			else {
 				assert.equal(after?.eligibility.reason, "settled");
-				assert.equal(m.f.requests[2]!.model, mode === "switch" ? "next" : "local-model");
+				assert.equal(m.f.requests.at(-1)!.model, mode === "switch" ? "next" : "local-model");
 				assert.equal(
-					m.f.requests[2]!.messages.some((v) => v.content === stamp),
+					m.f.requests.at(-1)!.messages.some((v) => v.content === stamp),
 					mode === "switch",
 				);
 			}

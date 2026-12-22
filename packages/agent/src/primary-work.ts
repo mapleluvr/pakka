@@ -16,11 +16,28 @@ export type WorkRecord = {
 		principal: string;
 		revision: string;
 		target: number | null;
+		cutRoute?: string;
 	}[];
 	managed: boolean;
 	route: string;
-	hold?: { route: string; target: number | null };
+	/** Per rejected route: a required cut target, or null when a cut cannot authorize dispatch. */
+	holds?: Record<string, number | null>;
+	hold?: { route: string; target: number | null }; // earlier single-route records
+	setupFailure?: { attemptId: string; timestamp: number };
 };
+export function primaryHolds(work: WorkRecord): Record<string, number | null> {
+	if (work.holds) return work.holds;
+	// Old records stored only the last input cap. A later joint refusal can refer
+	// to a different route, so retain both constraints until a normal response.
+	const holds: Record<string, number | null> = {};
+	if (work.hold) holds[work.hold.route] = work.hold.target;
+	const last = work.attempts.at(-1);
+	if (last?.status === "provider-refusal" || last?.retryOf) {
+		if (last.reason !== "input-limit" || work.hold?.route !== work.route) holds[work.route] = null;
+	}
+	return holds;
+}
+
 export function primaryHistory(projection: ContextFrame["projection"], inputs: WorkRecord["inputs"]) {
 	const protectedIds = new Set(inputs.map((i) => i.entryId));
 	const first = inputs[0]?.entryId;

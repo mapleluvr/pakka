@@ -19,6 +19,7 @@ import {
 	GenerationTask,
 	ToolTask,
 	ToolResultEntry,
+	AssistantEntry,
 	CompactionEntry,
 	defineDoc,
 	defineDocFamily,
@@ -129,8 +130,8 @@ import type {
 } from "./types.ts";
 import { capacity, measure, limitReason, type RequestScope } from "./primary-capacity.ts";
 import type { RequestEncoding, ProjectedRequest } from "./strategy-control.ts";
-import { primaryHistory, unresolved, type WorkRecord, type Mutable } from "./primary-work.ts";
-import { rejection } from "./primary-stream.ts";
+import { primaryHistory, primaryHolds, unresolved, type WorkRecord, type Mutable } from "./primary-work.ts";
+import { emptyPrimaryError, rejection } from "./primary-stream.ts";
 import type {
 	HostOptions,
 	WriterRecoveryOptions,
@@ -4214,11 +4215,54 @@ async function encodePrimary(
 	return result;
 }
 
+// Same native task, model and exactly one immutable terminal after the request.
+// An edit, a second terminal or a later branch cannot stand in for this stop.
+async function primaryErrorTail(
+	tx: Tx,
+	id: ConversationId,
+	work: WorkRecord,
+	last: PrimaryAttempt,
+	leaf: EntryId,
+) {
+	if (!work.leaf || !last.reserved || (last.status !== "local-refusal" && last.status !== "provider-refusal"))
+		return false;
+	const page = await tx.scanEntries(
+		{ conversationId: id, minEntryId: Number(work.leaf) as EntryId, order: "ascending" },
+		3,
+	);
+	const [anchor, terminal] = page.items;
+	const response = terminal?.model?.[0];
+	if (
+		page.items.length !== 2 ||
+		String(anchor?.id) !== work.leaf ||
+		terminal?.id !== leaf ||
+		terminal.conversationId !== id ||
+		terminal.kind !== AssistantEntry.kind ||
+		String(terminal.byTaskId) !== last.taskId ||
+		terminal.model?.length !== 1 ||
+		response?.role !== "assistant" ||
+		!emptyPrimaryError(last, response)
+	)
+		return false;
+	if (last.status === "provider-refusal") return true;
+	// Legacy local-refusal alone does not prove that the provider wasn't entered.
+	return (
+		last.reason === "unavailable" &&
+		work.setupFailure?.attemptId === last.attemptId &&
+		work.setupFailure.timestamp === response.timestamp
+	);
+}
+
 type PrimaryStreamCall = Models["streamSimple"];
 interface PrimaryDispatch {
 	actual?: Model<Api>;
 	payload: (body: unknown, model: Model<Api>) => Promise<unknown>;
-	settle: (message: AssistantMessage, statuses: readonly number[], partial: boolean) => Promise<boolean>;
+	settle: (
+		message: AssistantMessage,
+		statuses: readonly number[],
+		partial: boolean,
+		setup: boolean,
+	) => Promise<boolean>;
 	check: () => void;
 	verify: (body: unknown) => void;
 }
@@ -4241,9 +4285,16 @@ function primaryModelsGuard(base: Models): Models {
 					for (let step = 0; step < 2; step++) {
 						const statuses: number[] = [];
 						let partial = false;
+						// Pi Models runs transformHeaders after resolving auth and before entering
+						// the provider. Track that boundary separately on the adjusted attempt.
+						let setup = true;
 						const inner = target.streamSimple(model, context, {
 							...options,
 							maxRetries: 0,
+							transformHeaders: (headers) => {
+								setup = false;
+								return options?.transformHeaders ? options.transformHeaders(headers) : headers;
+							},
 							onPayload: async (body, actual) => {
 								gate.actual = actual;
 								const prepared = await options?.onPayload?.(body, actual);
@@ -4258,12 +4309,13 @@ function primaryModelsGuard(base: Models): Models {
 							},
 						});
 						for await (const event of inner) {
+							if (event.type !== "error") setup = false;
 							if (event.type === "error" || event.type === "done") continue;
 							if (event.partial.content.length) partial = true;
 							output.push(event);
 						}
 						const message = await inner.result();
-						if ((await gate.settle(message, statuses, partial)) && step === 0) continue;
+						if ((await gate.settle(message, statuses, partial, setup)) && step === 0) continue;
 						if (message.stopReason === "error" || message.stopReason === "aborted")
 							output.push({ type: "error", reason: message.stopReason, error: message });
 						else
@@ -4430,7 +4482,6 @@ export class DurableAdapter {
 					? storedJson<WorkRecord["continuations"][number]>(continuation)
 					: undefined,
 				firstContinuation: !!continuation && previous?.continuationId !== continuation.continuationId,
-				route: work.route,
 			};
 		});
 		return opened;
@@ -4524,7 +4575,7 @@ export class DurableAdapter {
 				return await refuse("Execution environment unavailable");
 			}
 			const cutTarget = continuation?.cut && opened.firstContinuation ? continuation.target : null;
-			if (cutTarget !== null && opened.route !== route.route)
+			if (cutTarget !== null && continuation?.cutRoute !== route.route)
 				return await refuse("Authorized cut route changed");
 			const scope: RequestScope = {
 				workId,
@@ -4698,8 +4749,18 @@ export class DurableAdapter {
 						return undefined;
 					}
 				},
-				settle: async (message, statuses, partial) => {
+				settle: async (message, statuses, partial, setup) => {
 					if (denied) return false;
+					const setupFailure =
+						!dispatched &&
+						setup &&
+						!gate.actual &&
+						!partial &&
+						!statuses.length &&
+						!signal.aborted &&
+						!message.responseId &&
+						!message.deferred &&
+						emptyPrimaryError(attempt, message);
 					const matched =
 						dispatched &&
 						message.api === model.api &&
@@ -4718,22 +4779,23 @@ export class DurableAdapter {
 						attempt.status = "response";
 						attempt.reason = null;
 					} else {
-						attempt.status = dispatched ? "unknown" : "local-refusal";
-						attempt.reason = !dispatched
+						attempt.status = setupFailure ? "local-refusal" : "unknown";
+						attempt.reason = setupFailure
 							? "unavailable"
 							: statuses.some((n) => n === 400 || n === 422)
 								? "inconsistent"
 								: "transport";
 					}
 					await this.#recordPrimary(workId, attempt, (w) => {
-						if (attempt.status === "response") delete w.hold;
-						if (refusal?.reason === "input-limit")
-							w.hold = {
-								route: route.route,
-								target: attempt.inputTokens
+						if (setupFailure) w.setupFailure = { attemptId: attempt.attemptId, timestamp: message.timestamp };
+						if (attempt.status === "response") delete w.holds;
+						if (refusal) {
+							w.holds ??= {};
+							w.holds[route.route] =
+								refusal.reason === "input-limit" && attempt.inputTokens
 									? Math.max(1, Math.floor(attempt.inputTokens * (refusal.limit / refusal.input) * 0.9))
-									: null,
-							};
+									: null;
+						}
 					});
 					if (!refusal?.fit || adjustment || signal.aborted) return false;
 					try {
@@ -6263,75 +6325,33 @@ export class DurableAdapter {
 			original.status === "unanswered"
 		) {
 			reason = "stale";
-			if (
-				last.status === "local-refusal" &&
-				live.runFailure.reason === "blocked" &&
-				String(leaf) === work.leaf
-			) {
-				reason = "local-refusal";
-				status = "continue";
-				if (work.hold) {
+			const blocked =
+				last.status === "local-refusal" && live.runFailure.reason === "blocked" && String(leaf) === work.leaf;
+			const terminal =
+				live.runFailure.reason === "model_error" &&
+				String(live.runFailure.first) === work.first &&
+				leaf &&
+				(await primaryErrorTail(tx, id, work, last, leaf));
+			if (blocked || terminal) {
+				// A failed reduced-output setup cannot erase the earlier refusal and
+				// grant a new attempt with the original, oversized output settings.
+				const holds = primaryHolds(work);
+				if (!Object.keys(holds).length) {
+					reason = "local-refusal";
+					status = "continue";
+				} else {
 					reason = "unavailable";
-					status = "denied";
 					try {
-						const current = route && route.#primaryRoute();
-						if (current && current.route !== work.hold.route) {
+						const current = route.#primaryRoute();
+						if (!Object.hasOwn(holds, current.route)) {
 							reason = "route-changed";
 							status = "continue";
-						} else if (current?.policy.encoding && work.hold.target) {
+						} else if (current.policy.encoding && holds[current.route]) {
 							reason = "input-limit";
 							status = "cut";
 						}
 					} catch {
 						/* Preserve the earlier rejection when the route is unavailable. */
-					}
-				}
-			}
-			if (
-				last.status === "provider-refusal" &&
-				live.runFailure.reason === "model_error" &&
-				leaf &&
-				work.leaf
-			) {
-				// Durable archives the failed assistant but excludes it from the next context.
-				// Permit exactly this event after the recorded request, never another edit.
-				const page = await tx.scanEntries(
-					{ conversationId: id, minEntryId: Number(work.leaf) as EntryId, order: "ascending" },
-					3,
-				);
-				const terminal = page.items[1];
-				const response = terminal?.model?.[0];
-				if (
-					page.items.length === 2 &&
-					String(page.items[0]?.id) === work.leaf &&
-					terminal?.id === leaf &&
-					String(terminal.byTaskId) === last.taskId &&
-					terminal.model?.length === 1 &&
-					response?.role === "assistant" &&
-					response.stopReason === "error" &&
-					!response.content.length &&
-					response.model === last.model &&
-					response.api === last.api &&
-					response.provider === last.provider
-				) {
-					reason = "unavailable";
-					try {
-						const current = route && route.#primaryRoute();
-						if (current && current.route !== work.route) {
-							reason = "route-changed";
-							status = "continue";
-						} else if (
-							last.reason === "input-limit" &&
-							last.inputTokens &&
-							last.providerInputTokens &&
-							last.providerLimit &&
-							current?.policy.encoding
-						) {
-							reason = "input-limit";
-							status = "cut";
-						}
-					} catch {
-						/* Evidence remains readable without current model access. */
 					}
 				}
 			}
@@ -6457,9 +6477,12 @@ export class DurableAdapter {
 					type: "continue",
 					requestId: "pakka.primary." + continuationId,
 				});
-				const target = input.cut ? (record.hold?.target ?? null) : null;
-				if (input.cut && (!target || source.route !== record.hold?.route))
-					throw new MutationDenied("Missing rejection target");
+				const holds = primaryHolds(proof.work);
+				const target = input.cut ? (holds[source.route] ?? null) : null;
+				if (input.cut ? !target : Object.hasOwn(holds, source.route))
+					throw new MutationDenied("Rejection constraint changed");
+				record.holds = holds;
+				delete record.hold;
 				record.continuations.push({
 					continuationId,
 					submissionId: String(submission),
@@ -6467,6 +6490,7 @@ export class DurableAdapter {
 					revision,
 					cut: !!input.cut,
 					target,
+					...(input.cut ? { cutRoute: source.route } : {}),
 				});
 				index.workId = workId;
 				checkAuthority(current);

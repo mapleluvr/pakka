@@ -16,6 +16,20 @@ const joint = new RegExp(
 const inputOnly =
 	/^input length \(([1-9]\d*)\) exceeds (?:the )?model's maximum context length \(([1-9]\d*)\)\.?$/i;
 
+export function emptyPrimaryError(attempt: PrimaryAttempt, message: AssistantMessage): boolean {
+	const u = message.usage;
+	return (
+		message.role === "assistant" &&
+		message.stopReason === "error" &&
+		message.content.length === 0 &&
+		message.api === attempt.api &&
+		message.model === attempt.model &&
+		message.provider === attempt.provider &&
+		!!u &&
+		[u.input, u.output, u.cacheWrite, u.cacheRead, u.totalTokens].every((v) => v === 0)
+	);
+}
+
 // Only the terminal, non-streamed 400/422 for this exact dispatch can
 // authorize a smaller output. Never match arbitrary content or diagnostics.
 export function rejection(
@@ -32,16 +46,9 @@ export function rejection(
 		!["openai-completions", "openai-responses"].includes(attempt.api) ||
 		statuses.length !== 1 ||
 		![400, 422].includes(statuses[0]!) ||
-		message.role !== "assistant" ||
-		message.stopReason !== "error" ||
-		message.content.length ||
-		message.api !== attempt.api ||
-		message.model !== attempt.model ||
-		message.provider !== attempt.provider
+		!emptyPrimaryError(attempt, message)
 	)
 		return;
-	const u = message.usage;
-	if (!u || [u.input, u.output, u.cacheWrite, u.cacheRead, u.totalTokens].some((v) => v !== 0)) return;
 	const match = /^(?:[^\r\n]* API error \((400|422)\)|(400|422)): (\{.*\})$/s.exec(
 		message.errorMessage ?? "",
 	);
