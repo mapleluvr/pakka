@@ -47,4 +47,9 @@
 - [x] 复用同一条真实请求链验证 `tool_search` 披露、工具调用和刷新生效。将观察流的慢读、撤权、取消与最终文本断言并入 codemode 嵌套调用，核对父子调用身份。
 - [x] 保留 `runtime-safety` 的真实 SQLite 写锁竞争。让 `runtime-records` 在插入时触发失败，重开后核对记录和回执均未写入。单源与多源各保留一条超过旧上限的全文检查。工具输出仍逐维检查边界值和越界值。见[测试精简验证](../../../docs/verification/RUNTIME-TEST-DEDUP.md)。
 
+### 工具后主请求结算边界 · 2026-12-22
+
+- [x] `post-tool-settlement` 覆盖同次投影修正或拒绝、预留后来源失效、凭据失败与收包后断线，对照原 Catalog 投递、重开后并发同身份提交、授权回读的完整工具原文、预留和实际 HTTP。复用真实 Pi / SQLite / HTTP fixture，按 heavy 串行纳入 affected runtime 与 release；现有 core 保留投影与模型路径，新增组合不进入 core，沿用现有选择规则。独立 Harness 的续行、异常退出及 Pocket 回执对照仅作专项验证。
+- [x] Windows、Node 24.15.0、npm 11.12.1，`ce56fd5` 加测试候选：build、check、11 个文件 58 项回归和两个测试文件格式通过。另在该基线与 `17b6a8b` 各复跑 38 组本机探针；同身份投递保留原结算，跨暂停续行资格仍未提供。未改变公共接口、产品归档或 Durable；未做全量发布验证。本地证据包 `B-host-continuation-20261222.zip`（172379 B），SHA-256 `6ecfa7b889471d01047b4068d0ca3bd3476fa453ef9ca14c06f1523958ac4cb7`。
+
 交付状态区分：每批在独立工作分支完成后向 `dev` 提 PR（附 Intent / Mechanism / Verification），未经明确授权不直接向 `dev` 批量集成或向 `main` 发起发布 PR，亦不在产品验收完成前归档本 OpenSpec change。

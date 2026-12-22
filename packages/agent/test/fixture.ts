@@ -28,6 +28,7 @@ export type Answer = (
 	| { tool: string; args?: Record<string, unknown>; argsJson?: string }
 	| { toolCalls: { tool: string; args?: Record<string, unknown>; argsJson?: string }[] }
 	| { error: number }
+	| { disconnect: true }
 ) & {
 	finishReason?: string;
 	usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number } | null;
@@ -57,6 +58,11 @@ export async function fixture(
 			authorization.push(request.headers.authorization);
 			const n = requests.length;
 			const answer = await reply(payload, n);
+			if ("disconnect" in answer) {
+				// Body received and recorded; deliberately send no response bytes.
+				response.destroy();
+				return;
+			}
 			if ("error" in answer) {
 				response.writeHead(answer.error, { "content-type": "application/json" });
 				response.end(JSON.stringify({ error: { message: "LOCAL-FAILURE" } }));
