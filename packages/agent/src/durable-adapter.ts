@@ -1912,7 +1912,9 @@ async function probeExistingStorage(
 	} finally {
 		await reader.close();
 	}
-	const probe = new DatabaseSync(file, { readOnly: true });
+	// Windows backup and staging paths can exceed MAX_PATH. Keep the canonical identity
+	// for comparisons and pass its extended spelling only at the SQLite boundary.
+	const probe = new DatabaseSync(toNamespacedPath(file), { readOnly: true });
 	const owner: OwnedSqlite = {
 		close: async () => {
 			if (probe.isOpen) probe.close();
@@ -2033,11 +2035,12 @@ async function readRuntimeRecord(view: SqliteReaderView): Promise<RuntimeRecord 
 
 // Opening the writer can irreversibly migrate the SQLite indexes. Verify the owner first.
 async function maintenanceOwner(storageDir: string, expected: string | undefined) {
-	const reader = await openNodeSqliteReader(join(storageDir, SQLITE_DESCRIPTION.file));
+	const reader = await openNodeSqliteReader(toNamespacedPath(join(storageDir, SQLITE_DESCRIPTION.file)));
 	try {
 		const identity = await reader.snapshot(async (view) => {
+			const requiresWriterMigration = view.requiresWriterMigration;
 			const runtime = await readRuntimeRecord(view);
-			if (runtime) return { sessionId: runtime.sessionId, kind: "runtime" as const };
+			if (runtime) return { sessionId: runtime.sessionId, kind: "runtime" as const, requiresWriterMigration };
 			const record = await view.findDocument(
 				{ kind: CompresserPolicyDoc.definition.kind, scope: { kind: "session" } },
 				"current",
@@ -2046,12 +2049,12 @@ async function maintenanceOwner(storageDir: string, expected: string | undefined
 			const saved = record && (await view.document(record.id, "current", BACKGROUND_CONTEXT));
 			if (!saved || saved.version !== CompresserPolicyDoc.definition.version)
 				throw new Error("Maintenance Session identity mismatch");
-			return { sessionId: saved.value.sessionId, kind: "compresser" as const };
+			return { sessionId: saved.value.sessionId, kind: "compresser" as const, requiresWriterMigration };
 		}, BACKGROUND_CONTEXT);
 		const { sessionId, kind } = identity;
 		if (typeof sessionId !== "string" || !sessionId || (expected !== undefined && expected !== sessionId))
 			throw new Error("Maintenance Session identity mismatch");
-		if (kind === "compresser") return { sessionId, kind, cwd: undefined };
+		if (kind === "compresser") return { ...identity, cwd: undefined };
 		const provenance = JSON.parse(
 			await readFile(join(storageDir, "provenance.json"), "utf8"),
 		) as ProvenanceData;
@@ -2061,10 +2064,26 @@ async function maintenanceOwner(storageDir: string, expected: string | undefined
 			!isAbsolute(provenance.cwd)
 		)
 			throw new Error("Maintenance provenance identity mismatch");
-		return { sessionId, kind, cwd: provenance.cwd };
+		return { ...identity, cwd: provenance.cwd };
 	} finally {
 		await reader.close(BACKGROUND_CONTEXT);
 	}
+}
+
+/** Read an existing Runtime or Compresser without acquiring a writer or starting recovery. */
+export async function inspectStorageCompatibility(options: {
+	readonly storageDir: string;
+	readonly expectedSessionId: string;
+}) {
+	const storageDir = realpathSync(options.storageDir);
+	if (resolve(options.storageDir) !== storageDir || !options.expectedSessionId)
+		throw new Error("Maintenance physical storage identity mismatch");
+	await probeExistingStorage(storageDir);
+	const { sessionId, kind, requiresWriterMigration } = await maintenanceOwner(
+		storageDir,
+		options.expectedSessionId,
+	);
+	return Object.freeze({ sessionId, kind, requiresWriterMigration });
 }
 
 function maintenanceStores(options: Pick<StorageMaintenanceOptions, "stores">) {
@@ -2092,7 +2111,7 @@ export async function readStoredRuntimeMetadata(
 		throw new Error("Maintenance physical storage identity mismatch");
 	const approved = maintenanceStores(options);
 	await probeExistingStorage(storageDir);
-	const reader = await openNodeSqliteReader(join(storageDir, SQLITE_DESCRIPTION.file));
+	const reader = await openNodeSqliteReader(toNamespacedPath(join(storageDir, SQLITE_DESCRIPTION.file)));
 	try {
 		return await reader.snapshot(async (view) => {
 			const runtime = await readRuntimeRecord(view);
@@ -2164,7 +2183,12 @@ export async function openStorageMaintenance(
 	let closed = false,
 		inspectionFailed = false;
 	try {
-		const { sessionId, kind, cwd } = await maintenanceOwner(storageDir, expectedSessionId);
+		const { sessionId, kind, cwd, requiresWriterMigration } = await maintenanceOwner(
+			storageDir,
+			expectedSessionId,
+		);
+		if (!inspection && options.preserveSchema && requiresWriterMigration !== false)
+			throw new Error("Storage migration required. Please use the original CLI for recovery.");
 		if (inspection) {
 			// Exercise the candidate writer on a consistent SQLite backup, including any committed WAL.
 			scratch = await mkdtemp(join(tmpdir(), "pk-probe-"));
@@ -2415,7 +2439,7 @@ async function openPersistentStorage(
 	else if (reopening || existsSync(file) || existsSync(join(storageDir, "main.jsonl"))) {
 		throw new Error("Storage backend identity description is missing");
 	}
-	const handle = new DatabaseSync(file, { timeout: 5000 }),
+	const handle = new DatabaseSync(toNamespacedPath(file), { timeout: 5000 }),
 		database = new NodeSqliteDatabase(handle);
 	let published = false;
 	opened({
@@ -2604,7 +2628,7 @@ export async function readStoredConversation(
 	try {
 		const before = sourceIdentity();
 		const context = executionContext(options.signal);
-		const reader = await openNodeSqliteReader(before.file);
+		const reader = await openNodeSqliteReader(toNamespacedPath(before.file));
 		let result: StoredConversationResult;
 		try {
 			authorize();
@@ -2621,7 +2645,11 @@ export async function readStoredConversation(
 					if (!record) return undefined;
 					const saved = await read.document(record.id, "current", context);
 					authorize();
-					if (!saved || saved.version !== version) throw new StoredHistoryReadRefusal("unsupported");
+					// v4 adds retry.from; saved previews use only fields shared with v3.
+					// Do not migrate a document while browsing an unopened Session.
+					const legacyLive = kind === LiveDoc.definition.kind && version === 4 && saved?.version === 3;
+					if (!saved || (saved.version !== version && !legacyLive))
+						throw new StoredHistoryReadRefusal("unsupported");
 					return saved.value;
 				};
 				const state = await document(RuntimeDoc.definition.kind, RuntimeDoc.definition.version, {
@@ -3364,7 +3392,7 @@ async function inspectStorageReadOnly(storageDir: string): Promise<{
 		readonly currentModel: string | null;
 	}[];
 }> {
-	const dbFile = join(storageDir, "main.sqlite");
+	const dbFile = toNamespacedPath(join(storageDir, SQLITE_DESCRIPTION.file));
 	const reader = await openNodeSqliteReader(dbFile);
 	let runtime: RuntimeRecord | undefined;
 	let pendingRecords = 0;
@@ -9483,8 +9511,8 @@ export class DurableAdapter {
 			let reader: DatabaseSync | undefined;
 			let storage: Storage | undefined;
 			try {
-				reader = new DatabaseSync(this.#sessionFile, { readOnly: true });
-				const file = join(dir, "snapshot.sqlite");
+				reader = new DatabaseSync(toNamespacedPath(this.#sessionFile), { readOnly: true });
+				const file = toNamespacedPath(join(dir, "snapshot.sqlite"));
 				await backup(reader, file);
 				reader.close();
 				reader = undefined;

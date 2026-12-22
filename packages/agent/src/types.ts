@@ -20,6 +20,8 @@ export interface StorageMaintenanceWork {
 export interface StorageMaintenanceOptions {
 	/** Test the candidate writer on a temporary consistent copy. Commit is disabled, backup preserves the original. */
 	readonly inspection?: "isolated-snapshot";
+	/** Reject an in-place writer if opening it would upgrade the source schema. */
+	readonly preserveSchema?: boolean;
 	readonly storageDir: string;
 	readonly expectedSessionId?: string;
 	readonly stores: readonly RuntimeStoreOptions[];

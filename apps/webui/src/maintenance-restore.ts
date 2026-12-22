@@ -12,7 +12,14 @@ import {
 	replacePrivateJson,
 	assertPlainPath,
 } from "./private-files.ts";
-import { verifyProductBackup, backupFiles, streamCopy, declaredRoots, digest } from "./maintenance-backup.ts";
+import {
+	verifyProductBackup,
+	backupFiles,
+	streamCopy,
+	declaredRoots,
+	digest,
+	type ProductBackup,
+} from "./maintenance-backup.ts";
 import { preserveOriginalBytes } from "./maintenance-preserve.ts";
 
 type RestorePhase = "prepared" | "staged" | "publishing" | "held" | "resuming" | "resumed";
@@ -147,8 +154,11 @@ export async function restoreProduct(
 	source: string,
 	target: MaintenanceTarget,
 	confirm?: string,
+	rollback?: ProductBackup,
 ) {
 	const manifest = await verifyProductBackup(source);
+	if (rollback && JSON.stringify(manifest) !== JSON.stringify(rollback))
+		throw new Error("Rollback backup changed after preflight");
 	if (manifest.control.sessionId !== target.sessionId || manifest.control.dataDir !== target.dataDir)
 		throw new Error("Backup does not belong to original Session/location");
 	if (!confirm)
@@ -257,6 +267,7 @@ export async function restoreProduct(
 				await recoverStagedClaim(storageDir);
 				const owner = await openStorageMaintenance({
 					storageDir,
+					preserveSchema: !!rollback,
 					expectedSessionId: domain.sessionId,
 					stores: domain.sessionId === target.sessionId ? stores() : [],
 				});

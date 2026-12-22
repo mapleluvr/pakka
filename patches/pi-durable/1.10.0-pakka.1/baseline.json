@@ -1,0 +1,48 @@
+{
+	"upstreamVersion": "1.10.0",
+	"upstreamCommit": "23b38e60d3506a7fefc2b31db65e680f4d7a8350",
+	"patchedVersion": "1.10.0-pakka.1",
+	"repository": "https://github.com/earendil-works/pi.git",
+	"tag": "v1.10.0",
+	"releaseUrl": "https://github.com/earendil-works/pi/releases/tag/v1.10.0",
+	"registryIntegrity": "sha512-CrKWDomWRsxL+ees2uGbxNr31buKq+Pe1e4+dXMUwuH+MJfWloUQ+hB4Kb4ZmiclHG8UJYWBnwn25bV8mJA3bQ==",
+	"sqliteTestHelper": true,
+	"publishedDependencyConditions": [
+		"node"
+	],
+	"buildDevDependencies": {
+		"jsonc-parser": "3.3.1"
+	},
+	"testFiles": [
+		"test/harness-generation.test.ts",
+		"test/harness-generation-recovery.test.ts",
+		"test/harness-inbox.test.ts",
+		"test/harness-tools.test.ts",
+		"test/pakka-generation-http.test.ts",
+		"test/pakka-entry-archive.test.ts",
+		"test/sqlite-storage.test.ts",
+		"test/sqlite-commit.test.ts",
+		"test/session-group-commit.test.ts",
+		"test/harness-group-commit.test.ts",
+		"test/session-observers.test.ts",
+		"test/harness-observers.test.ts",
+		"test/session-deferred-commits.test.ts",
+		"test/storage-runtime-boundary.test.ts",
+		"test/sqlite-facade.test.ts",
+		"test/sqlite-migrations.test.ts",
+		"test/pakka-sqlite-reader.test.ts"
+	],
+	"consumerTestFiles": [
+		"test/pakka-generation-http.test.ts",
+		"test/pakka-entry-archive.test.ts",
+		"test/pakka-sqlite-reader.test.ts"
+	],
+	"consumerTypeFiles": [
+		"test/pakka-generation-http.test.ts",
+		"test/pakka-entry-archive.test.ts",
+		"test/pakka-sqlite-reader.test.ts"
+	],
+	"consumerDevDependencies": {
+		"@modelcontextprotocol/sdk": "1.25.2"
+	}
+}

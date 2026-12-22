@@ -353,7 +353,7 @@ async function login(
 	try {
 		maintenance = await openStorageMaintenance({
 			storageDir: dirname(target.sessionFile),
-			...(!confirm ? { inspection: "isolated-snapshot" as const } : {}),
+			...(!confirm ? { inspection: "isolated-snapshot" as const } : { preserveSchema: true }),
 			expectedSessionId: target.sessionId,
 			stores: [
 				{ namespace: "pocket.bootstrap", maxBytes: 65536 },
