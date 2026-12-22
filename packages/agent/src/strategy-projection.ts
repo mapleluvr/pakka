@@ -47,7 +47,16 @@ export function applyProjection(frame: ContextFrame, plan: ProjectionPlan): read
 	const allowed =
 		plan.status === "disabled"
 			? ["status", "basis"]
-			: ["status", "basis", "patches", "renderPatches", "replacements"];
+			: [
+					"status",
+					"basis",
+					"patches",
+					"renderPatches",
+					"replacements",
+					"fingerprint",
+					"adoption",
+					"projectionReason",
+				];
 	if (Object.keys(plan).some((key) => !allowed.includes(key)))
 		throw new Error("Unknown projection plan field");
 	const original = frame.projection.flatMap((entry) => entry.messages);

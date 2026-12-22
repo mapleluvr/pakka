@@ -1,11 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { ArtifactJournal, copy, freeze, hash, json, type ArtifactIntent } from "./artifact-journal.ts";
-import { NativeJournal, type JournalStorage } from "./native-journal.ts";
+import { NativeJournal, type JournalStorage, type ProjectionCommit } from "./native-journal.ts";
 import { sourceWorkPlan, type StoredSourceWork, type SourceWorkMutation } from "./source-work.ts";
 type Journal = ArtifactJournal | NativeJournal;
 class AwaitingWorkAdoption extends Error {}
 import { applyProjection } from "./strategy-projection.ts";
+import { RequestPreparationBlockedError } from "./internal/context-source.ts";
 import type { AdapterFrame, RunScopeToken, GovernedConversation } from "./durable-adapter.ts";
 import type {
 	ArtifactScope,
@@ -23,6 +24,9 @@ import type {
 	ModelDTO,
 	Projector,
 	ProjectionPlan,
+	ProjectionPreviewer,
+	ProjectionPreview,
+	MessageDTO,
 	SourceJob,
 	SourceJobSpec,
 	SourceWorkSnapshot,
@@ -80,6 +84,21 @@ export interface InferenceTarget {
 	): Promise<Omit<InferenceResult, "attemptId">>;
 }
 type Authority = Identity & { strategyId: string; leaseId: string; principal: string };
+export interface RequestEncoding {
+	readonly requestId: string;
+	measure(messages: readonly MessageDTO[]): Promise<ProjectionPreview>;
+}
+export type ProjectedRequest = { check(): void } & (
+	| { block: string; artifactVersion?: number }
+	| {
+			messages: readonly MessageDTO[];
+			artifactVersion?: number;
+			fingerprint?: string;
+			projectionReason?: string;
+			adoptionId?: string;
+			adopt?: (check: () => void, primary: ProjectionCommit) => Promise<number>;
+	  }
+);
 type BasisRecord = Authority & {
 	fingerprint: string;
 	artifactVersion: number;
@@ -1339,6 +1358,7 @@ export class StrategyControl {
 		if (plan.status === "disabled" || plan.status === "blocked") return freeze({ ...plan });
 		return freeze({
 			...plan,
+			...(plan.adoption ? { adoption: copy(plan.adoption) } : {}),
 			...(plan.patches ? { patches: copy(plan.patches) } : {}),
 			...(plan.renderPatches ? { renderPatches: copy(plan.renderPatches) } : {}),
 			...(plan.replacements
@@ -1358,14 +1378,12 @@ export class StrategyControl {
 	async project(
 		signal?: AbortSignal,
 		slots?: ContextFrame["contextSlots"],
-	): Promise<
-		| { messages: readonly ContextFrame["projection"][number]["messages"][number][]; check(): void }
-		| { block: string; check(): void }
-	> {
+		encoding?: RequestEncoding,
+	): Promise<ProjectedRequest> {
 		this.#ports.ready();
 		const strategyId = this.#ports.owner("real_context.write"),
 			installed = strategyId ? this.#projectors.get(strategyId) : undefined;
-		const requestId = randomUUID();
+		const requestId = encoding?.requestId ?? randomUUID();
 		this.#permitId = requestId;
 		if (!strategyId || !installed) {
 			const data = this.#ports.frame(),
@@ -1390,7 +1408,34 @@ export class StrategyControl {
 		this.#request = { id: requestId, strategyId, slots };
 		try {
 			const frame = this.#readFrame(strategyId, lease.principal, installed.leaseId);
-			const proposed = installed.projector(frame, signal);
+			const previews = new Map<string, { identity: string; proof: ProjectionPreview }>();
+			const preview: ProjectionPreviewer | undefined =
+				encoding &&
+				(async (proposedPlan) => {
+					const candidate = this.#planSnapshot(proposedPlan);
+					const verify = () => {
+						const saved = this.#checkBasis(candidate.basis, lease.principal, strategyId, installed.leaseId);
+						if (
+							saved.requestId !== requestId ||
+							this.#request?.id !== requestId ||
+							this.#projectors.get(strategyId) !== installed ||
+							this.#ports.owner("real_context.write") !== strategyId ||
+							signal?.aborted
+						)
+							throw Error("Inactive projection preview");
+						return saved;
+					};
+					const current = verify();
+					const messages = applyProjection(current.frame, candidate);
+					const result = await encoding.measure(messages);
+					verify();
+					previews.set(result.fingerprint, {
+						identity: hash([current.artifactVersion, messages]),
+						proof: result,
+					});
+					return result;
+				});
+			const proposed = installed.projector(frame, signal, preview);
 			const plan =
 				proposed instanceof Promise ? this.#planSnapshot(await proposed) : this.#planSnapshot(proposed);
 			const basis = this.#checkBasis(plan.basis, lease.principal, strategyId, installed.leaseId);
@@ -1400,8 +1445,18 @@ export class StrategyControl {
 				this.#ports.owner("real_context.write") !== strategyId
 			)
 				throw new Error("Projection request/owner changed");
+			let adoptedVersion: number | undefined;
 			const check = () => {
-				this.#checkBasis(plan.basis, lease.principal, strategyId, installed.leaseId);
+				if (adoptedVersion === undefined)
+					this.#checkBasis(plan.basis, lease.principal, strategyId, installed.leaseId);
+				else {
+					this.#check(basis);
+					if (
+						hash(this.#ports.frame()) !== basis.fingerprint ||
+						this.#journal(basis).read().version !== adoptedVersion
+					)
+						throw Error("Adopted projection scope changed");
+				}
 				if (
 					this.#permitId !== requestId ||
 					this.#projectors.get(strategyId) !== installed ||
@@ -1429,11 +1484,59 @@ export class StrategyControl {
 					Object.keys(plan).some((key) => !["status", "basis", "reason"].includes(key))
 				)
 					throw new Error("Invalid projection block plan");
-				return { block: plan.reason, check };
+				return { block: plan.reason, check, artifactVersion: basis.artifactVersion };
 			}
-			return { messages: applyProjection(basis.frame, plan), check };
+			const messages = applyProjection(basis.frame, plan);
+			const projectionReason = plan.status === "apply" ? plan.projectionReason : undefined;
+			if (
+				projectionReason !== undefined &&
+				(typeof projectionReason !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/.test(projectionReason))
+			)
+				return { block: "Invalid projection diagnostic", check };
+			const result = { messages, check, artifactVersion: basis.artifactVersion, projectionReason };
+			if (plan.status !== "apply") return result;
+			const { fingerprint, adoption } = plan;
+			const previewed = fingerprint ? previews.get(fingerprint) : undefined;
+			if (fingerprint !== undefined && previewed?.identity !== hash([basis.artifactVersion, messages]))
+				return { block: "Unverified projection fingerprint", check };
+			if (!adoption) return { ...result, fingerprint };
+			const journal = this.#journal(basis);
+			const proof = previewed?.proof;
+			if (
+				!fingerprint ||
+				!proof?.trusted ||
+				!proof.protocolComplete ||
+				(plan.replacements ?? []).some((range) =>
+					range.sourceEntryIds.some((id) => proof.protectedEntryIds.includes(id)),
+				) ||
+				!lease.hooks.includes("context_artifacts.write") ||
+				!(journal instanceof NativeJournal) ||
+				!/^[A-Za-z0-9_-]{1,128}$/.test(adoption.transactionId) ||
+				!adoption.records.length
+			)
+				return { block: "Projection adoption unavailable", check };
+			return {
+				...result,
+				fingerprint,
+				adoptionId: adoption.transactionId,
+				adopt: async (guard: () => void, primary: ProjectionCommit) => {
+					guard();
+					const receipt = await journal.append(basis.artifactVersion, adoption.records, {
+						transactionId: adoption.transactionId,
+						check: guard,
+						primary,
+					});
+					if (receipt.status !== "committed" || receipt.version !== basis.artifactVersion + 1)
+						throw Error("Projection adoption unconfirmed");
+					adoptedVersion = receipt.version;
+					return adoptedVersion;
+				},
+			};
 		} catch (error) {
-			if (!(error instanceof LifecycleTransitionRevoked))
+			if (
+				!(error instanceof LifecycleTransitionRevoked) &&
+				!(error instanceof RequestPreparationBlockedError)
+			)
 				this.#ports.fail("Projection control failure: " + String(error));
 			throw error;
 		} finally {

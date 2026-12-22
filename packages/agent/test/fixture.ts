@@ -27,7 +27,7 @@ export type Answer = (
 	| { text: string }
 	| { tool: string; args?: Record<string, unknown>; argsJson?: string }
 	| { toolCalls: { tool: string; args?: Record<string, unknown>; argsJson?: string }[] }
-	| { error: number }
+	| { error: number; detail?: { message: string; type: string; code: string } }
 	| { disconnect: true }
 ) & {
 	finishReason?: string;
@@ -65,7 +65,7 @@ export async function fixture(
 			}
 			if ("error" in answer) {
 				response.writeHead(answer.error, { "content-type": "application/json" });
-				response.end(JSON.stringify({ error: { message: "LOCAL-FAILURE" } }));
+				response.end(JSON.stringify({ error: answer.detail ?? { message: "LOCAL-FAILURE" } }));
 				return;
 			}
 			const base = { id: "local-" + n, object: "chat.completion.chunk", created: 1, model: "local-model" };

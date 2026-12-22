@@ -133,6 +133,28 @@ function refreshTool(getRuntime: () => Runtime, checkRefresh: (ref: Conversation
 - 提交前明确拒绝可由公开 `BudgetChangeRefusedError` 区分；存储未知或写后授权失效仍按所属失败域处理，不被解释为无效果。
 - 提高或降低额度均保留累计消费。设为低于已用量的正数只阻止新预留；设为 0 不限制该项；原 bootstrap 重开保留管理调整，明确变更 bootstrap limits 才形成新政策。
 
+## 主请求核对与续行
+
+给定当前 `ConversationRef`，`runtime.primaryWork(ref, query, check)` 返回 `PrimaryWork | null`。空查询选最近工作；`receiptId` 取 Host 接纳回执或 Catalog delivery 的 **id**，`workId` 固定这项工作，`continuationId` 查续行。同传的标识都要匹配。未找到关联时返回 null；不把升级前的回执推定为未发送。使用当前目标的同步读授权，取得证据前和发布前都核对。查询不准备模型、不启动任务、不排空队列，也不调用投递或恢复。按需调用 `prepareHistory(ref, check)` 装载完整历史 frame，再通过有权的策略读取；lazy 模式下只查工作本身保持冷态。完整装载可能占用与历史相称的时间和内存。
+
+- 原生输入 placement 关联工作与回执。尚在队列的输入保持原队列语义；进入 generation 的 steer 按原顺序纳入。每组工具以 assistant entry 和 result entry 列出，`complete` 表示配对完整；实际外部效果由工具的回执核对。模型、目录等变更轮换引用后用新的有效引用查询同一 Conversation。
+- `attempts` 按尝试顺序记录主请求、任务、模型、预留、计量、投影版本、采用及结算。`requestId` 是本跳身份；缩输出的第二次尝试共用它，`attemptId` 独立且 `retryOf` 指回首次。模型来源未就绪时未知字符串为空；未知计量为 null。`outputTokens` 表示本次原生请求的输出上限。模型可因输入变化自行夹紧；`providerInputTokens`、`providerLimit` 来自已确认的拒绝。`artifactVersion` 是依据或已采用的版本；`adoptionId` 指向随本跳提交的 journal 事务。采用、尝试预留、外部发送、工具执行和最终回答分别核对。
+- `local-refusal` 是已知本地未发，检查 `reason` 和可选的 `projectionReason`。`response` 表示收到相符的正常模型响应，可能含工具调用。`provider-refusal` 表示收到经过核对的无输出容量拒绝。未完成的 `preparing`、`possible-send` 或 `unknown` 均阻止续行；特别是进入可能发送区后断线，主机不能确认对端执行到哪一步。保留各次记录，重开后只读核对；后来的本地拒绝不能覆盖早先的未知。
+- 仅限一次明确的联合超限：同次 OpenAI 请求只有一个 HTTP 400/422，错误类型和代码、零用量与无输出、原生输出字段、输入加输出和总量、路由与正文均相符，剩余至少 4,096 tokens。队列、任务、来源、授权仍有效且能另行预留时，按拒绝中的窗口减输入精确缩小一个输出字段，最多再发一次。没有通用的传输重试。输入已经超限、余量不足、数字冲突、已有部分输出或发送结果未知时不自动重发。
+
+`eligibility` 是此次核对的结果。设置、目录或权限变化后重查。已确认本地拒绝可得到 `continue`；上游明确容量拒绝后切换路由可得到 `continue`，明确输入超限且原路由能可信计量时可得到 `cut`。其余为 `denied` 并附原因。只有同一 writer、仍指向原未回答停点、无其他活动任务或余队、已托管且工具组完整、全部尝试均有确定结果才能继续。原回执始终保持原结算。
+
+```ts
+const work = await runtime.primaryWork(target, { receiptId }, checkRead);
+if (work?.eligibility.status === "continue" && confirmed) {
+    await runtime.continuePrimary(target, {
+        workId: work.workId, revision: work.revision, continuationId, principal,
+    }, checkSend);
+}
+```
+
+由宿主绑定真实 principal，`checkSend` 同步复核当前授权及目标，须能在提交后继续用于真实派发。`continuationId` 使用本次动作的持久唯一 ID（首字符字母或数字，后续允许字母、数字、点、下划线和连字符，共 1–128 位）。`cut` 要另获显式授权并传 `cut: true`，仅交给这次续行第一跳的投影器；本地目标取拒绝前计量按窗口与拒绝输入比例折算的九成，至少 1 token，同时满足当前硬上限。没有确认采用则不发送。同一停点的竞争者仅一人能提交原生 continue；相同动作查回已接纳的结果，身份冲突或旧 revision 拒绝。返回时可能仍处于 `placed`。丢回包用原 `continuationId` 查询；不要换 ID 重投、补交原输入或借恢复后台作业推进主工作。
+
 ## 取消与重开
 
 `cancelQueued()` 保持同步签名，返回请求时的 `unknown` 快照。只有精确的 Durable submission 记录确认 `unanswered/aborted` 且没有 entry，回执才变为 `released`。已 placed 的输入保持 committed；撤回结果无法确认时不释放，不触发重试。

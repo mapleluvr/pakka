@@ -95,7 +95,7 @@ const scopes = {
 	protocol: () => true,
 	runtime: () => true,
 	history: (f) =>
-		/product-auxiliary|strategy-inference-guard|artifact-history|historical-entry|historical-publication|historian|compresser|source-work|sqlite-journal|strategy-adoption|native-storage/.test(
+		/product-auxiliary|primary-request|strategy-inference-guard|artifact-history|historical-entry|historical-publication|historian|compresser|source-work|sqlite-journal|strategy-adoption|native-storage/.test(
 			f,
 		),
 	records: (f) =>
@@ -119,7 +119,9 @@ const scopes = {
 		f === "packages/agent/test/agent-facet.test.ts" ||
 		f === "packages/agent/test/runtime-configuration.test.ts" ||
 		// Lifecycle/configured-inference use real Pi/SQLite and remain heavy.
-		/model-call-metadata|runtime-setup|strategy-configured-models|strategy-inference-guard/.test(f) ||
+		/primary-request|model-call-metadata|runtime-setup|strategy-configured-models|strategy-inference-guard/.test(
+			f,
+		) ||
 		/webui.test/.test(f),
 };
 export function select(files, args) {

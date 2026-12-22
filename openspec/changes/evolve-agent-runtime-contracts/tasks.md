@@ -58,4 +58,12 @@
 - [x] 复用扩展双宿主竞争与真实 Pi / SQLite / HTTP fixture；新增组合保持 heavy，纳入 affected runtime、history、webui 和 release。核心测试沿用既有选择，产品扩展实包装配与双地址收包作为专项核对。
 - [x] 自查（Rein-runtime）：Windows、Node 24.15.0、npm 11.12.1，基线 `ce56fd5`，运行时代码树 `91207061`，含测试树 `7243eacc`。build / check、39 个文件 250/250、OpenSpec strict 通过；相对基线无新增 Prettier 差异，3 个文件仍有历史差异。使用独立的 Dynamite 实包和本机 HTTP 跑 Pocket 14/14：同源请求每次 1 包；接纳后换地址、原值刷新、切回、登出两端 0 包；本地拒绝后显式恢复未重送。早期候选曾在 job 前换源、未结算计划恢复及拒绝分类上失败，均已复跑。未做全量发布验证。证据包 `B-inference-guard-20261222.zip`（232837 B），SHA-256 `05bd085cd112f5769bb831f1b027f26da6c6a5b4f32a9624383ba0e5cad4bdfc`。
 
+### 主请求与原工作停点 · 2026-12-22
+
+- [x] 增加同请求 preview、最终载荷与版本核对、可信路由策略、采用索引及明确联合拒绝后的单次缩输出。
+- [x] 将每次主尝试与原输入、纠偏、工具组及续行身份关联，分开工作查询、冷历史装载与原生 continue，保护当前引用和原停点，保留旧回执。见 [D10](design.md)。
+- [x] `primary-request` 用真实 Pi / SQLite / 本地 HTTP 区分预演与发送、容量与不明拒绝、原路由与换路、授权与采纳；冷重开、队列和多主体竞争保留领域交界断言。归 heavy，纳入 affected runtime / history / webui 与 release；现有 core 继续覆盖调度、权限和原生投影。双协议实包回读另作专项。
+- [x] Windows，Node 24.15.0，npm 11.12.1，Pi 1.7.0，Durable 1.7.0-pakka.1。B5 联合候选 tree `3bfc4d596c4175d0ab8f6a98ef09a87d8958b810`（含本机路由装配，交付记录另记）：pack:agent（含 build）、check、两项 OpenSpec strict、变更源码格式均通过。19 文件 155/155；含目录失效后保留已完成工具组、恢复后原结果一次续行的回归。B4 扩大到 104 文件时内存保护中止，已完成 10 文件 36 项，无全量或发行验证结论。
+- [x] B5 降级自查：真实 Pi 与本机 HTTP，临时 Dynamite A4 双协议 8/8；自动整理关闭、11 次工具、输入上限 8,000 时各 3 次裁切，无上限 0 次；放不下时重开调整后仅一人续行。子进程退出或关闭 4/4，预留后发送前、收包后和关闭在途分别保留 preparing、possible-send 和 unknown，工具各一次，重开无重发。未使用外部模型或变更固定安装。完整本地证据 `B-primary-runtime-B5-20261222.zip`（505064 B），SHA-256 `1664cd1a6a4caa247a4b1412f57db54f73bb53f4268234fcea8e533dbf3a8a9e`。
+
 交付状态区分：每批在独立工作分支完成后向 `dev` 提 PR（附 Intent / Mechanism / Verification），未经明确授权不直接向 `dev` 批量集成或向 `main` 发起发布 PR，亦不在产品验收完成前归档本 OpenSpec change。

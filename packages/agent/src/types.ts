@@ -340,12 +340,42 @@ export interface SummaryRangeReplacement {
 	/** Include when this summary was produced by a source-authorized job. Checked on every application. */
 	readonly jobScope?: JobScope;
 }
+export interface PrimaryCapacity {
+	readonly hardInputTokens?: number;
+	readonly encoding?: "o200k_base" | "cl100k_base";
+}
+export interface PrimaryRoute {
+	readonly provider: string;
+	readonly model: string;
+	readonly api: string;
+	readonly baseUrl: string;
+}
+export interface ProjectionPreview {
+	readonly requestId: string;
+	readonly workId: string;
+	readonly protectedEntryIds: readonly string[];
+	readonly managed: boolean;
+	readonly api: string;
+	readonly hardInputTokens: number | null;
+	readonly inputTokens: number | null;
+	readonly lowerBound: number | null;
+	readonly outputTokens: number | null;
+	readonly trusted: boolean;
+	readonly protocolComplete: boolean;
+	readonly fingerprint: string;
+	readonly cutTarget: number | null;
+}
+export type ProjectionPreviewer = (plan: ProjectionPlan) => Promise<ProjectionPreview>;
 export type ProjectionPlan =
 	| { readonly status: "disabled"; readonly basis: FrameBasis }
 	| { readonly status: "blocked"; readonly basis: FrameBasis; readonly reason: string }
 	| {
 			readonly status: "apply";
 			readonly basis: FrameBasis;
+			/** Same-request digest obtained from the host preview. */
+			readonly fingerprint?: string;
+			readonly projectionReason?: string;
+			readonly adoption?: { readonly transactionId: string; readonly records: readonly JsonValue[] };
 			readonly patches?: readonly EntryMessagePatch[];
 			readonly renderPatches?: readonly BashExecutionRenderPatch[];
 			readonly replacements?: readonly SummaryRangeReplacement[];
@@ -353,6 +383,7 @@ export type ProjectionPlan =
 export type Projector = (
 	frame: ContextFrame,
 	signal?: AbortSignal,
+	preview?: ProjectionPreviewer,
 ) => ProjectionPlan | Promise<ProjectionPlan>;
 export type ArtifactReceipt =
 	| {
@@ -1174,7 +1205,108 @@ export interface HistoricalEntryContent {
 }
 /** Generic model catalog readiness state; never exposes configuration paths, fragments, or credentials. */
 export type ModelCatalogReadiness = "preparing" | "ready" | "unavailable";
-export interface Runtime {
+export interface PrimaryAttempt {
+	readonly projectionReason?: string;
+	readonly attemptId: string;
+	readonly requestId: string;
+	readonly taskId: string;
+	readonly model: string;
+	readonly provider: string;
+	readonly api: string;
+	readonly reserved: boolean;
+	readonly status:
+		| "preparing"
+		| "local-refusal"
+		| "possible-send"
+		| "response"
+		| "provider-refusal"
+		| "unknown";
+	readonly reason:
+		| "projection"
+		| "budget"
+		| "authority"
+		| "source"
+		| "capacity"
+		| "protocol"
+		| "unavailable"
+		| "input-limit"
+		| "joint-limit"
+		| "inconsistent"
+		| "transport"
+		| null;
+	readonly fingerprint: string | null;
+	readonly inputTokens: number | null;
+	readonly lowerBound: number | null;
+	readonly hardInputTokens: number | null;
+	readonly outputTokens: number | null;
+	readonly providerInputTokens: number | null;
+	readonly providerLimit: number | null;
+	readonly artifactVersion: number | null;
+	readonly adoptionId: string | null;
+	readonly continuationId: string | null;
+	readonly retryOf: string | null;
+}
+export interface PrimaryWork {
+	readonly workId: string;
+	readonly revision: string;
+	readonly inputs: readonly {
+		readonly entryId: string;
+		readonly submissionId: string;
+		readonly receiptId: string | null;
+	}[];
+	readonly toolGroups: readonly {
+		readonly entryId: string;
+		readonly resultEntryIds: readonly string[];
+		readonly complete: boolean;
+	}[];
+	readonly attempts: readonly PrimaryAttempt[];
+	readonly continuations: readonly {
+		readonly continuationId: string;
+		readonly cut: boolean;
+		readonly status: "placed" | "done" | "unanswered" | "unknown";
+	}[];
+	readonly unresolved: boolean;
+	readonly eligibility: {
+		readonly status: "continue" | "cut" | "denied";
+		readonly reason:
+			| "local-refusal"
+			| "input-limit"
+			| "route-changed"
+			| "unresolved"
+			| "queue"
+			| "active"
+			| "stale"
+			| "incomplete"
+			| "settled"
+			| "unavailable";
+	};
+}
+export interface PrimaryWorkQuery {
+	readonly workId?: string;
+	readonly continuationId?: string;
+	readonly receiptId?: string;
+}
+export interface PrimaryContinuation {
+	readonly workId: string;
+	readonly revision: string;
+	readonly continuationId: string;
+	readonly principal: string;
+	readonly cut?: true;
+}
+export interface PrimaryWorkPort {
+	primaryWork(
+		target: ConversationRef,
+		query: PrimaryWorkQuery,
+		check: () => void,
+	): Promise<PrimaryWork | null>;
+	continuePrimary(
+		target: ConversationRef,
+		input: PrimaryContinuation,
+		check: () => void,
+	): Promise<PrimaryWork>;
+}
+
+export interface Runtime extends PrimaryWorkPort {
 	observeConversation(
 		ref: ConversationRef,
 		options: ObservationOptions,
@@ -1229,6 +1361,8 @@ export interface Runtime {
 	): Promise<ConversationSnapshot>;
 	/** Cheap process-local change marker; never a durable entry version or an authorization. */
 	observationRevision(ref: ConversationRef, check: () => void): number;
+	/** Read the full historical frame on demand, without preparing model access or starting work. */
+	prepareHistory(ref: ConversationRef, check: () => void): Promise<void>;
 	/** Materialize a read-only complete execution frame when explicitly needed; never resumes tasks by itself. */
 	prepareExecution(ref: ConversationRef, check: () => void): Promise<void>;
 	/** Bounded passive display projection, independent of the execution frame and complete archive. */
@@ -1256,6 +1390,8 @@ export interface Runtime {
 	close(): Promise<void>;
 }
 export interface HostOptions {
+	/** Trusted, synchronous route policy; omission leaves input capacity to the provider. */
+	primaryCapacity?: (route: PrimaryRoute) => PrimaryCapacity | undefined;
 	/** Explicit environment ownership and native tool selection; omitted means no ambient execution fallback. */
 	execution?: import("./execution-types.ts").ExecutionConfiguration;
 	backend?: "durable";

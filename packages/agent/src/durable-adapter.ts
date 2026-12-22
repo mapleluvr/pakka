@@ -117,13 +117,20 @@ import { RequestPreparationBlockedError, runSyncContextCheck } from "./internal/
 import { ObservationFeed } from "./internal/observation.ts";
 import type { ObservationOptions, ObservationEvent } from "./types.ts";
 import { ContextSlots } from "./internal/context-slots.ts";
-import type { ContextRefreshOptions, ContextRefreshResult } from "./types.ts";
-import {
-	DEFAULT_TRANSIENT_RETRY_BASE_DELAY_MS,
-	DEFAULT_TRANSIENT_STREAM_MAX_RETRIES,
-	isTransientStreamErrorMessage,
-	waitWithSignal,
-} from "./internal/stream-retry.ts";
+import type {
+	ContextRefreshOptions,
+	ContextRefreshResult,
+	PrimaryAttempt,
+	PrimaryWork,
+	PrimaryWorkQuery,
+	PrimaryContinuation,
+	PrimaryWorkPort,
+	ProjectionPreview,
+} from "./types.ts";
+import { capacity, measure, limitReason, type RequestScope } from "./primary-capacity.ts";
+import type { RequestEncoding, ProjectedRequest } from "./strategy-control.ts";
+import { primaryHistory, unresolved, type WorkRecord, type Mutable } from "./primary-work.ts";
+import { rejection } from "./primary-stream.ts";
 import type {
 	HostOptions,
 	WriterRecoveryOptions,
@@ -649,7 +656,8 @@ export interface AdapterControl {
 	project(
 		signal?: AbortSignal,
 		slots?: ContextFrame["contextSlots"],
-	): Promise<{ messages: readonly MessageDTO[]; check(): void } | { block: string; check(): void }>;
+		encoding?: RequestEncoding,
+	): Promise<ProjectedRequest>;
 	runScope(): RunScopeToken;
 	checkInvocation(scope: ToolInvocationScope): void;
 	configurationChanged(): void;
@@ -2724,7 +2732,7 @@ interface ManagedState {
 	unsubscribe?: () => void;
 }
 /** Internal pure-command seam. Never exports a Harness, Session, registry or Tx. */
-export interface ManagedAdapterPort {
+export interface ManagedAdapterPort extends PrimaryWorkPort {
 	observeConversation(
 		ref: ConversationRef,
 		options: ObservationOptions,
@@ -2775,6 +2783,7 @@ export interface ManagedAdapterPort {
 		options?: ConversationReadOptions,
 	): Promise<ConversationSnapshot>;
 	observationRevision(ref: ConversationRef, check: () => void): number;
+	prepareHistory(ref: ConversationRef, check: () => void): Promise<void>;
 	prepareExecution(ref: ConversationRef, check: () => void): Promise<void>;
 	previewConversation(
 		ref: ConversationRef,
@@ -4099,7 +4108,698 @@ function conversationId(value: string): ConversationId {
 	return Number(value) as ConversationId;
 }
 
+type PendingAttempt = Mutable<PrimaryAttempt>;
+const PrimaryWorkDoc = defineDocFamily<{ value: JsonRepresentation<WorkRecord> | null }, null>({
+	kind: "pakka.primary-work",
+	version: 1,
+	checkpointWhen: () => true,
+	scope: "session",
+	family: true,
+	initial: () => ({ value: null }),
+});
+const PrimaryIndexDoc = defineDocFamily<{ workId: string; first: string }, null>({
+	kind: "pakka.primary-index",
+	version: 1,
+	checkpointWhen: () => true,
+	scope: "session",
+	family: true,
+	initial: () => ({ workId: "", first: "" }),
+});
+function primaryKey(id: ConversationId, kind: "latest" | "receipt" | "continuation", value = "") {
+	return hash([String(id), kind, value]);
+}
+function inputReceipt(requestId: string | undefined) {
+	// The Host receipt survives withdrawal. Each explicitly authorized
+	// placement of that receipt needs a fresh native idempotency key.
+	const match = /^pakka\.(?:catalog|direct\.[0-9a-f-]+)\.(.+)$/.exec(requestId ?? "");
+	return match?.[1] ?? null;
+}
+async function registerPrimary(
+	tx: Tx,
+	id: ConversationId,
+	sub: SubmissionId,
+	receiptId: string,
+	first: EntryId,
+) {
+	const workId = randomUUID();
+	const head = await tx.doc(PrimaryIndexDoc, primaryKey(id, "latest"), null);
+	head.workId = workId;
+	head.first ||= String(first);
+	(await tx.doc(PrimaryIndexDoc, primaryKey(id, "receipt", receiptId), null)).workId = workId;
+	const doc = await tx.doc(PrimaryWorkDoc, workId, null);
+	doc.value = {
+		workId,
+		first: String(first),
+		leaf: String(first),
+		runInputs: [String(sub)],
+		inputs: [{ submissionId: String(sub), entryId: String(first), receiptId }],
+		toolGroups: [],
+		attempts: [],
+		continuations: [],
+		managed: false,
+		route: "",
+	};
+}
+function attachContext(
+	source: readonly MessageDTO[],
+	mounted: { prefix: Record<string, string>; tail: Record<string, string> } | undefined,
+	at: number,
+) {
+	const messages = clean<Message[]>(source);
+	if (mounted && Object.keys(mounted.prefix).length) {
+		const first = messages[0];
+		const sections = Object.fromEntries(
+			Object.entries(mounted.prefix).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+		);
+		if (first?.role === "system")
+			messages[0] = { ...first, sections: { ...sections, ...first.sections }, timestamp: 0 };
+		else messages.unshift({ role: "system", content: "", sections, timestamp: 0 });
+	}
+	if (mounted && Object.keys(mounted.tail).length)
+		messages.push({ role: "system", content: "", sections: mounted.tail, timestamp: at });
+	return messages;
+}
+
+// Native API encoding only. No registry, auth resolver, ambient key or network
+// transport is used. Both the payload callback and the fetch boundary stop here.
+async function encodePrimary(
+	model: Model<Api>,
+	messages: Message[],
+	sessionId: string | undefined,
+	thinking: ModelThinkingLevel | undefined,
+) {
+	let result: unknown;
+	const { normalizeContext } = await import("@earendil-works/pi-ai");
+	const transcript = normalizeContext({ messages });
+	const options = {
+		maxRetries: 0,
+		apiKey: "preview",
+		sessionId,
+		reasoning: thinking === "off" ? undefined : thinking,
+		fetch: async () => {
+			throw Error("Preview transport refused");
+		},
+		onPayload: (payload: unknown) => {
+			result = payload;
+			throw Error("Preview complete");
+		},
+	};
+	if (model.api === "openai-completions") {
+		const api = await loadOpenAiCompletions();
+		await api.streamSimple(model as Model<"openai-completions">, transcript, options).result();
+	} else if (model.api === "openai-responses") {
+		const api = await import("@earendil-works/pi-ai/api/openai-responses");
+		await api.streamSimple(model as Model<"openai-responses">, transcript, options).result();
+	}
+	return result;
+}
+
+type PrimaryStreamCall = Models["streamSimple"];
+interface PrimaryDispatch {
+	actual?: Model<Api>;
+	payload: (body: unknown, model: Model<Api>) => Promise<unknown>;
+	settle: (message: AssistantMessage, statuses: readonly number[], partial: boolean) => Promise<boolean>;
+	check: () => void;
+	verify: (body: unknown) => void;
+}
+const primaryDispatches = new WeakMap<AbortSignal, PrimaryDispatch>();
+
+// Durable owns one generation. Keep the same context, provider options and
+// authority callback for its single, narrowly authorized output adjustment.
+function primaryModelsGuard(base: Models): Models {
+	return new Proxy(base, {
+		get(target, key) {
+			if (key !== "streamSimple") {
+				const value = Reflect.get(target, key, target);
+				return typeof value === "function" ? value.bind(target) : value;
+			}
+			const stream: PrimaryStreamCall = (model, context, options) => {
+				const gate = options?.signal && primaryDispatches.get(options.signal);
+				if (!gate) return target.streamSimple(model, context, { ...options, maxRetries: 0 });
+				const output = createAssistantMessageEventStream();
+				const run = async () => {
+					for (let step = 0; step < 2; step++) {
+						const statuses: number[] = [];
+						let partial = false;
+						const inner = target.streamSimple(model, context, {
+							...options,
+							maxRetries: 0,
+							onPayload: async (body, actual) => {
+								gate.actual = actual;
+								const prepared = await options?.onPayload?.(body, actual);
+								gate.check();
+								// Only the body checked and persisted by the matching generation hook may leave.
+								gate.verify(prepared);
+								return prepared;
+							},
+							onResponse: async (response, actual) => {
+								statuses.push(response.status);
+								await options?.onResponse?.(response, actual);
+							},
+						});
+						for await (const event of inner) {
+							if (event.type === "error" || event.type === "done") continue;
+							if (event.partial.content.length) partial = true;
+							output.push(event);
+						}
+						const message = await inner.result();
+						if ((await gate.settle(message, statuses, partial)) && step === 0) continue;
+						if (message.stopReason === "error" || message.stopReason === "aborted")
+							output.push({ type: "error", reason: message.stopReason, error: message });
+						else
+							output.push({
+								type: "done",
+								reason: message.stopReason as "stop" | "length" | "toolUse",
+								message,
+							});
+						output.end(message);
+						return;
+					}
+				};
+				void run().catch(() =>
+					output.end({
+						role: "assistant",
+						content: [],
+						provider: model.provider,
+						api: model.api,
+						model: model.id,
+						usage: {
+							input: 0,
+							output: 0,
+							cacheRead: 0,
+							cacheWrite: 0,
+							totalTokens: 0,
+							cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+						},
+						timestamp: Date.now(),
+						stopReason: "error",
+						errorMessage: "Primary settlement unavailable",
+					}),
+				);
+				return output;
+			};
+			return stream;
+		},
+	});
+}
+
+const allowPrimary = () => {};
 export class DurableAdapter {
+	#primaryRoute(attempt?: PendingAttempt) {
+		const options = this.#options;
+		const ref = modelReference(options);
+		const registry = primaryModels(options, this.#rawModels);
+		const owner = ref && registry.getProvider(ref.provider);
+		const selected = ref && registry.getModel(ref.provider, ref.modelId);
+		if (!ref || !owner || !selected) throw new RequestPreparationBlockedError("Model unavailable");
+		const model = structuredClone(selected);
+		const revision = options.configuredInferenceRevision;
+		const generation = revision?.(ref.provider);
+		const address = copy({
+			provider: model.provider,
+			model: model.id,
+			api: model.api,
+			baseUrl: model.baseUrl,
+		});
+		if (attempt) {
+			attempt.provider = model.provider;
+			attempt.model = model.id;
+			attempt.api = model.api;
+		}
+		const route = hash(address);
+		const policy = capacity(options.primaryCapacity?.(address));
+		const check = (actual?: Model<Api>) => {
+			if (
+				this.#disposed ||
+				this.#failedReason ||
+				this.#options !== options ||
+				this.#modelCatalogReadiness() !== "ready" ||
+				primaryModels(options, this.#rawModels) !== registry ||
+				registry.getProvider(ref.provider) !== owner ||
+				!isDeepStrictEqual(registry.getModel(ref.provider, ref.modelId), model) ||
+				(revision && (!generation || generation !== revision(ref.provider))) ||
+				!isDeepStrictEqual(policy, capacity(options.primaryCapacity?.(address))) ||
+				(actual &&
+					(actual.provider !== model.provider ||
+						actual.id !== model.id ||
+						actual.api !== model.api ||
+						actual.baseUrl !== model.baseUrl))
+			)
+				throw new RequestPreparationBlockedError("Primary source changed");
+		};
+		return { model, policy, route, check, generation };
+	}
+	async #openPrimary(taskId: TaskId) {
+		const id = this.#conversation.id;
+		const requestId = randomUUID();
+		const opened = await this.#persist(async (tx) => {
+			const live = await tx.doc(LiveDoc, id);
+			const run = live.run;
+			if (!run || run.taskId !== taskId || !run.inputs.length)
+				throw new MutationDenied("Stale generation task");
+			const head = await tx.doc(PrimaryIndexDoc, primaryKey(id, "latest"), null);
+			const submissions = [];
+			for (const native of run.inputs) {
+				const sub = await tx.submission(native);
+				if (!sub || sub.conversationId !== id || sub.status !== "placed")
+					throw new MutationDenied("Invalid run input");
+				submissions.push(sub);
+			}
+			const first = String(run.first ?? submissions[0]!.entry ?? "");
+			let work = head.workId ? (await tx.doc(PrimaryWorkDoc, head.workId, null)).value : null;
+			if (!work || work.first !== first) {
+				if (submissions[0]!.type !== "input" || !submissions[0]!.entry)
+					throw new MutationDenied("Missing work provenance");
+				const receiptId = inputReceipt(submissions[0]!.requestId);
+				await registerPrimary(
+					tx,
+					id,
+					submissions[0]!.id,
+					receiptId ?? "legacy-" + submissions[0]!.id,
+					submissions[0]!.entry,
+				);
+				work = (await tx.doc(PrimaryWorkDoc, head.workId, null)).value!;
+			}
+			for (const sub of submissions) {
+				if (
+					sub.type !== "input" ||
+					!sub.entry ||
+					work.inputs.some((input) => input.submissionId === String(sub.id))
+				)
+					continue;
+				const receiptId = inputReceipt(sub.requestId);
+				work.inputs.push({ submissionId: String(sub.id), entryId: String(sub.entry), receiptId });
+				if (receiptId)
+					(await tx.doc(PrimaryIndexDoc, primaryKey(id, "receipt", receiptId), null)).workId = work.workId;
+			}
+			work.runInputs = run.inputs.map(String);
+			const continuation = work.continuations.at(-1);
+			const selected = modelReference(this.#options);
+			const attempt: PendingAttempt = {
+				attemptId: randomUUID(),
+				requestId,
+				taskId: String(taskId),
+				model: selected?.modelId ?? "",
+				provider: selected?.provider ?? "",
+				api: "",
+				reserved: false,
+				status: "preparing",
+				reason: null,
+				fingerprint: null,
+				inputTokens: null,
+				lowerBound: null,
+				hardInputTokens: null,
+				outputTokens: null,
+				providerInputTokens: null,
+				providerLimit: null,
+				artifactVersion: null,
+				adoptionId: null,
+				continuationId: continuation?.continuationId ?? null,
+				retryOf: null,
+			};
+			const previous = work.attempts.at(-1);
+			const retryUnsafe = work.attempts.some(unresolved);
+			work.attempts.push(attempt);
+			return {
+				attempt,
+				workId: work.workId,
+				first: head.first,
+				inputs: storedJson<WorkRecord["inputs"]>(work.inputs),
+				retryUnsafe,
+				continuation: continuation
+					? storedJson<WorkRecord["continuations"][number]>(continuation)
+					: undefined,
+				firstContinuation: !!continuation && previous?.continuationId !== continuation.continuationId,
+				route: work.route,
+			};
+		});
+		return opened;
+	}
+	async #recordPrimary(
+		workId: string,
+		attempt: PendingAttempt,
+		update?: (work: JsonRepresentation<WorkRecord>) => void,
+		reserve = false,
+	) {
+		return this.#persist(async (tx) => {
+			const work = (await tx.doc(PrimaryWorkDoc, workId, null)).value;
+			if (!work || work.attempts.at(-1)?.attemptId !== attempt.attemptId)
+				throw new MutationDenied("Primary attempt changed");
+			let available = true;
+			if (reserve && this.#managed) {
+				const state = await tx.doc(RuntimeDoc);
+				available = !exceedsSessionLimit(state.budget.primaryAttempts, state.limits.maxPrimaryAttempts);
+				if (available) state.budget.primaryAttempts++;
+			}
+			if (reserve) attempt.reserved = available;
+			update?.(work);
+			work.attempts[work.attempts.length - 1] = storedJson(attempt);
+			return available;
+		});
+	}
+	#continuationGuards = new Map<string, () => void>();
+
+	#primaryGate?: {
+		taskId: TaskId;
+		gate: PrimaryDispatch;
+	};
+	async #preparePrimary(
+		taskId: TaskId,
+		profile: string,
+		signal: AbortSignal | undefined,
+		facets: readonly (() => void)[],
+	) {
+		const opened = await this.#openPrimary(taskId);
+		const { workId } = opened;
+		let { attempt } = opened;
+		let denied = false;
+		let reason: PrimaryAttempt["reason"] = "unavailable";
+		const refuse = async (detail: string) => {
+			denied = true;
+			attempt.status = "local-refusal";
+			attempt.reason = reason;
+			await this.#recordPrimary(workId, attempt);
+			return { block: detail };
+		};
+		this.#primaryGate = undefined;
+		try {
+			if (opened.retryUnsafe) return await refuse("Unresolved earlier attempt");
+			const readiness = await this.#prepareModels();
+			await this.refreshCache(true);
+			if (this.#cacheStale || this.#failedReason) return await refuse("Conversation state cache unavailable");
+			const frame = this.frame();
+			const history = primaryHistory(frame.projection, opened.inputs);
+			const managed =
+				history.complete &&
+				frame.projection.find((e) => e.messages.some((m) => m.role === "user"))?.sourceEntryId ===
+					opened.first &&
+				this.#allEntries.every((e) => e.conversationId === this.#conversation.id) &&
+				opened.inputs.every((i) => i.receiptId !== null && !i.receiptId.startsWith("legacy-"));
+			// A tool may have completed before catalog preparation, route validation
+			// or execution setup failed. Keep its references at the actual stop point.
+			await this.#recordPrimary(workId, attempt, (w) => {
+				w.leaf = frame.leafId;
+				w.toolGroups = storedJson(history.groups);
+				w.managed = managed;
+			});
+			if (readiness !== "ready") return await refuse("Model catalog unavailable");
+			const route = this.#primaryRoute(attempt);
+			const { model, policy } = route;
+			const continuation = opened.continuation;
+			const authority = continuation
+				? this.#continuationGuards.get(continuation.continuationId)
+				: allowPrimary;
+			const current = () => {
+				if (!authority || signal?.aborted)
+					throw new RequestPreparationBlockedError("Primary operation no longer authorized");
+				checkAuthority(authority);
+				route.check();
+			};
+			attempt.hardInputTokens = policy.hardInputTokens ?? null;
+			reason = "authority";
+			current();
+			try {
+				await this.#execution();
+			} catch {
+				return await refuse("Execution environment unavailable");
+			}
+			const cutTarget = continuation?.cut && opened.firstContinuation ? continuation.target : null;
+			if (cutTarget !== null && opened.route !== route.route)
+				return await refuse("Authorized cut route changed");
+			const scope: RequestScope = {
+				workId,
+				managed,
+				cutTarget,
+				requestId: attempt.requestId,
+				api: model.api,
+				protectedEntryIds: history.protectedEntryIds,
+			};
+			reason = "source";
+			current();
+			const mounted = await this.#mountContext(profile, signal);
+			const at = Date.now();
+			const compose = (messages: readonly MessageDTO[]) => attachContext(messages, mounted, at);
+			const checkSources = () => {
+				try {
+					current();
+					for (const check of facets) check();
+					mounted?.check();
+				} catch {
+					reason = "authority";
+					throw new RequestPreparationBlockedError("Primary context authority changed");
+				}
+			};
+			const preview = async (messages: readonly MessageDTO[]) => {
+				checkSources();
+				const encoded = await encodePrimary(
+					model,
+					compose(messages),
+					frame.providerSessionId,
+					this.#options.thinkingLevel,
+				);
+				const result = await measure(scope, policy, encoded, messages);
+				checkSources();
+				return result;
+			};
+			reason = "projection";
+			const permitted = await this.#control.project(signal, mounted?.slots, {
+				requestId: attempt.requestId,
+				measure: preview,
+			});
+			if ("block" in permitted) {
+				attempt.artifactVersion = permitted.artifactVersion ?? null;
+				return await refuse(permitted.block);
+			}
+			const guard = () => {
+				if (denied) throw new RequestPreparationBlockedError("Primary request refused");
+				permitted.check();
+				checkSources();
+			};
+			attempt.artifactVersion = permitted.artifactVersion ?? null;
+			const remember = (p: ProjectionPreview) => {
+				attempt.fingerprint = p.fingerprint;
+				attempt.inputTokens = p.inputTokens;
+				attempt.outputTokens = p.outputTokens;
+				attempt.lowerBound = p.lowerBound;
+			};
+			const needsProof =
+				!!permitted.fingerprint || policy.hardInputTokens !== undefined || cutTarget !== null;
+			let expected = permitted.fingerprint;
+			if (needsProof) {
+				const p = await preview(permitted.messages);
+				remember(p);
+				const problem = limitReason(p);
+				if (problem) {
+					reason = problem;
+					if (permitted.projectionReason) attempt.projectionReason = permitted.projectionReason;
+					return await refuse("Primary input " + problem);
+				}
+				if ((expected && p.fingerprint !== expected) || (cutTarget !== null && !permitted.adopt))
+					return await refuse("Unverified projection");
+				expected = p.fingerprint;
+			}
+			reason = "authority";
+			guard();
+			if (
+				!(await this.#recordPrimary(
+					workId,
+					attempt,
+					(w) => {
+						w.route = route.route;
+					},
+					true,
+				))
+			) {
+				reason = "budget";
+				return await refuse("Session primary attempt budget exhausted");
+			}
+			guard();
+			const messages = compose(permitted.messages);
+			if (!signal) return await refuse("Primary signal unavailable");
+			let dispatched = false;
+			let collected: unknown;
+			let wireDigest: string | undefined;
+			let actualDigest: string | undefined;
+			let adjustment: { value: number; field: string } | undefined;
+			const queueClear = async (tx: Tx) => {
+				const record = (await tx.doc(PrimaryWorkDoc, workId, null)).value;
+				if (
+					!record ||
+					record.attempts.at(-1)?.attemptId !== attempt.attemptId ||
+					record.attempts.slice(0, -1).some(unresolved)
+				)
+					throw new MutationDenied("No retry authority");
+				const live = await tx.doc(LiveDoc, this.#conversation.id);
+				const pending = (await tx.doc(InboxDoc, this.#conversation.id)).items;
+				if (
+					pending.length ||
+					live.run?.taskId !== taskId ||
+					!isDeepStrictEqual(live.run.inputs.map(String), record.runInputs.slice()) ||
+					String(await tx.latestEntryId(this.#conversation.id)) !== record.leaf
+				)
+					return false;
+				checkAuthority(guard);
+				return true;
+			};
+			const gate: PrimaryDispatch = {
+				check: guard,
+				verify: (body) => {
+					if (
+						!dispatched ||
+						!actualDigest ||
+						!body ||
+						actualDigest !== hash(JSON.parse(JSON.stringify(body)))
+					)
+						throw Error("Missing or changed verified payload");
+				},
+				payload: async (original, actual) => {
+					try {
+						if (dispatched || denied || !gate.actual)
+							throw new Error("Duplicate or unbound provider request");
+						reason = "source";
+						guard();
+						route.check(actual);
+						route.check(gate.actual);
+						const digest = hash(JSON.parse(JSON.stringify(original)));
+						if (adjustment && (digest !== wireDigest || !(await this.#persist(queueClear))))
+							throw Error("Retry context changed");
+						wireDigest = digest;
+						const body = adjustment
+							? { ...(original as Record<string, unknown>), [adjustment.field]: adjustment.value }
+							: original;
+						const p = await measure(scope, policy, body, permitted.messages);
+						remember(p);
+						reason = limitReason(p) ?? "protocol";
+						if ((!adjustment && expected && p.fingerprint !== expected) || limitReason(p))
+							throw Error("Provider payload mismatch");
+						guard();
+						if (permitted.adopt && !adjustment) {
+							reason = "projection";
+							attempt.artifactVersion = await permitted.adopt(guard, {
+								workId,
+								attemptId: attempt.attemptId,
+								fingerprint: p.fingerprint,
+							});
+							attempt.adoptionId = permitted.adoptionId!;
+						}
+						reason = "authority";
+						guard();
+						attempt.status = "possible-send";
+						await this.#recordPrimary(workId, attempt);
+						if ((adjustment || continuation) && !(await this.#persist(queueClear)))
+							throw Error("Dispatch boundary moved");
+						guard();
+						collected = body;
+						actualDigest = hash(JSON.parse(JSON.stringify(body)));
+						dispatched = true;
+						return body;
+					} catch {
+						await refuse("Provider request refused");
+						return undefined;
+					}
+				},
+				settle: async (message, statuses, partial) => {
+					if (denied) return false;
+					const matched =
+						dispatched &&
+						message.api === model.api &&
+						message.provider === model.provider &&
+						message.model === model.id;
+					const refusal =
+						matched && !partial && actualDigest === hash(JSON.parse(JSON.stringify(collected)))
+							? rejection(attempt, collected, message, statuses)
+							: undefined;
+					if (refusal) {
+						attempt.status = "provider-refusal";
+						attempt.reason = refusal.reason;
+						attempt.providerInputTokens = refusal.input;
+						attempt.providerLimit = refusal.limit;
+					} else if (matched && ["stop", "toolUse", "length"].includes(message.stopReason)) {
+						attempt.status = "response";
+						attempt.reason = null;
+					} else {
+						attempt.status = dispatched ? "unknown" : "local-refusal";
+						attempt.reason = !dispatched
+							? "unavailable"
+							: statuses.some((n) => n === 400 || n === 422)
+								? "inconsistent"
+								: "transport";
+					}
+					await this.#recordPrimary(workId, attempt, (w) => {
+						if (attempt.status === "response") delete w.hold;
+						if (refusal?.reason === "input-limit")
+							w.hold = {
+								route: route.route,
+								target: attempt.inputTokens
+									? Math.max(1, Math.floor(attempt.inputTokens * (refusal.limit / refusal.input) * 0.9))
+									: null,
+							};
+					});
+					if (!refusal?.fit || adjustment || signal.aborted) return false;
+					try {
+						if (!(await this.#persist(queueClear))) return false;
+						guard();
+					} catch {
+						return false;
+					}
+					const next: PendingAttempt = {
+						...attempt,
+						status: "preparing",
+						attemptId: randomUUID(),
+						reserved: false,
+						retryOf: attempt.attemptId,
+						providerInputTokens: null,
+						providerLimit: null,
+						reason: null,
+						outputTokens: refusal.fit.value,
+						fingerprint: null,
+						adoptionId: null,
+					};
+					const approved = await this.#persist(async (tx) => {
+						if (!(await queueClear(tx))) return false;
+						const work = (await tx.doc(PrimaryWorkDoc, workId, null)).value!;
+						if (this.#managed) {
+							const state = await tx.doc(RuntimeDoc);
+							if (exceedsSessionLimit(state.budget.primaryAttempts, state.limits.maxPrimaryAttempts))
+								return false;
+							state.budget.primaryAttempts++;
+						}
+						next.reserved = true;
+						work.attempts.push(next);
+						checkAuthority(guard);
+						return true;
+					});
+					if (!approved) return false;
+					attempt = next;
+					adjustment = refusal.fit;
+					dispatched = false;
+					collected = undefined;
+					gate.actual = undefined;
+					try {
+						guard();
+					} catch {
+						await refuse("Retry authorization changed");
+						return false;
+					}
+					return true;
+				},
+			};
+			primaryDispatches.set(signal, gate);
+			this.#primaryGate = { taskId, gate };
+			return { messages, check: guard };
+		} catch (error) {
+			if (
+				!(error instanceof LifecycleTransitionRevoked) &&
+				!(error instanceof AgentFacetRevoked) &&
+				!(error instanceof RequestPreparationBlockedError) &&
+				!(error instanceof MutationDenied) &&
+				reason === "projection"
+			)
+				this.markFailed(error instanceof Error ? error : new Error("Projection failure"));
+			return await refuse("Primary request " + reason + " refused");
+		}
+	}
+
 	#executionPending = new Map<string, Promise<{ driver: ExecutionDriver; native: ExecutionEnv }>>();
 	#executionOwners = new Set<() => Promise<void>>();
 	#executionCleanup: Promise<void> | undefined;
@@ -4524,146 +5224,10 @@ export class DurableAdapter {
 				}
 			}
 
-			const streamGates = new WeakMap<
-				AbortSignal,
-				{
-					readonly check: () => void;
-					readonly reserveRetryAttempt: () => Promise<boolean>;
-					readonly maxTransientRetries: number;
-				}
-			>();
-			const wrapModels = (base: Models): Models =>
-				new Proxy(base, {
-					get(target, prop) {
-						if (prop === "streamSimple") {
-							return (
-								model: Parameters<Models["streamSimple"]>[0],
-								context: Parameters<Models["streamSimple"]>[1],
-								streamOptions?: Parameters<Models["streamSimple"]>[2],
-							) => {
-								const gate = streamOptions?.signal ? streamGates.get(streamOptions.signal) : undefined;
-								const maxRetries = gate ? gate.maxTransientRetries : 0;
-								// P0 invariant: fixed pi-ai@1.7.0 runs transport retries outside onPayload authority/budget checks.
-								// Always pin underlying pi-ai maxRetries to 0; any bounded transient retry MUST pass per-retry gating here.
-								const singleAttemptOptions = { ...streamOptions, maxRetries: 0 };
-								if (maxRetries <= 0 || !gate) {
-									return target.streamSimple(model, context, singleAttemptOptions);
-								}
-								const out = createAssistantMessageEventStream();
-								void (async () => {
-									for (let attempt = 0; attempt <= maxRetries; attempt++) {
-										const inner = target.streamSimple(model, context, singleAttemptOptions);
-										let irreversible = false;
-										for await (const event of inner) {
-											if (event.type === "done") {
-												out.push(event);
-												out.end(event.message);
-												return;
-											}
-											if (event.type === "error") {
-												continue;
-											}
-											if (event.type !== "start" && event.partial.content.length > 0) {
-												irreversible = true;
-											}
-											out.push(event);
-										}
-										const finalMessage = await inner.result();
-										const canRetry =
-											attempt < maxRetries &&
-											!irreversible &&
-											finalMessage.stopReason === "error" &&
-											!streamOptions?.signal?.aborted &&
-											isTransientStreamErrorMessage(finalMessage.errorMessage);
-										if (!canRetry) {
-											if (finalMessage.stopReason === "error") {
-												out.push({ type: "error", reason: "error", error: finalMessage });
-											} else {
-												out.push({
-													type: "done",
-													reason: finalMessage.stopReason as "stop" | "length" | "toolUse",
-													message: finalMessage,
-												});
-											}
-											out.end(finalMessage);
-											return;
-										}
-										try {
-											gate.check();
-										} catch {
-											out.push({ type: "error", reason: "error", error: finalMessage });
-											out.end(finalMessage);
-											return;
-										}
-										const waited = await waitWithSignal(
-											DEFAULT_TRANSIENT_RETRY_BASE_DELAY_MS * (attempt + 1),
-											streamOptions?.signal,
-										);
-										if (!waited || streamOptions?.signal?.aborted) {
-											out.push({ type: "error", reason: "error", error: finalMessage });
-											out.end(finalMessage);
-											return;
-										}
-										try {
-											gate.check();
-										} catch {
-											out.push({ type: "error", reason: "error", error: finalMessage });
-											out.end(finalMessage);
-											return;
-										}
-										let reserved = false;
-										try {
-											reserved = await gate.reserveRetryAttempt();
-										} catch {
-											out.push({ type: "error", reason: "error", error: finalMessage });
-											out.end(finalMessage);
-											return;
-										}
-										if (!reserved) {
-											out.push({ type: "error", reason: "error", error: finalMessage });
-											out.end(finalMessage);
-											return;
-										}
-										try {
-											gate.check();
-										} catch {
-											out.push({ type: "error", reason: "error", error: finalMessage });
-											out.end(finalMessage);
-											return;
-										}
-									}
-								})().catch((error) => {
-									out.end({
-										role: "assistant",
-										content: [],
-										api: model.api,
-										provider: model.provider,
-										model: model.id,
-										usage: {
-											input: 0,
-											output: 0,
-											cacheRead: 0,
-											cacheWrite: 0,
-											totalTokens: 0,
-											cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-										},
-										stopReason: "error",
-										errorMessage: error instanceof Error ? error.message : String(error),
-										timestamp: Date.now(),
-									});
-								});
-								return out;
-							};
-						}
-						const value = Reflect.get(target, prop, target);
-						return typeof value === "function" ? value.bind(target) : value;
-					},
-				});
 			const guardedModels: Models | (() => Models) =
 				typeof options.models === "function"
-					? () => wrapModels((options.models as () => Models)())
-					: wrapModels(options.models ?? rawModels);
-			void DEFAULT_TRANSIENT_STREAM_MAX_RETRIES;
+					? () => primaryModelsGuard((options.models as () => Models)())
+					: primaryModelsGuard(options.models ?? rawModels);
 
 			const harness = await Harness.open(
 				storage,
@@ -5308,81 +5872,28 @@ export class DurableAdapter {
 						let adapter: DurableAdapter | undefined;
 						try {
 							adapter = resolveAdapter(api.conversationId);
-							if ((await adapter.#prepareModels()) !== "ready") {
-								return { block: "Model catalog unavailable" };
-							}
-							try {
-								await adapter.#execution();
-							} catch {
-								return { block: "Execution environment unavailable" };
-							}
-							await adapter.refreshCache(true);
-							if (adapter.#cacheStale || adapter.#failedReason) {
-								return { block: adapter.#failedReason ?? "Conversation state cache unavailable" };
-							}
-							const mounted = await adapter.#mountContext(profile, context.abortSignal);
-							const permitted = await adapter.#control.project(context.abortSignal, mounted?.slots);
-							try {
-								permitted.check();
-							} catch (error) {
-								throw new RequestPreparationBlockedError(
-									error instanceof Error ? error.message : String(error),
-								);
-							}
-							if ("block" in permitted) return { block: permitted.block };
-							const checks: (() => void)[] = [permitted.check, ...active.map((source) => source.check)];
-							if (mounted) checks.push(mounted.check);
-							const check = () => {
-								for (const current of checks) current();
-							};
-							try {
-								check();
-							} catch (error) {
-								if (
-									error instanceof LifecycleTransitionRevoked ||
-									error instanceof AgentFacetRevoked ||
-									error instanceof RequestPreparationBlockedError
-								)
-									throw error;
-								throw new RequestPreparationBlockedError(
-									error instanceof Error ? error.message : "Context validity unavailable",
-								);
-							}
-							if (!(await adapter.#reserveAttempt("primary")))
-								return { block: "Session primary attempt budget exhausted" };
-							try {
-								check();
-							} catch (error) {
-								return {
-									block: error instanceof Error ? error.message : "Context validity unavailable",
-								};
-							}
-							const messages = clean<Message[]>(permitted.messages);
-							if (mounted && Object.keys(mounted.prefix).length) {
-								const first = messages[0];
-								const sections = Object.fromEntries(
-									Object.entries(mounted.prefix).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
-								);
-								if (first?.role === "system")
-									messages[0] = { ...first, sections: { ...sections, ...first.sections }, timestamp: 0 };
-								else messages.unshift({ role: "system", content: "", sections, timestamp: 0 });
-							}
-							if (mounted && Object.keys(mounted.tail).length)
-								messages.push({ role: "system", content: "", sections: mounted.tail, timestamp: Date.now() });
-							return { messages, check };
+							return await adapter.#preparePrimary(
+								api.taskId,
+								profile,
+								context.abortSignal,
+								active.map((f) => f.check),
+							);
 						} catch (error) {
-							const failure = error instanceof Error ? error : new Error(String(error));
-							if (
-								!(failure instanceof LifecycleTransitionRevoked) &&
-								!(failure instanceof AgentFacetRevoked) &&
-								!(failure instanceof RequestPreparationBlockedError)
-							)
-								adapter?.markFailed(failure);
-							return { block: failure.message };
+							adapter?.markFailed(error instanceof Error ? error : new Error("Primary attempt unavailable"));
+							return { block: "Primary request unavailable" };
 						}
+					},
+					beforeProviderRequest: async ({ payload, model }, api) => {
+						const adapter = routes.get(api.conversationId);
+						if (adapter) {
+							const gate = adapter.#primaryGate;
+							if (gate?.taskId === api.taskId) return { payload: await gate.gate.payload(payload, model) };
+						}
+						return undefined;
 					},
 					afterResponse: async (message, api) => {
 						const adapter = routes.get(api.conversationId);
+						if (adapter && adapter.#primaryGate?.taskId === api.taskId) adapter.#primaryGate = undefined;
 						if (message.stopReason === "error" && adapter)
 							adapter.#notify({
 								type: "generation_error",
@@ -5683,8 +6194,298 @@ export class DurableAdapter {
 			return { items, ...(version > 0 ? { nextBeforeVersion: version + 1 } : {}) };
 		});
 	}
+	async #primaryProof(
+		tx: Tx,
+		ref: ConversationRef,
+		query: PrimaryWorkQuery,
+		route: DurableAdapter | undefined,
+	) {
+		const id = conversationId(ref.conversationId);
+		const latest = (await tx.doc(PrimaryIndexDoc, primaryKey(id, "latest"), null)).workId;
+		const find = async (kind: "continuation" | "receipt", value: string) =>
+			(await tx.doc(PrimaryIndexDoc, primaryKey(id, kind, value), null)).workId;
+		const workId =
+			query.workId ??
+			(query.continuationId
+				? await find("continuation", query.continuationId)
+				: query.receiptId
+					? await find("receipt", query.receiptId)
+					: latest);
+		if (!workId) return null;
+		const doc = (await tx.doc(PrimaryWorkDoc, workId, null)).value;
+		if (!doc || doc.workId !== workId) return null;
+		const work = storedJson<WorkRecord>(doc);
+		const { inputs, toolGroups, attempts } = work;
+		if (
+			(query.receiptId && !inputs.some((i) => i.receiptId === query.receiptId)) ||
+			(query.continuationId && !work.continuations.some((c) => c.continuationId === query.continuationId))
+		)
+			return null;
+		const original = await tx.submission(Number(inputs[0]!.submissionId) as SubmissionId);
+		if (
+			!original ||
+			original.conversationId !== id ||
+			original.type !== "input" ||
+			String(original.entry) !== work.first
+		)
+			return null;
+		const state = await tx.doc(RuntimeDoc);
+		if (hash(state.resources[ref.key]) !== hash(ref)) throw new MutationDenied("Stale work target");
+		const live = await tx.doc(LiveDoc, id);
+		const pending = (await tx.doc(InboxDoc, id)).items.length;
+		const leaf = await tx.latestEntryId(id);
+		const continuations: PrimaryWork["continuations"][number][] = [];
+		for (const c of work.continuations) {
+			const sub = await tx.submission(Number(c.submissionId) as SubmissionId);
+			continuations.push({
+				continuationId: c.continuationId,
+				cut: c.cut,
+				status: sub?.type === "continue" && sub.conversationId === id ? sub.status : "unknown",
+			});
+		}
+		const last = attempts.at(-1);
+		const unknown = attempts.some(unresolved);
+		let reason: PrimaryWork["eligibility"]["reason"] = "settled";
+		let status: PrimaryWork["eligibility"]["status"] = "denied";
+		if (unknown) reason = "unresolved";
+		else if (pending) reason = "queue";
+		else if (live.run || (route && route.#run)) reason = "active";
+		else if (latest !== workId) reason = "stale";
+		else if (last?.status === "response" && (continuations.at(-1)?.status ?? original.status) === "done")
+			reason = "settled";
+		else if (!last || !route || route.#disposed || route.#failedReason) reason = "unavailable";
+		else if (!work.managed || !toolGroups.every((g) => g.complete)) reason = "incomplete";
+		else if (
+			last &&
+			live.runFailure &&
+			String(live.runFailure.taskId) === last.taskId &&
+			isDeepStrictEqual(live.runFailure.inputs.map(String), work.runInputs) &&
+			original.status === "unanswered"
+		) {
+			reason = "stale";
+			if (
+				last.status === "local-refusal" &&
+				live.runFailure.reason === "blocked" &&
+				String(leaf) === work.leaf
+			) {
+				reason = "local-refusal";
+				status = "continue";
+				if (work.hold) {
+					reason = "unavailable";
+					status = "denied";
+					try {
+						const current = route && route.#primaryRoute();
+						if (current && current.route !== work.hold.route) {
+							reason = "route-changed";
+							status = "continue";
+						} else if (current?.policy.encoding && work.hold.target) {
+							reason = "input-limit";
+							status = "cut";
+						}
+					} catch {
+						/* Preserve the earlier rejection when the route is unavailable. */
+					}
+				}
+			}
+			if (
+				last.status === "provider-refusal" &&
+				live.runFailure.reason === "model_error" &&
+				leaf &&
+				work.leaf
+			) {
+				// Durable archives the failed assistant but excludes it from the next context.
+				// Permit exactly this event after the recorded request, never another edit.
+				const page = await tx.scanEntries(
+					{ conversationId: id, minEntryId: Number(work.leaf) as EntryId, order: "ascending" },
+					3,
+				);
+				const terminal = page.items[1];
+				const response = terminal?.model?.[0];
+				if (
+					page.items.length === 2 &&
+					String(page.items[0]?.id) === work.leaf &&
+					terminal?.id === leaf &&
+					String(terminal.byTaskId) === last.taskId &&
+					terminal.model?.length === 1 &&
+					response?.role === "assistant" &&
+					response.stopReason === "error" &&
+					!response.content.length &&
+					response.model === last.model &&
+					response.api === last.api &&
+					response.provider === last.provider
+				) {
+					reason = "unavailable";
+					try {
+						const current = route && route.#primaryRoute();
+						if (current && current.route !== work.route) {
+							reason = "route-changed";
+							status = "continue";
+						} else if (
+							last.reason === "input-limit" &&
+							last.inputTokens &&
+							last.providerInputTokens &&
+							last.providerLimit &&
+							current?.policy.encoding
+						) {
+							reason = "input-limit";
+							status = "cut";
+						}
+					} catch {
+						/* Evidence remains readable without current model access. */
+					}
+				}
+			}
+		} else if (String(leaf) !== work.leaf) reason = "stale";
+		let source: string | null = null;
+		if (status !== "denied" && route) {
+			try {
+				const current = route.#primaryRoute();
+				current.check();
+				source = hash([current.route, current.policy, current.generation ?? null]);
+			} catch {
+				reason = "unavailable";
+				status = "denied";
+			}
+		}
+		const eligibility = { status, reason };
+		const revision = hash([ref, work, leaf ?? null, continuations, eligibility, source]);
+		const result: PrimaryWork = {
+			workId,
+			revision,
+			inputs,
+			toolGroups,
+			attempts,
+			continuations,
+			eligibility,
+			unresolved: unknown,
+		};
+		return { result, work };
+	}
+	#workGuard(ref: ConversationRef, check: () => void) {
+		return () => runSyncContextCheck(() => this.#validateReference(ref), check);
+	}
+	async #primaryWork(ref: ConversationRef, query: PrimaryWorkQuery, check: () => void) {
+		ref = copy(ref);
+		query = copy(query);
+		const guard = this.#workGuard(ref, check);
+		guard();
+		if (
+			!query ||
+			Object.keys(query).some((k) => !["receiptId", "workId", "continuationId"].includes(k)) ||
+			!Object.values(query).every(validKey)
+		)
+			throw Error("Invalid work query");
+		const route = this.#routes.get(conversationId(ref.conversationId));
+		// Even an absent receipt is read-only: tx.doc can initialize absent documents. Abort the read transaction even
+		// on success, so a negative lookup never allocates an index or wakes a run.
+		const completed = new MutationDenied("Read-only primary proof");
+		let result: PrimaryWork | null = null;
+		try {
+			await this.#harness.commit(async (tx) => {
+				const proof = await this.#primaryProof(tx, ref, query, route);
+				result = proof ? copy(proof.result) : null;
+				throw completed;
+			}, BACKGROUND_CONTEXT);
+		} catch (error) {
+			if (error !== completed) throw error;
+		}
+		guard();
+		return result;
+	}
+	async #continuePrimary(
+		ref: ConversationRef,
+		input: PrimaryContinuation,
+		check: () => void,
+	): Promise<PrimaryWork> {
+		ref = copy(ref);
+		input = copy(input);
+		const guard = this.#workGuard(ref, check);
+		guard();
+		if (
+			!input ||
+			!validKey(input.continuationId) ||
+			!validKey(input.workId) ||
+			!validKey(input.revision) ||
+			typeof input.principal !== "string" ||
+			!input.principal.trim() ||
+			input.principal.length > 256 ||
+			(input.cut !== undefined && input.cut !== true) ||
+			Object.keys(input).some(
+				(key) => !["workId", "continuationId", "principal", "cut", "revision"].includes(key),
+			)
+		)
+			throw Error("Invalid continuation");
+		const id = conversationId(ref.conversationId);
+		const route = this.#routes.get(id);
+		if (!route || route.#disposed || route.#failedReason) throw Error("Conversation not attached");
+		const source = route.#primaryRoute();
+		const current = () => {
+			guard();
+			source.check();
+		};
+		const { continuationId, workId, principal, revision } = input;
+		let owner = false;
+		const key = primaryKey(id, "continuation", continuationId);
+		try {
+			await this.#persist(async (tx) => {
+				checkAuthority(current);
+				const proof = await this.#primaryProof(tx, ref, { workId }, route);
+				if (!proof) throw new MutationDenied("Missing primary work");
+				const { result } = proof;
+				const index = await tx.doc(PrimaryIndexDoc, key, null);
+				if (index.workId) {
+					if (
+						index.workId !== workId ||
+						!proof.work.continuations.some(
+							(c) =>
+								c.continuationId === continuationId &&
+								c.principal === principal &&
+								c.revision === revision &&
+								c.cut === !!input.cut,
+						)
+					)
+						throw new MutationDenied("Continuation identity conflict");
+					return;
+				}
+				if (result.eligibility.status !== (input.cut ? "cut" : "continue") || result.revision !== revision)
+					throw new MutationDenied("Continuation unavailable");
+				const record = (await tx.doc(PrimaryWorkDoc, workId, null)).value!;
+				checkAuthority(current);
+				owner = true;
+				route.#continuationGuards.set(continuationId, current);
+				const submission = await route.#conversation.admit(tx, {
+					type: "continue",
+					requestId: "pakka.primary." + continuationId,
+				});
+				const target = input.cut ? (record.hold?.target ?? null) : null;
+				if (input.cut && (!target || source.route !== record.hold?.route))
+					throw new MutationDenied("Missing rejection target");
+				record.continuations.push({
+					continuationId,
+					submissionId: String(submission),
+					principal,
+					revision,
+					cut: !!input.cut,
+					target,
+				});
+				index.workId = workId;
+				checkAuthority(current);
+			});
+		} catch (error) {
+			if (owner && route.#continuationGuards.get(continuationId) === current)
+				route.#continuationGuards.delete(continuationId);
+			throw error;
+		}
+		guard();
+		const result = await this.#primaryWork(ref, { workId, continuationId }, check);
+		if (!result) throw Error("Continuation result unavailable");
+		return result;
+	}
+
 	#managedPort(): ManagedAdapterPort {
 		return Object.freeze({
+			primaryWork: this.#primaryWork.bind(this),
+			continuePrimary: this.#continuePrimary.bind(this),
 			budgetPolicy: (check: () => void) => this.#budgetPolicy(check),
 			changeBudget: (input: RuntimeBudgetChange, check: () => void) => this.#changeBudget(input, check),
 			budgetReceipt: (identity: Pick<RuntimeBudgetChange, "actorId" | "requestId">, check: () => void) =>
@@ -5884,6 +6685,17 @@ export class DurableAdapter {
 				});
 				const route = this.#routes.get(conversationId(ref.conversationId));
 				return this.#previewVersion + (route ? route.#liveVersion : 0);
+			},
+			prepareHistory: async (rawRef: ConversationRef, check: () => void) => {
+				const ref = copy(rawRef);
+				const authorize = this.#workGuard(ref, check);
+				authorize();
+				const route = this.#routes.get(conversationId(ref.conversationId));
+				if (!route || route.#disposed) throw new MutationDenied("Historical frame is not bound");
+				await route.refreshCache(true);
+				authorize();
+				if (route.#disposed || route.#cacheStale || route.#failedReason || !route.#executionCacheLoaded)
+					throw new MutationDenied("Historical frame unavailable");
 			},
 			prepareExecution: async (ref: ConversationRef, check: () => void) => {
 				const authorize = () =>
@@ -8232,6 +9044,7 @@ export class DurableAdapter {
 							);
 							live.run = { taskId, inputs: [sub.id], turns: 0, first: entry.id };
 							delete live.runFailure;
+							await registerPrimary(tx, to, sub.id, id, entry.id);
 						}
 						checkAuthority(check);
 						const record: StoredDelivery = { id, spec, fingerprint, submissionId, at: Date.now() };
@@ -8414,9 +9227,15 @@ export class DurableAdapter {
 							for (const message of change.value.model ?? [])
 								if (message.role === "assistant") this.#feed.message(message.content, true);
 						this.#feed.emit({ kind: "changed" });
-					} else if (change.type === "submission" && change.value.conversationId === id)
+					} else if (change.type === "submission" && change.value.conversationId === id) {
+						if (
+							change.value.type === "continue" &&
+							change.value.status !== "placed" &&
+							change.value.requestId?.startsWith("pakka.primary.")
+						)
+							this.#continuationGuards.delete(change.value.requestId.slice("pakka.primary.".length));
 						this.#observeSubmission(change.value);
-					else if (
+					} else if (
 						change.type === "task" &&
 						change.value.conversationId === id &&
 						change.value.state.status === "terminal"
@@ -8784,6 +9603,21 @@ export class DurableAdapter {
 			const versions = await this.#persist(async (tx) => {
 				checkAuthority(check);
 				const index = await tx.doc(JournalIndexDoc);
+				const proof = mutations[0]!.primary;
+				if (proof) {
+					const work = (await tx.doc(PrimaryWorkDoc, proof.workId, null)).value;
+					const attempt = work?.attempts.at(-1);
+					if (
+						!attempt ||
+						attempt.attemptId !== proof.attemptId ||
+						attempt.fingerprint !== proof.fingerprint ||
+						attempt.status !== "preparing" ||
+						!attempt.reserved
+					)
+						throw new MutationDenied("Invalid adoption claim");
+					attempt.adoptionId = mutations[0]!.transactionId;
+					attempt.artifactVersion = mutations[0]!.expectedVersion + 1;
+				}
 				const receipts = [];
 				for (const row of mutations) {
 					const receipt = await tx.doc(JournalReceiptDoc, row.key + "." + row.transactionId, null);
@@ -8797,6 +9631,7 @@ export class DurableAdapter {
 					receipts.push({ receipt, fingerprint });
 				}
 				if (receipts.some(({ receipt }) => receipt.version > 0)) {
+					if (proof) throw new MutationDenied("Projection transaction already claimed");
 					if (!receipts.every(({ receipt }) => receipt.version > 0))
 						throw new MutationDenied("Transaction identity has a different companion set");
 					return receipts.map(({ receipt }) => receipt.version);
@@ -9391,14 +10226,21 @@ export class DurableAdapter {
 				return;
 			}
 			submitted = true;
-			const sub = await this.#conversation.submit(
-				{
+			const to = this.#conversation.id;
+			const submission = await this.#conversation.commit(async (tx) => {
+				const admitted = await this.#conversation.admit(tx, {
 					type: "input",
+					requestId: "pakka.direct." + randomUUID() + "." + id,
 					content: text,
 					whenBusy: "reject",
-				},
-				BACKGROUND_CONTEXT,
-			);
+				});
+				const live = await tx.doc(LiveDoc, to);
+				if (live.run?.first && live.run.inputs[0] === admitted)
+					await registerPrimary(tx, to, admitted, id, live.run.first);
+				return admitted;
+			}, BACKGROUND_CONTEXT);
+			const sub = await this.#harness.submission(submission, BACKGROUND_CONTEXT);
+			if (!sub) throw Error("Missing admitted submission");
 			this.#submissions.set(sub.id, { id, kind: "prompt" });
 			this.#submissionByPakkaId.set(id, sub.id);
 
@@ -9505,6 +10347,7 @@ export class DurableAdapter {
 				const sub = await this.#conversation.submit(
 					{
 						type: "input",
+						requestId: "pakka.direct." + randomUUID() + "." + id,
 						content: text,
 						whenBusy: kind,
 					},

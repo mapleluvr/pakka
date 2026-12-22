@@ -100,6 +100,8 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 	let closing: Promise<void> | undefined;
 	runtime = Object.freeze({
 		root: () => root,
+		primaryWork: port.primaryWork,
+		continuePrimary: port.continuePrimary,
 		refreshContextSources: port.refreshContextSources,
 		observeConversation: port.observeConversation,
 		view: () => port.view(),
@@ -133,6 +135,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 		readConversation: (ref: ConversationRef, check: () => void, options?: ConversationReadOptions) =>
 			port.readConversation(ref, check, options),
 		observationRevision: (ref: ConversationRef, check: () => void) => port.observationRevision(ref, check),
+		prepareHistory: port.prepareHistory,
 		prepareExecution: (ref: ConversationRef, check: () => void) => port.prepareExecution(ref, check),
 		previewConversation: (ref: ConversationRef, check: () => void, options?: ConversationPreviewOptions) =>
 			port.previewConversation(ref, check, options),

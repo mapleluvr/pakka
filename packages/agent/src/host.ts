@@ -132,7 +132,7 @@ class Kernel {
 	}
 	#adapterControl(): AdapterControl {
 		return {
-			project: (signal, slots) => this.#control.project(signal, slots),
+			project: (signal, slots, encoding) => this.#control.project(signal, slots, encoding),
 			runScope: () => this.#control.runScope(),
 			checkInvocation: (scope) => this.#control.checkInvocation(scope),
 			configurationChanged: () => {
