@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import type { ExtensionServiceBinding } from "@pakka/client/extensions";
+import { useInlinePanelFocus } from "../../shared/src/inline-panel-focus.ts";
 import * as data from "./data.ts";
 
 export function Setup({
@@ -8,12 +9,24 @@ export function Setup({
 	hook,
 	signal: parentSignal,
 	close,
+	fallbackFocusRef,
+	triggerFocusRef,
 }: {
 	readonly bindings: ExtensionServiceBinding;
 	readonly hook: data.Hook;
 	readonly signal: AbortSignal;
 	readonly close: () => void;
+	readonly fallbackFocusRef: RefObject<HTMLElement | null>;
+	readonly triggerFocusRef?: RefObject<HTMLElement | null>;
 }) {
+	const panelRef = useRef<HTMLElement>(null);
+	useInlinePanelFocus({
+		open: true,
+		panelRef,
+		fallbackRef: fallbackFocusRef,
+		triggerRef: triggerFocusRef,
+		targetKey: `${hook.id}:${hook.version}`,
+	});
 	const lifetime = useMemo(() => new AbortController(), [bindings, hook.id, hook.version, hook.signed]);
 	const signal = useMemo(() => AbortSignal.any([parentSignal, lifetime.signal]), [parentSignal, lifetime]);
 	const [loaded, setLoaded] = useState<{
@@ -53,7 +66,19 @@ export function Setup({
 		}
 	}
 	return (
-		<section className="hook-private hook-stack" aria-label={"连接设置 " + hook.id}>
+		<section
+			ref={panelRef}
+			tabIndex={-1}
+			className="hook-private hook-stack"
+			aria-label={"连接设置 " + hook.id}
+			onKeyDown={(event) => {
+				if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+					event.preventDefault();
+					event.stopPropagation();
+					close();
+				}
+			}}
+		>
 			<div className="hook-heading">
 				<h3>连接设置</h3>
 				<Button label="关闭连接设置" variant="ghost" onClick={close} />
