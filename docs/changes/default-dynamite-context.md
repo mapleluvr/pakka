@@ -4,7 +4,7 @@
 
 2026-12-22：以 [产品固定输入](../../product/extensions.json) 同时保留日用检查入口与原工作核对、紧急裁切和显式继续。包名和版本相同的旧归档不能替代 SHA-256 匹配的交付。服务范围、原 Session 迁移与程序回退分别核对。
 
-2026-12-23：对话内常驻入口遮挡输入区操作。更新 [Dynamite 固定包](../../product/extensions.json)，由插件提供可移动入口，保留原 Conversation 的检查器、服务与策略。
+2026-12-23：对话内常驻入口遮挡输入区操作。更新 [Dynamite 固定包](../../product/extensions.json)，由插件提供可移动入口及插件页的「如何使用」说明，保留原 Conversation 的检查器、服务与策略。
 
 - 完整记录：[change](../../openspec/changes/adopt-default-dynamite-context/)、[proposal](../../openspec/changes/adopt-default-dynamite-context/proposal.md)、[design](../../openspec/changes/adopt-default-dynamite-context/design.md)、[tasks](../../openspec/changes/adopt-default-dynamite-context/tasks.md)。
 - 全部 delta：[default-product-context](../../openspec/changes/adopt-default-dynamite-context/specs/default-product-context/spec.md)。该 capability 尚无已归档主 spec。
