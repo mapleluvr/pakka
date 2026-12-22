@@ -222,8 +222,11 @@ export async function restoreProduct(
 			state.sessionId,
 		);
 		const authority = await openMaintenanceAuthority(home, target);
-		try { authority?.retireForRestore(state.id); }
-		finally { authority?.close(); }
+		try {
+			authority?.retireForRestore(state.id);
+		} finally {
+			authority?.close();
+		}
 		if (state.phase === "prepared") {
 			for (const root of state.roots) if (!(await exists(root.stage))) await privateDirectory(root.stage);
 			for await (const row of backupFiles(source, manifest)) {
@@ -340,6 +343,7 @@ export async function resumeRestoredProduct(
 		const domains: { sessionId: string; work: StorageMaintenanceWork }[] = [];
 		for (const domain of manifest.domains) {
 			const owner = await openStorageMaintenance({
+				inspection: "isolated-snapshot",
 				storageDir: join(state.roots[domain.root].source, ...domain.path.split("/")),
 				expectedSessionId: domain.sessionId,
 				stores: [],

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { access, mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import * as activeRelease from "../src/active-release.ts";
@@ -70,6 +70,69 @@ test("upgrade status reads the original receipt and never treats an absent journ
 		);
 	} finally {
 		await rm(root, { recursive: true, force: true });
+	}
+});
+
+test("pinned preflight inspects even compatible candidates without stopping the host or publishing a release", async () => {
+	const home = await mkdtemp(join(tmpdir(), "pk-preflight-"));
+	const dataDir = join(home, "data");
+	const target = {
+		version: 1 as const,
+		dataDir,
+		sessionId: "original-session",
+		sessionFile: join(dataDir, "main.sqlite"),
+	};
+	const manifest = join(home, "release.json");
+	const content = "identity";
+	const packages = ["agent", "mas", "protocol", "client", "cli", "server", "webui"].map((name) => ({
+		name: "@pakka/" + name,
+		version: "0.1.0",
+		file: name + ".tgz",
+		size: content.length,
+		sha256: createHash("sha256").update(content).digest("hex"),
+	}));
+	try {
+		for (const archive of packages) await writeFile(join(home, archive.file), content);
+		await writeFile(
+			manifest,
+			JSON.stringify({
+				schema: 1,
+				maintenanceProtocol: 1,
+				version: "0.1.0",
+				nodeMajor: Number(process.versions.node.split(".")[0]),
+				packages,
+			}),
+		);
+		const { id } = await inspectProductRelease(manifest);
+		const base = join(home, "maintenance"),
+			folder = join(base, "releases", id);
+		for (const p of [base, join(base, "releases"), folder]) await privateDirectory(p);
+		const entry = join(folder, "node_modules", "@pakka", "cli", "dist", "main.js");
+		await mkdir(dirname(entry), { recursive: true });
+		const source = `if(process.argv[3] !== "profiles" || process.argv.includes("--confirm")) process.exit(9);
+   const sessionId="original-session";
+   console.log(JSON.stringify({sessionId,releaseId:process.env.PAKKA_RELEASE_ID,reopenProtocol:1,status:"compatible",binding:"b".repeat(64),sessions:[{sessionId,reopen:"compatible"}]}));`;
+		await writeFile(entry, source);
+		await writePrivateJson(join(folder, "installed.json"), {
+			id,
+			version: "0.1.0",
+			sha256: createHash("sha256").update(source).digest("hex"),
+		});
+		const report = await upgradeProduct(home, target, manifest, undefined, id, { preflight: true });
+		assert.equal(report.status, "preflight");
+		assert.equal(report.profiles?.status, "compatible");
+		await assert.rejects(
+			upgradeProduct(home, target, manifest, target.sessionId, id, { preflight: true }),
+			/preflight/,
+		);
+		for (const path of [
+			join(home, "active-release.json"),
+			join(base, "upgrade-" + id),
+			dataDir + ".pakka-maintenance.json",
+		])
+			await assert.rejects(access(path), { code: "ENOENT" });
+	} finally {
+		await rm(home, { recursive: true, force: true });
 	}
 });
 
