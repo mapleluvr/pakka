@@ -12,6 +12,8 @@ Pakka 产品通过本目录选择独立包的固定交付物。后端与 CLI 的
 
 SDK SHA-256：`3f669b8af0d7af4cc0093a7c6a4261fa13786f8250e3744c1d3129a72ca361c2`。版本名之外以归档字节身份定位，React、Astryx 与 SDK 通过宿主共享 runtime 消费。
 
+Dynamite 的 `0.5.0` 版本标签曾对应不同的界面与策略。升级时核对固定摘要及实际内嵌文件，并检查状态胶囊 → 检查器 → 原 Conversation 的工作状态、策略与回源。已有设置和原回执需要重开验证；旧 reader 不能直接接管新 writer 的数据。
+
 ## 替换与恢复
 
 从受信配对取得完整归档和 manifest 摘要，先核对 SHA-256，再解包到新的空目录。可信 Node 装配可传入 `frontend: { directory, manifestSha256 }`；服务在 Session 打开前验证兼容性和资产。切换采用正常停止及原 Session 重开；程序选择和数据库恢复分别核对。

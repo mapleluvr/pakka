@@ -1,6 +1,8 @@
 # 默认 Dynamite 上下文
 
-2026-11-07 用户选择普通 Pakka 产品默认启用 pakka-dynamite。采用范围是 `pakka` 产品装配；独立 SDK/headless 的宿主选择及旧固定配对保持各自契约。默认配置接入尚未实现。
+2026-11-07 用户选择普通 Pakka 产品默认启用 pakka-dynamite。采用范围是 `pakka` 产品装配；独立 SDK/headless 的宿主选择及旧固定配对保持各自契约。初始提案时默认配置接入尚未实现。
+
+2026-12-22：以 [产品固定输入](../../product/extensions.json) 同时保留日用检查入口与原工作核对、紧急裁切和显式继续。包名和版本相同的旧归档不能替代 SHA-256 匹配的交付。服务范围、原 Session 迁移与程序回退分别核对。
 
 - 完整记录：[change](../../openspec/changes/adopt-default-dynamite-context/)、[proposal](../../openspec/changes/adopt-default-dynamite-context/proposal.md)、[design](../../openspec/changes/adopt-default-dynamite-context/design.md)、[tasks](../../openspec/changes/adopt-default-dynamite-context/tasks.md)。
 - 全部 delta：[default-product-context](../../openspec/changes/adopt-default-dynamite-context/specs/default-product-context/spec.md)。该 capability 尚无已归档主 spec。

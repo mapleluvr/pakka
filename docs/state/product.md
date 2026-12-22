@@ -38,7 +38,7 @@ Pakka 的 WebUI 后端服务保存人类身份、邀请、设置与协作数据�
 
 安装扩展的授权以其代码可信为前提。扩展在宿主进程或同源前端环境中执行；业务 API 按当前人类身份、资源 scope 与权限检查读取和效果。存储重开、writer 所有权及效果核对由 [Runtime](runtime.md) 的条件约束。
 
-无参数 `pakka` 的产品装配默认启用 `@pakka/dynamite`，管理业务 Conversation 的长上下文。受信任 bootstrap 负责策略服务及业务 Conversation 的创建、绑定、重开与关闭；每项压缩工作使用当前批准的来源、模型、辅助预算和采用权限。工作台呈现策略是否可用及其工作状态，模型或压缩配置暂不可用时仍可进入管理界面。
+无参数 `pakka` 的产品装配默认启用 `@pakka/dynamite`，管理业务 Conversation 的长上下文。受信任 bootstrap 负责策略服务及业务 Conversation 的创建、绑定、重开与关闭；每项压缩工作使用当前批准的来源、模型、辅助预算和采用权限。工作台呈现策略是否可用及其工作状态，模型或压缩配置暂不可用时仍可进入管理界面。产品固定包同时提供对话内检查器和完整工作台；核对原文、继续原工作时沿用原 Session 与 Conversation，续行资格由宿主按本次尝试核验。
 
 Pi 原生自动 compaction 与 Dynamite 的上下文投影由同一产品政策协调，业务 Conversation 的上下文改写具有单一策略所有者。长期 Compresser Session 与结果采用遵循 [Compresser 契约](compressor-session.md)和[持久化契约](dynamite-persistence.md)。
 

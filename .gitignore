@@ -34,7 +34,7 @@ artifacts/
 # Current fixed product inputs; superseded archives remain in Git history.
 !product/vendor/pakka-webui-sdk-3f669b8af0d7af4c.tgz
 !product/vendor/pakka-webui-app-0.1.0-cfedf4487c22bf24.tgz
-!product/vendor/pakka-dynamite-0452adb8ef5489eb.tgz
+!product/vendor/pakka-dynamite-615f6837acfe6f61.tgz
 
 # --- Pakka runtime state -----------------------------------------------------
 .pakka/
