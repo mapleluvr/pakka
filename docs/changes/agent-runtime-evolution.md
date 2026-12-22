@@ -16,6 +16,8 @@
 
 主请求的本地预演、持久尝试与显式续行的形成依据见 [D10](../../openspec/changes/evolve-agent-runtime-contracts/design.md)，[当前契约](../reference/RUNTIME-API.md#主请求核对与续行)与[策略预演](../reference/STRATEGY-API.md#final-request-preview-and-adoption)分别承接调用和投影边界。
 
+受信任路由策略的产品装配见 [change](../../openspec/changes/configure-primary-route-capacity/)、[proposal](../../openspec/changes/configure-primary-route-capacity/proposal.md)、[design](../../openspec/changes/configure-primary-route-capacity/design.md)、[tasks](../../openspec/changes/configure-primary-route-capacity/tasks.md)、[pakka-webui delta](../../openspec/changes/configure-primary-route-capacity/specs/pakka-webui/spec.md) 与 [Conversation Runtime 主规范](../../openspec/specs/conversation-runtime/spec.md)；产品边界见 [产品声明](../state/product.md)。
+
 ## 留存活前提
 
 - **沙箱推理封闭（`createCodemodeExtension({ sandbox, models: false })`）与受控落盘**：`@earendil-works/pi-durable/codemode` 通过扩展注册参数 `models: false`（而非仅在 `CodemodeSandbox` 配置）决定是否注册 `pi.codemode.models.*` 子模型工具；Pakka 固定通过扩展层关闭模型工具面，防止模型脚本绕过 `model.infer` 授权、辅助推理模型白名单与 `RuntimeLimits.maxAuxiliaryAttempts` 持久预算门禁；同时仅在当前 Conversation 批准执行环境允许临时写入时，允许将代理产物落盘到受管临时目录并在生命周期结束回收，禁止沙箱破坏只读 profile 边界。

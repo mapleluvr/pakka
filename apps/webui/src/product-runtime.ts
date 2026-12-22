@@ -7,6 +7,7 @@ import {
 } from "@pakka/agent";
 import { realpath, stat } from "node:fs/promises";
 import type { PocketProductOptions } from "./bootstrap.ts";
+import { localPrimaryCapacity } from "./product-capacity.ts";
 import { openProductModels } from "./product-models.ts";
 import { localResources } from "./product-resources.ts";
 import { assembleBuiltInExtensions } from "./builtin-extensions.ts";
@@ -85,6 +86,7 @@ export async function createLocalProduct(options: {
 	const cwd = await realpath(options.cwd);
 	if (!(await stat(cwd)).isDirectory()) throw new Error("Local workspace directory is unavailable");
 	const agentDir = options.agentDir ?? defaultAgentDir();
+	const primaryCapacity = await localPrimaryCapacity(agentDir);
 	const modelConfiguration = await openProductModels({ cwd, agentDir, defer: options.deferModels });
 	const defaults = modelConfiguration.defaults();
 	return assembleBuiltInExtensions({
@@ -98,6 +100,7 @@ export async function createLocalProduct(options: {
 			prepareModels: modelConfiguration.ensureReady,
 			modelCatalogReadiness: modelConfiguration.readiness,
 			configuredInferenceRevision: modelConfiguration.configuredInferenceRevision,
+			...(primaryCapacity && { primaryCapacity }),
 			model: defaults.model ?? "",
 			thinkingLevel: defaults.thinkingLevel,
 			execution: localExecution(false),

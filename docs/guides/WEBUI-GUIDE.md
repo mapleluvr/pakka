@@ -29,6 +29,29 @@ pakka
 
 工作目录与工具预设在 Conversation 配置中设置。目录属于服务器，浏览范围由宿主 `runtime.cwdRoots` 或批准 profile 决定。模型、Thinking、目录与预设分别表达各自配置；工作或队列未结束时，服务按原生准入规则拒绝冲突变更。
 
+### 主请求容量
+
+若服务商明确提供了某条路由的输入硬上限，可在 `PI_CODING_AGENT_DIR` 下新建 `pakka-primary-capacity.json`，重启 Pakka 后生效。没有已核实的上限时，保留默认行为，由服务商判断；只需本地计量时可省略 `hardInputTokens`。
+
+```json
+{
+	"routes": [
+		{
+			"provider": "local",
+			"model": "example",
+			"api": "openai-responses",
+			"baseUrl": "http://127.0.0.1:8080/v1",
+			"encoding": "o200k_base",
+			"hardInputTokens": 28000
+		}
+	]
+}
+```
+
+替换示例中的路由和数值。前四项须与实际模型逐字匹配，包括地址末尾的斜杠。支持 `openai-completions` 和 `openai-responses`，编码选 `o200k_base` 或 `cl100k_base`。硬上限是正整数，按输入 token 计算。不要从窗口减去最大输出推算，也不要填入凭据、查询串或片段。切换模型或地址后，仅匹配的新路由会应用相应限制。
+
+启动时若出现 `PAKKA_INVALID_PRIMARY_CAPACITY`，仍可打开工作台和获准的历史，主模型请求暂停。核对文件可读、格式、重复字段和重复路由；修正后重启。重新加载模型目录不会重读此文件。
+
 ## 3. 工作台、创建与阅读
 
 工作台列出当前可读、已加载的 Conversations，可按 Session、归档状态和标题筛选。点击标题进入原对话。“新建 Session”与“新建 Conversation”分别确认：先创建的 Session 保留独立存储和预算，子 Conversation 由后续显式动作创建。表单提供名称、批准目录与预设；初始模型/Thinking 使用个人缺省或宿主默认。
