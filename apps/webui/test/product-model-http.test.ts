@@ -292,6 +292,9 @@ test("Independent provider directory is bound, separates native methods and omit
 		const rows: {id:string; builtin:boolean; stored?:string; methods:{type:string}[]}[] = got.value.result.providers;
 		assert.deepEqual(rows.find(x=>x.id==='openai')?.methods.map(x=>x.type).sort(),['api_key','oauth']);
 		assert.deepEqual(rows.find(x=>x.id==='openai-codex')?.methods.map(x=>x.type),['oauth']);
+		const ultra = rows.find((row) => row.id === "google-ai-ultra");
+		assert.equal(ultra?.builtin, true);
+		assert.deepEqual(ultra.methods.map((method) => method.type), ["oauth"]);
 		assert.equal(rows.find(x=>x.id==='alpha')?.builtin,false);
 		assert.equal(rows.find(x=>x.id==='alpha')?.stored,'api_key');
 		assert.ok(!JSON.stringify(got.value).includes(p.agentDir));

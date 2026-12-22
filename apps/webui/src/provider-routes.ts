@@ -1,15 +1,27 @@
-import type { Provider } from "@earendil-works/pi-ai";
+import { InMemoryCredentialStore, type Provider } from "@earendil-works/pi-ai";
 
 let natives: Map<string, Provider> | undefined;
 let loading: Promise<Map<string, Provider>> | undefined;
 
 export async function ensureBuiltinProviders(): Promise<Map<string, Provider>> {
 	if (natives) return natives;
-	loading ??= import("@earendil-works/pi-ai/providers/all").then(({ builtinProviders }) => {
-		natives = new Map(builtinProviders().map((p) => [p.id, p]));
-		return natives;
+	// Match the product's Pi application catalog, including app-registered subscriptions.
+	// Local overrides and credentials must never define the trusted baseline.
+	loading ??= import("@earendil-works/pi-coding-agent").then(async ({ ModelRuntime }) => {
+		const baseline = await ModelRuntime.create({
+			modelsPath: null,
+			credentials: new InMemoryCredentialStore(),
+			refreshOnCreate: false,
+			allowModelNetwork: false,
+		});
+		return new Map(baseline.getProviders().map((provider) => [provider.id, provider]));
 	});
-	return loading;
+	try {
+		natives = await loading;
+		return natives;
+	} finally {
+		loading = undefined;
+	}
 }
 
 export const nativeProvider = (id: string) => natives?.get(id);

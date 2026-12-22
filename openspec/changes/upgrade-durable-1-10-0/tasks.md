@@ -4,6 +4,8 @@
 - [x] 1.2 Exercise blocked settlement, actual HTTP refusal, bounded original bytes and per-snapshot schema lookup against the staged source and installed public exports.
 - [x] 1.3 Confirm native Astra definitions, local overrides and existing authentication selection with isolated accounts and intercepted transport.
 
+- [x] 1.4 Check app-registered subscriptions against the native account and connection policy. On Pi 1.10, the generic provider list omitted Google AI Ultra. Reuse an offline, credential-free ModelRuntime baseline for account classification and destination checks. Cover the authenticated account directory over HTTP and isolate an externally changed destination through reload in the existing heavy product-model-http / product-models files (webui, release). No new test worker or external sign-in.
+
 ## 2. Original Session lifecycle
 
 - [x] 2.1 Read old LiveDoc previews without migration. Refuse unsupported storage and revisions.
