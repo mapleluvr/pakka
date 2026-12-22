@@ -60,6 +60,12 @@ interface Ports {
 		source: GovernedConversation["source"],
 		request: InferenceRequest,
 	): Promise<InferenceResult>;
+	captureInference(): (key: string) => InferenceTarget | undefined;
+}
+
+/** Internal request binding. The adapter keeps native models and credentials behind these closures. */
+export interface InferenceTarget {
+	readonly maxOutputTokens: number;
 	converse?(
 		input: Omit<GovernedConversation, "reserve">,
 		strategy: { strategyId: string; maxCalls: number },
@@ -114,6 +120,7 @@ type JobRecord = Authority & {
 	maxCalls: number;
 	calls: number;
 	controller: AbortController;
+	bindInference: ReturnType<Ports["captureInference"]>;
 	policy: InferencePolicy;
 	journal: Journal;
 	auditJournal: Journal;
@@ -871,6 +878,7 @@ export class StrategyControl {
 				maxCalls: spec.maxCalls,
 				calls: 0,
 				controller: new AbortController(),
+				bindInference: this.#ports.captureInference(),
 				policy,
 				journal: this.#journal(record),
 				auditJournal: this.#journal(record, "inference"),
@@ -936,6 +944,7 @@ export class StrategyControl {
 			maxCalls: work.maxCalls,
 			calls: work.attemptIds.length,
 			controller: new AbortController(),
+			bindInference: this.#ports.captureInference(),
 			policy,
 			journal,
 			auditJournal,
@@ -1070,12 +1079,14 @@ export class StrategyControl {
 			cancel: (reason = "caller cancellation") => this.#cancelJob(job, reason),
 		});
 	}
-	#prepareInference(job: JobRecord, original: InferenceRequest): { request: InferenceRequest; cap: number } {
+	#prepareInference(job: JobRecord, original: InferenceRequest) {
 		this.#checkJob(job);
-		const request = copy(original),
-			model = this.#ports.models().find((m) => m.key === request.modelKey);
-		if ((job.policy.modelKeys !== null && !job.policy.modelKeys.includes(request.modelKey)) || !model)
+		const request = copy(original);
+		if (job.policy.modelKeys !== null && !job.policy.modelKeys.includes(request.modelKey))
 			throw new Error("Model is not allowlisted");
+		// Bind before journal preparation/reservation can yield to a configuration change.
+		const model = job.bindInference(request.modelKey);
+		if (!model) throw new Error("Model is not allowlisted");
 		if (
 			typeof request.prompt !== "string" ||
 			!request.prompt.trim() ||
@@ -1107,7 +1118,7 @@ export class StrategyControl {
 			job.policy.maxOutputTokens,
 			request.maxOutputTokens || job.policy.maxOutputTokens,
 		);
-		return { request, cap };
+		return { request, cap, model };
 	}
 	async #beginInference(job: JobRecord, request: InferenceRequest, cap: number): Promise<string> {
 		this.#checkJob(job);
@@ -1235,7 +1246,7 @@ export class StrategyControl {
 	async #infer(job: JobRecord, original: InferenceRequest): Promise<InferenceResult> {
 		if (job.conversational)
 			throw new Error("A conversational source job cannot switch to single-call retries");
-		const { request, cap } = this.#prepareInference(job, original);
+		const { request, cap, model } = this.#prepareInference(job, original);
 		await this.#prepareJob(job);
 		const recovered = this.#recoveredResult(job, request, "single");
 		if (recovered) return recovered;
@@ -1243,14 +1254,10 @@ export class StrategyControl {
 		const signal = AbortSignal.any([job.controller.signal, AbortSignal.timeout(job.policy.timeoutMs)]);
 		let output: Omit<InferenceResult, "attemptId">;
 		try {
-			output = await this.#ports.infer(
-				request,
-				cap,
-				signal,
-				job.policy.timeoutMs,
-				() => this.#checkJob(job),
-				{ strategyId: job.strategyId, maxCalls: job.policy.maxCalls },
-			);
+			output = await model.infer(request, cap, signal, job.policy.timeoutMs, () => this.#checkJob(job), {
+				strategyId: job.strategyId,
+				maxCalls: job.policy.maxCalls,
+			});
 		} catch {
 			output = {
 				status: "failed",
@@ -1266,10 +1273,10 @@ export class StrategyControl {
 		original: InferenceRequest,
 		validateCall?: InferenceCallValidator,
 	): Promise<InferenceResult> {
-		const { request, cap } = this.#prepareInference(job, original);
+		const { request, cap, model } = this.#prepareInference(job, original);
 		if (!request.outputTool || (validateCall !== undefined && typeof validateCall !== "function"))
 			throw new Error("Conversational inference requires a declared output tool and optional pure validator");
-		if (!this.#ports.converse) throw new Error("Conversational auxiliary inference unavailable");
+		if (!model.converse) throw new Error("Conversational auxiliary inference unavailable");
 		await this.#prepareJob(job);
 		const work = job.restored;
 		if (
@@ -1306,7 +1313,7 @@ export class StrategyControl {
 		this.#ports.checkCompresser?.(job.id);
 		if (job.calls && !job.conversational) throw new Error("Source job already uses single-call inference");
 		job.conversational = true;
-		const result = await this.#ports.converse(
+		const result = await model.converse(
 			{
 				request,
 				cap,

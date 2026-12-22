@@ -74,7 +74,7 @@ export function createProductAuth(options: {
 	blocked(id:string):boolean;
 	runtime(): ModelRuntime | undefined;
 	signal: AbortSignal;
-	changed(): void;
+	changing(provider: string): () => void;
 	getDeviceId(): string;
 }) {
 	const flows = new Map<string, Flow>();
@@ -120,6 +120,7 @@ export function createProductAuth(options: {
 	}
 	async function run(flow: Flow) {
 		const { view, signal } = flow;
+		const finish = options.changing(view.provider);
 		try {
 			check(flow.authority);
 			await native().login(
@@ -173,7 +174,7 @@ export function createProductAuth(options: {
 		} finally {
 			delete view.prompt;
 			delete flow.answer;
-			options.changed();
+			finish();
 			release(flow);
 		}
 	}
@@ -292,6 +293,7 @@ export function createProductAuth(options: {
 				},
 				logout: (provider: string) => {
 					const signal = liveSignal(authority);
+					const finish = options.changing(provider);
 					return tracked(
 						(async () => {
 							try {
@@ -299,7 +301,7 @@ export function createProductAuth(options: {
 							} catch {
 								throw new Error("Native logout unconfirmed; refresh credential status before another action");
 							} finally {
-								options.changed();
+								finish();
 							}
 						})(),
 					);

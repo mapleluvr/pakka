@@ -29,6 +29,10 @@
 - 建立 `evolve-agent-runtime-contracts` 完整设计、`conversation-runtime` 增量规格、四批次正交实施任务及 `docs/changes/agent-runtime-evolution.md` 形成记录，将架构不变量对应到可执行适应度函数（Architectural Fitness Functions）。
 - 本阶段仅交付采用的预期状态、形成记录与分批实施规格；代码拆解与运行时能力尚未实现，不据文档更新宣称功能已交付。
 
+### 补充：已接纳操作的辅助推理来源
+
+目录可在每次查询时构造等值模型，产品工作台也会在创建 SourceJob 前异步探测凭据。改用分层核验：WebUI 产品装配固定已授权扩展调用的目录与 Provider 代际，Agent 将 job 和每次请求限制在有效来源。保留本地拒绝回执，防止重开恢复把拒绝当作待发送计划。适用 `packages/agent` 与 `apps/webui`；沿用 Pi 公开目录、既有策略和预算端口，保留固定模型与只读能力。
+
 ## Capabilities
 
 ### Modified Capabilities

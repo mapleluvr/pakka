@@ -9,6 +9,7 @@ import { deferred } from "../../../packages/agent/test/fixture.ts";
 import { createRuntime } from "@pakka/agent";
 import { createPocketPeople, createPocketWorkspace } from "@pakka/server/pocket";
 import { createExtensionHost } from "../src/extension-host.ts";
+import { createInferenceAccess } from "../src/inference-access.ts";
 import { decodeManifest } from "@pakka/protocol/extensions";
 
 const empty = { type: "object", properties: {}, required: [] };
@@ -147,18 +148,22 @@ test("A-1: two hosts cannot execute one request twice", { timeout: 15000 }, asyn
 				};
 			},
 		};
+		const access = createInferenceAccess();
+		const observed: (string | undefined)[] = [];
 		const services = {
 			gate: {
 				permission: "read" as const,
 				bind: () => ({
 					wait: async () => {
 						calls++;
+						observed.push(access.revision("changed"), access.revision("sibling"));
 					},
 				}),
 			},
 		};
 		const options = {
 			runtime,
+			captureInference: access.capture,
 			people: m.people,
 			workspace: m.workspace,
 			sources: [{ root: m.root }],
@@ -188,12 +193,19 @@ test("A-1: two hosts cannot execute one request twice", { timeout: 15000 }, asyn
 		} finally {
 			if (deadline) clearTimeout(deadline);
 		}
+		// Both callers are already admitted, neither has won the right to run yet.
+		access.changing("changed")();
 		release.resolve();
 		const results = await running;
 		assert.ok(results.every((result) => result.status === "fulfilled"));
 		assert.equal(calls, 1);
 		assert.equal((await a.call(m.actor, input)).state, "done");
 		assert.equal(calls, 1);
+		assert.deepEqual(observed, [undefined, access.revision("sibling")]);
+		assert.equal((await a.call(m.actor, { ...input, requestId: "fresh" })).state, "done");
+		assert.equal(calls, 2);
+		assert.equal(observed[2], access.revision("changed"));
+		assert.ok(observed[2]);
 	} finally {
 		release.resolve();
 		m.release.resolve();

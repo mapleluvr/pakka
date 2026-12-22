@@ -42,8 +42,7 @@ type RuntimeAdapter = {
 	snapshot: () => RuntimeSnapshot;
 	frame: DurableAdapter["frame"];
 	models: DurableAdapter["models"];
-	infer: DurableAdapter["infer"];
-	converse?: DurableAdapter["converse"];
+	captureInference: DurableAdapter["captureInference"];
 	recoverConverse?: DurableAdapter["recoverConverse"];
 	checkCompresser?: DurableAdapter["checkCompresser"];
 	storageUnknown?: DurableAdapter["storageUnknown"];
@@ -126,12 +125,7 @@ class Kernel {
 					if (!this.#adapter.recoverConverse) throw new Error("Compresser result recovery unavailable");
 					return this.#adapter.recoverConverse(source, request);
 				},
-				converse: (input, strategy) => {
-					if (!this.#adapter.converse) throw new Error("Conversational auxiliary inference unavailable");
-					return this.#adapter.converse(input, strategy);
-				},
-				infer: (request, cap, signal, timeout, check, strategy) =>
-					this.#adapter.infer(request, cap, signal, timeout, check, strategy),
+				captureInference: () => this.#adapter.captureInference(),
 			},
 			namespaceVersion,
 		);

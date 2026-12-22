@@ -1268,6 +1268,10 @@ export interface HostOptions {
 	prepareModels?: () => Promise<void | "ready" | "unavailable">;
 	/** Optional synchronous probe of current model catalog readiness ("preparing" | "ready" | "unavailable"). */
 	modelCatalogReadiness?: () => ModelCatalogReadiness;
+	/** Trusted synchronous generation of the configured auxiliary catalog and provider credentials.
+	 * Return undefined during a transition. Change the token before changing access in place,
+	 * even if the same registry, provider and model are restored. Never return a credential. */
+	configuredInferenceRevision?: (provider: string) => string | undefined;
 	/** Legacy compatibility only; not required when native Models are supplied. */
 	endpoint?: string;
 	/** Native provider/model key, or an empty string for an unselected native model. */

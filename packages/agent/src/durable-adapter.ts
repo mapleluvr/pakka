@@ -102,7 +102,7 @@ import {
 	type IndexedConversationEntry,
 } from "./conversation-preview.ts";
 import { legacyModels, primaryModels, modelReference, modelKey, modelDTO } from "./model-access.ts";
-import { LifecycleTransitionRevoked } from "./strategy-control.ts";
+import { LifecycleTransitionRevoked, type InferenceTarget } from "./strategy-control.ts";
 import {
 	checkedExecutionResult,
 	classifyLocalExecutionEffectState,
@@ -921,6 +921,7 @@ type AuxiliaryModel = {
 	apiKey?: string;
 	headers?: Record<string, string>;
 	registry?: Models;
+	checkAccess?(requestModel?: Model<Api>): void;
 };
 const CompressorPolicy = CompresserPolicyDoc,
 	CompressorJob = CompresserJobDoc;
@@ -1241,9 +1242,7 @@ async function createAuxiliarySession(
 							timeoutMs: input.timeoutMs,
 							onPayload: async (payload, model) => {
 								const adjusted = await streamOptions?.onPayload?.(payload, model);
-								input.check();
-								if (source.getModel(definition.model.provider, definition.model.id) !== definition.model)
-									throw new Error("Configured inference model changed before request");
+								checkRequest(model);
 								return adjusted;
 							},
 						});
@@ -1311,6 +1310,18 @@ async function createAuxiliarySession(
 					input.signal.throwIfAborted();
 					input.check();
 				};
+				let refusedAttempt: string | undefined;
+				function checkRequest(requestModel?: Model<Api>) {
+					try {
+						definition.checkAccess?.(requestModel);
+					} catch (error) {
+						// Durable can block this hop before afterResponse. Bind positive
+						// evidence of a local refusal to this attempt alone.
+						refusedAttempt = currentAttempt;
+						throw error;
+					}
+					check();
+				}
 				async function quarantine(error: unknown) {
 					localFault ??= "Unconfirmed source completion: " + String(error);
 					sealedJobs.add(key);
@@ -1494,9 +1505,10 @@ async function createAuxiliarySession(
 										const job = await tx.doc(CompresserJobDoc, child.id);
 										job.pendingAttempt = currentAttempt!;
 									});
+									checkRequest();
 									if (!(await input.reserve())) throw new Error("Session auxiliary attempt budget exhausted");
-									check();
-									return { messages: request.messages, check };
+									checkRequest();
+									return { messages: request.messages, check: checkRequest };
 								} catch (error) {
 									if (currentAttempt) await record(output("failed", String(error)));
 									await finish(localFault || latest?.status === "quarantined" ? "quarantined" : "failed");
@@ -1513,6 +1525,12 @@ async function createAuxiliarySession(
 									return;
 								}
 								if (message.stopReason === "error") {
+									// A rejected dispatch cannot be repaired by sending this source again.
+									if (currentAttempt && currentAttempt === refusedAttempt) {
+										if (await record(output("failed", "Configured inference unavailable")))
+											await finish("failed");
+										return;
+									}
 									const attempt = currentAttempt!,
 										reason = message.errorMessage ?? "Provider request failed";
 									if (!(await record(output("failed", reason)))) return;
@@ -1660,7 +1678,11 @@ async function createAuxiliarySession(
 					await child.waitForIdle(BACKGROUND_CONTEXT);
 					if (localFault) throw new Error(localFault);
 					if (currentAttempt)
-						await record(output("quarantined", "Compresser run ended without a confirmed output"));
+						await record(
+							currentAttempt === refusedAttempt
+								? output("failed", "Configured inference unavailable")
+								: output("quarantined", "Compresser run ended without a confirmed output"),
+						);
 					if (!latest) throw new Error("Compresser ended without an inference reservation");
 					if (latest.status === "completed") {
 						try {
@@ -9116,14 +9138,80 @@ export class DurableAdapter {
 		const source = this.#options.inference?.configured?.models;
 		return typeof source === "function" ? source() : source;
 	}
-	#inferenceModel(key: string): AuxiliaryModel | undefined {
+	#inferenceModel(
+		key: string,
+		admitted?: (registry: Models, owner: Provider, generation?: string) => boolean,
+	): AuxiliaryModel | undefined {
 		const fixed = this.#inferenceModels.get(key);
 		if (fixed) return fixed;
 		const registry = this.#configuredModels();
 		if (!registry) return undefined;
 		const reference = modelReference({ ...this.#options, models: registry }, key);
-		const model = reference ? registry.getModel(reference.provider, reference.modelId) : undefined;
-		return model ? { model, registry } : undefined;
+		if (!reference) return undefined;
+		const { provider, modelId } = reference;
+		const owner = registry.getProvider(provider);
+		const selected = registry.getModel(provider, modelId);
+		if (!owner || !selected || modelKey(selected) !== key) return undefined;
+
+		// models.json overlays can materialize a fresh model on every lookup. Bind the
+		// executing registry/provider, and detach the full definition (including compat
+		// and headers) so an in-place edit cannot change both sides of the comparison.
+		const snapshot = structuredClone(selected);
+		const revision = this.#options.configuredInferenceRevision;
+		const generation = revision?.(provider);
+		let invalidated = admitted !== undefined && !admitted(registry, owner, generation);
+		const checkAccess = (actual?: Model<Api>) => {
+			try {
+				if (
+					!invalidated &&
+					this.#modelCatalogReadiness() === "ready" &&
+					this.#configuredModels() === registry &&
+					registry.getProvider(provider) === owner &&
+					isDeepStrictEqual(registry.getModel(provider, modelId), snapshot) &&
+					(!revision ||
+						(typeof generation === "string" && generation.length > 0 && revision(provider) === generation)) &&
+					(!actual ||
+						(actual.provider === provider &&
+							actual.id === modelId &&
+							actual.api === snapshot.api &&
+							actual.baseUrl === snapshot.baseUrl))
+				)
+					return;
+			} catch {
+				// A source failure can contain credentials. Never persist it in a repair prompt.
+			}
+			invalidated = true;
+			throw new Error("Configured inference model changed before request");
+		};
+		return { model: structuredClone(snapshot), registry, checkAccess };
+	}
+
+	captureInference(): (key: string) => InferenceTarget | undefined {
+		// The job has not picked a key yet. Retain only provider identities and access
+		// generations across planning, not a copy of every model in a large catalog.
+		let source: Models | undefined;
+		const generations = new Map<Provider, string | undefined>();
+		try {
+			source = this.#configuredModels();
+			for (const owner of source?.getProviders() ?? [])
+				generations.set(owner, this.#options.configuredInferenceRevision?.(owner.id));
+		} catch {
+			// Artifact-only jobs and fixed models remain usable.
+			source = undefined;
+		}
+		return (key) => {
+			const definition = this.#inferenceModel(
+				key,
+				(registry, owner, generation) =>
+					source === registry && generations.has(owner) && generations.get(owner) === generation,
+			);
+			if (!definition) return undefined;
+			return {
+				maxOutputTokens: definition.model.maxTokens,
+				infer: (...args) => this.#infer(definition, ...args),
+				converse: (...args) => this.#converse(definition, ...args),
+			};
+		};
 	}
 	models(): readonly ModelDTO[] {
 		return copy([
@@ -9157,21 +9245,35 @@ export class DurableAdapter {
 		return native.recover(source, request);
 	}
 
-	async converse(
+	async #converse(
+		definition: AuxiliaryModel,
 		input: Omit<GovernedConversation, "reserve">,
 		strategy: { strategyId: string; maxCalls: number },
 	): Promise<InferenceResult> {
 		this.checkCompresser(input.source.jobId);
 		input.check();
-		await this.#prepareModels();
+		const readiness = await this.#prepareModels();
 		input.check();
-		const definition = this.#inferenceModel(input.request.modelKey);
-		if (!definition) throw new Error("Model is not allowlisted");
+		try {
+			if (definition.registry && readiness !== "ready") throw new Error("Configured models unavailable");
+			definition.checkAccess?.();
+		} catch {
+			// Settle the source plan even when no child can be started. Leaving it planned
+			// would let recovery retry the same material against a replacement endpoint.
+			const attempt = await input.begin();
+			return input.complete(attempt, {
+				status: "failed",
+				modelKey: input.request.modelKey,
+				reason: "Configured inference unavailable",
+				usageStatus: "unknown",
+			});
+		}
 		const native = nativeCompresserSessions.get(this.#options.inference!.compresserSession!)!;
 		return native.run({ ...input, reserve: () => this.#reserveAttempt("auxiliary", strategy) }, definition);
 	}
 
-	async infer(
+	async #infer(
+		definition: AuxiliaryModel,
 		request: InferenceRequest,
 		cap: number,
 		signal: AbortSignal,
@@ -9179,13 +9281,13 @@ export class DurableAdapter {
 		check: () => void,
 		strategy: { strategyId: string; maxCalls: number },
 	): Promise<Omit<InferenceResult, "attemptId">> {
-		await this.#prepareModels();
+		const readiness = await this.#prepareModels();
 		check();
-		const definition = this.#inferenceModel(request.modelKey);
-		if (!definition) throw new Error("Model is not allowlisted");
-		check();
+		if (definition.registry && readiness !== "ready") throw new Error("Configured models unavailable");
+		definition.checkAccess?.();
 		if (!(await this.#reserveAttempt("auxiliary", strategy)))
 			throw new Error("Session auxiliary attempt budget exhausted");
+		definition.checkAccess?.();
 		check();
 		const model = { ...definition.model, maxTokens: Math.min(cap, definition.model.maxTokens) };
 		const outputTool = request.outputTool
@@ -9207,10 +9309,11 @@ export class DurableAdapter {
 				timeoutMs,
 				maxRetries: 0,
 				sessionId: "pakka-aux-" + randomUUID(),
-				onPayload: async () => {
+				onPayload: (_payload, actual) => {
+					signal.throwIfAborted();
+					definition.checkAccess?.(actual);
 					check();
-					if (definition.registry && this.#inferenceModel(request.modelKey)?.model !== definition.model)
-						throw new Error("Configured inference model changed before request");
+					return undefined;
 				},
 			},
 		);

@@ -518,19 +518,23 @@ export async function createModelConnections({
 				owner.check();
 				if (input.provider && !source.models().getProvider(input.provider))
 					throw new WebUiServiceRefusal("INVALID_REQUEST");
-				const grant=people.lease(actor,'extensions.install',{ttlMs:30000});
-				try{
-				const result = await source.models().refresh({
-					allowNetwork: input.allowNetwork && process.env.PI_OFFLINE===undefined,
-					force: input.allowNetwork,
-					...(input.provider ? { providers: [input.provider] } : {}),
-					signal: AbortSignal.any([grant.signal,lifetime.signal, AbortSignal.timeout(10000)]),
-				});
-				grant.check();owner.check();
-				catalogStatus = result.aborted || result.errors.size ? "unavailable" : "ready";
-				if (catalogStatus === "ready") publishCatalog(owner);
-				return catalogStatus;
-				}finally{grant.close();}
+				const grant = people.lease(actor, "extensions.install", { ttlMs: 30000 });
+				try {
+					const refresh = source.refreshCatalog ?? ((input) => source.models().refresh(input));
+					const result = await refresh({
+						allowNetwork: input.allowNetwork && process.env.PI_OFFLINE === undefined,
+						force: input.allowNetwork,
+						...(input.provider ? { providers: [input.provider] } : {}),
+						signal: AbortSignal.any([grant.signal, lifetime.signal, AbortSignal.timeout(10000)]),
+					});
+					grant.check();
+					owner.check();
+					catalogStatus = result.aborted || result.errors.size ? "unavailable" : "ready";
+					if (catalogStatus === "ready") publishCatalog(owner);
+					return catalogStatus;
+				} finally {
+					grant.close();
+				}
 			}),
 		close: async () => {
 			if (closed) return;

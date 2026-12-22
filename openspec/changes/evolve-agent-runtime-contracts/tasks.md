@@ -52,4 +52,10 @@
 - [x] `post-tool-settlement` 覆盖同次投影修正或拒绝、预留后来源失效、凭据失败与收包后断线，对照原 Catalog 投递、重开后并发同身份提交、授权回读的完整工具原文、预留和实际 HTTP。复用真实 Pi / SQLite / HTTP fixture，按 heavy 串行纳入 affected runtime 与 release；现有 core 保留投影与模型路径，新增组合不进入 core，沿用现有选择规则。独立 Harness 的续行、异常退出及 Pocket 回执对照仅作专项验证。
 - [x] Windows、Node 24.15.0、npm 11.12.1，`ce56fd5` 加测试候选：build、check、11 个文件 58 项回归和两个测试文件格式通过。另在该基线与 `17b6a8b` 各复跑 38 组本机探针；同身份投递保留原结算，跨暂停续行资格仍未提供。未改变公共接口、产品归档或 Durable；未做全量发布验证。本地证据包 `B-host-continuation-20261222.zip`（172379 B），SHA-256 `6ecfa7b889471d01047b4068d0ca3bd3476fa453ef9ca14c06f1523958ac4cb7`。
 
+### 已配置辅助推理来源 · 2026-12-22
+
+- [x] 区分原生目录的等值对象与同 key 换源。在扩展接纳、SourceJob、单发与连续路径绑定来源；联动全量刷新、按 Provider 刷新与凭据生命周期。明确本地拒绝的失败回执与恢复边界。见 [D9](design.md) 与 [Strategy API](../../../docs/reference/STRATEGY-API.md#persistence-inference-and-limits)。
+- [x] 复用扩展双宿主竞争与真实 Pi / SQLite / HTTP fixture；新增组合保持 heavy，纳入 affected runtime、history、webui 和 release。核心测试沿用既有选择，产品扩展实包装配与双地址收包作为专项核对。
+- [x] 自查（Rein-runtime）：Windows、Node 24.15.0、npm 11.12.1，基线 `ce56fd5`，运行时代码树 `91207061`，含测试树 `7243eacc`。build / check、39 个文件 250/250、OpenSpec strict 通过；相对基线无新增 Prettier 差异，3 个文件仍有历史差异。使用独立的 Dynamite 实包和本机 HTTP 跑 Pocket 14/14：同源请求每次 1 包；接纳后换地址、原值刷新、切回、登出两端 0 包；本地拒绝后显式恢复未重送。早期候选曾在 job 前换源、未结算计划恢复及拒绝分类上失败，均已复跑。未做全量发布验证。证据包 `B-inference-guard-20261222.zip`（232837 B），SHA-256 `05bd085cd112f5769bb831f1b027f26da6c6a5b4f32a9624383ba0e5cad4bdfc`。
+
 交付状态区分：每批在独立工作分支完成后向 `dev` 提 PR（附 Intent / Mechanism / Verification），未经明确授权不直接向 `dev` 批量集成或向 `main` 发起发布 PR，亦不在产品验收完成前归档本 OpenSpec change。

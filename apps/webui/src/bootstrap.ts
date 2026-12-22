@@ -376,6 +376,7 @@ export async function startPocket(options: PocketProductOptions) {
 				people,
 				workspace,
 				sources: options.extensions ?? [],
+				captureInference: options.modelConfiguration?.captureInference,
 				services,
 			}).then((value) => (extensions = value)),
 			createWebUiServices({

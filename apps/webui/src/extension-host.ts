@@ -30,10 +30,12 @@ import type {
 import { createFacetLifecycle } from "./extension-lifecycle.ts";
 import { facetKey, hash, refuse } from "./extension-source.ts";
 import type { ExtensionSource } from "./extension-source.ts";
+import type { createInferenceAccess } from "./inference-access.ts";
 export { ExtensionRefusal } from "./extension-source.ts";
 export type { ExtensionSource } from "./extension-source.ts";
 
 export interface ExtensionHostOptions {
+	readonly captureInference?: ReturnType<typeof createInferenceAccess>["capture"];
 	readonly runtime: Runtime;
 	readonly runtimeFor?: (target: Pick<ConversationRef, "sessionId">) => Runtime;
 	readonly people: PocketPeople;
@@ -676,6 +678,7 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 				authorize(actor, action.permission, target);
 			};
 			check();
+			const inference = options.captureInference?.();
 			const id = operationId(input.extension, person.id, target, input.requestId),
 				fingerprint = hash(JSON.stringify([entry.view.manifest.version, action, payload, target ?? null]));
 			if (action.effect !== "read") {
@@ -827,7 +830,8 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 			try {
 				const execute = Promise.resolve().then(() => {
 					liveCheck();
-					return entry.actions[action.id]!(context, payload);
+					const invoke = () => entry.actions[action.id]!(context, payload);
+					return inference ? inference(controller.signal, invoke) : invoke();
 				});
 				const timeout = new Promise<never>((_, reject) => {
 					timer = setTimeout(() => {

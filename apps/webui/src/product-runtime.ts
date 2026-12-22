@@ -97,6 +97,7 @@ export async function createLocalProduct(options: {
 			models: modelConfiguration.models,
 			prepareModels: modelConfiguration.ensureReady,
 			modelCatalogReadiness: modelConfiguration.readiness,
+			configuredInferenceRevision: modelConfiguration.configuredInferenceRevision,
 			model: defaults.model ?? "",
 			thinkingLevel: defaults.thinkingLevel,
 			execution: localExecution(false),

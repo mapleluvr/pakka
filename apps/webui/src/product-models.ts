@@ -1,3 +1,4 @@
+import { createInferenceAccess } from "./inference-access.ts";
 import { dormantProvider, ensureBuiltinProviders, untrustedProviders } from "./provider-routes.ts";
 import { mkdir, readFile, rename, rm } from "node:fs/promises";
 import { readModelFile } from "./model-configuration-file.ts";
@@ -59,6 +60,10 @@ export interface ProductModelSource {
 	readonly configurationPath: string;
 	/** Trusted bootstrap getter, never included in an operational DTO. */
 	models(): Models;
+	/** Bootstrap-only access generation. A pending refresh or provider login/logout has no send permit. */
+	configuredInferenceRevision?(provider: string): string | undefined;
+	captureInference?: ReturnType<typeof createInferenceAccess>["capture"];
+	refreshCatalog?: Models["refresh"];
 	defaults(): ProductModelDefaults;
 	/** Current readiness of the native model catalog ("preparing" | "ready" | "unavailable"). */
 	readiness(): "preparing" | "ready" | "unavailable";
@@ -147,6 +152,7 @@ export async function openProductModels(options: {
 	let bootstrapDefaults: ProductModelDefaults = frozen({});
 	let rows: readonly ModelDTO[] = [];
 	let revision = randomUUID();
+	const access = createInferenceAccess();
 	let closed = false;
 	let pending = Promise.resolve();
 	let initialized = false;
@@ -333,7 +339,13 @@ export async function openProductModels(options: {
 		blocked: (id) => dormant.has(id),
 		runtime: () => runtime,
 		signal: lifetime.signal,
-		changed: publish,
+		changing: (provider) => {
+			const finish = access.changing(provider);
+			return () => {
+				finish();
+				publish();
+			};
+		},
 		getDeviceId: () => {
 			if (!settings) throw new Error("Settings manager is not yet ready");
 			return settings.getOrCreateDeviceId();
@@ -355,6 +367,19 @@ export async function openProductModels(options: {
 		defaults,
 		readiness,
 		ensureReady,
+		configuredInferenceRevision: (provider: string) =>
+			readiness() === "ready" ? access.revision(provider) : undefined,
+		captureInference: access.capture,
+		refreshCatalog: async (input?: Parameters<Models["refresh"]>[0]) => {
+			ready();
+			if (!runtime) throw new Error("Catalog not ready");
+			const finish = access.changing(input?.providers?.length === 1 ? input.providers[0] : undefined);
+			try {
+				return await runtime.refresh(input);
+			} finally {
+				finish();
+			}
+		},
 		startWarmup,
 		bind: (authority: ProductModelAuthority): ProductModelControl => {
 			const check = () => {
@@ -398,6 +423,7 @@ export async function openProductModels(options: {
 				},
 				refresh: async () => {
 					check();
+					const finish = access.changing();
 					const update = pending.then(async () => {
 						check();
 						const currentSettings = await ensureSettings();
@@ -409,8 +435,12 @@ export async function openProductModels(options: {
 						check();
 					});
 					pending = update.catch(() => {});
-					await update;
-					return status();
+					try {
+						await update;
+						return status();
+					} finally {
+						finish();
+					}
 				},
 			});
 		},

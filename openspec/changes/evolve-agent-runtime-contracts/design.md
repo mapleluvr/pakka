@@ -169,6 +169,12 @@
 4. **Prefix Stability Probe**（Batch 4）：分别验收宿主 `durable-prefix` 分区跨轮字节恒等、`supportsMidConvoSystemMessages` 为 `true` 与 `false` 两种 provider 的实际待发载荷差异、撤权/换目录/`text: null` 下两种 provider 均零旧贡献且不污染 `EntryArchive`、`ContextFrame.contextSlots` UTF-16 度量准确性，以及 `refresh: "explicit"` 与 `refreshContextSources` 闭环（高频外部文件变动期间快照固定不变、`skills === undefined` vs `[]` 键隔离、懒刷新与 `eager: true` 预热复用分别验收实际载荷与 `render` 次数、跨代普通 `beforeRequest` 迟到写回与同代交错（预热清槽递增至 `E` 尚未发布时普通 `beforeRequest` 进入，单飞复用预热结果 `A`，且成功预热后的下一次主请求发送 `A` 并产生 `0` 次新增 `render()`）均受单槽单飞与 `(epoch, fillId)` 独占所有权保护、失败方不删改 `ready` 或其他 `fillId`/`epoch` 槽位且不熔断、`eager` 等待后重验调用权与工具 scope、跨轮 `check()` 解耦单次 `render` signal 并在下次使用前发现撤权清除快照阻止派发）。
 5. **Projection × System-Delta & Leading-Baseline Probe**（Batch 4）：覆盖无投影器路径、`status: "disabled"`、`status: "apply"` 与 `SourceJob` 校验，验证前导基线 `pi.system` 排序与原生 `context.js` 一致、`sourceEntryIds` / `targetEntryIds` 不含增量 `pi.system` 但跨段后原序保留未编辑增量，对照经编辑系统条目、`host-summary` 与 `pi.reset` 拒绝跨越；并验证空闲态撤权即时注销、慢消费者 `observationRevision` 重同步，以及单条超大历史/大参数节点（含 `entry-preview.ts:136` 节点超限与 `adapter:5098, 5113` 页字节超限）降级为可放进整页预算且可向前翻页的最小有界预览（已发布持久字段附固定原文引用、live/源端丢弃字段标为仅预览且不伪造引用）。
 
+### D9. 目录模型的来源和发送资格
+
+- 同一份 `models.json` 或同值覆盖可在每次查询时返回不同对象；仅比较对象引用会误拒，仅比较模型 key 会放行同名换源。按目录、Provider 身份与宿主提供的访问代际确定来源，选择时复制完整模型定义；派发前再核当前定义与实际目标。对旧地址和新地址分别计收包，不能用预算变化代替发包证据。
+- 扩展操作准备阶段可能先通过 `modelChoices()` 解析凭据。产品装配在授权后首次异步等待前截取代际，只有查重与竞争后实际执行的 handler 进入该异步作用域。全量刷新与按 Provider 的更新分别计代，过渡开始和结束均推进；作用域随 handler 结算。SourceJob 独立固定其可用来源，覆盖计划落盘、调度与修正，长驻服务下次执行重取授权。代际和凭据均不进入协议、持久工作或修正提示。
+- 在子会话启动前确认的来源拒绝仍提交原 job 的失败结果。否则计划可能停在 `planned`，恢复时把旧材料投给新地址。Session 预算随真实预留保留，已落盘的外部效果不明继续隔离。显式恢复以原工作身份、原结果和当前权限核对；此变更不引入跨进程的凭据代际，也不开放主模型跨暂停续行。
+
 ## Risks / Trade-offs
 
 - **请求级前导合并 vs. 不支持中途 system 消息的 provider 折叠**：请求级 `durable-prefix` 避免了 `EntryArchive` 历史污染与撤权残留，但在 `supportsMidConvoSystemMessages: false` 的 provider 上，若同时存在变化的 `ephemeral-tail`，`pi-ai` 折叠后首条消息仍会变化；通过分别验收宿主前缀分区稳定性和两种 provider 载荷，避免对 provider 缓存命中做过度承诺。

@@ -371,6 +371,12 @@ export class PiAdapter {
 			})),
 		);
 	}
+	captureInference() {
+		return (key: string) => {
+			const model = this.#inferenceModels.get(key);
+			return model && { maxOutputTokens: model.model.maxTokens, infer: this.infer.bind(this) };
+		};
+	}
 	async infer(
 		request: InferenceRequest,
 		cap: number,
