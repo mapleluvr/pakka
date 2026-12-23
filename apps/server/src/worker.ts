@@ -1,6 +1,6 @@
 import { createRuntime, type Runtime } from "@pakka/agent";
 import { createMas, inProcessPlacement, type Mas, type SessionEndpoint, type MemberSpec } from "@pakka/mas";
-import { profileDevPacks } from "./profile-devpack.ts";
+import { loadRuntimeContributions, type LoadedRuntimeContributions } from "./runtime-contributions.ts";
 import {
 	configuration,
 	envelope,
@@ -17,6 +17,14 @@ let generation: string | undefined,
 	endpoint: SessionEndpoint | undefined,
 	initialized = false;
 const pending = new Map<string, AbortController>();
+let loadedContributions: LoadedRuntimeContributions | undefined;
+async function closeRuntime() {
+	try {
+		await runtime?.close();
+	} finally {
+		await loadedContributions?.close();
+	}
+}
 function respond(id: string, ok: boolean, value?: unknown, error?: string, close = false) {
 	process.send?.({ version: 1, generation, id, ok, ...(ok ? { value } : { error }) }, () => {
 		if (close) {
@@ -33,7 +41,11 @@ async function execute(message: WorkerRequest, signal: AbortSignal): Promise<unk
 		configuration(message.payload);
 		const preset = message.payload;
 		let mas: Mas | undefined;
-		const contributions = profileDevPacks(preset.devpack, () => (runtime ? mas : undefined));
+		loadedContributions = await loadRuntimeContributions(preset.contributions, {
+			profiles: ["default", ...(preset.runtime.profiles ?? []).map((profile) => profile.id)],
+			getMas: () => (runtime ? mas : undefined),
+		});
+		const contributions = loadedContributions.profiles;
 		const main = contributions.get("default");
 		runtime = await createRuntime({
 			...preset.runtime,
@@ -80,7 +92,7 @@ async function execute(message: WorkerRequest, signal: AbortSignal): Promise<unk
 	}
 	if (message.command === "close") {
 		for (const controller of pending.values()) controller.abort();
-		await runtime.close();
+		await closeRuntime();
 		return { closed: true };
 	}
 	throw new Error("Unsupported worker command");
@@ -124,7 +136,7 @@ process.on("message", (raw: unknown) => {
 		} catch (error) {
 			respond(message.id, false, undefined, String(error).slice(0, 4096));
 			if (startsInitialization) {
-				await runtime?.close();
+				await closeRuntime();
 				process.disconnect?.();
 				process.exit(1);
 			}
@@ -132,12 +144,12 @@ process.on("message", (raw: unknown) => {
 			pending.delete(message.id);
 		}
 	})().catch(() => {
-		void runtime?.close().finally(() => process.exit(1));
+		void closeRuntime().finally(() => process.exit(1));
 	});
 });
 process.on("disconnect", () => {
 	for (const controller of pending.values()) controller.abort();
-	void (runtime?.close() ?? Promise.resolve()).then(
+	void closeRuntime().then(
 		() => process.exit(0),
 		() => process.exit(1),
 	);

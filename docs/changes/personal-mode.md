@@ -8,7 +8,7 @@ People schema 3 保存个人 owner 与模式代际；旧 schema 读取为协作�
 
 新增测试仅覆盖原有检查缺失的身份合并/独立撤销、模式冲突、跨模式 driver 与空备注持久恢复边界；界面通过隔离实例直接验收，未新增布局快照测试。已有协作测试发现首次笔记写入缺 driver 代际，已补齐新建与旧记录投影。既有 schema-1 测试需投影出真实旧字段，不能把 schema-3 新字段伪装为旧记录。
 
-完整[提案](../../openspec/changes/add-personal-mode/proposal.md)、[任务](../../openspec/changes/add-personal-mode/tasks.md)和[增量规范](../../openspec/changes/add-personal-mode/specs/personal-mode/spec.md)维护范围与验证分类。
+完整[提案](../../openspec/changes/archive/2026-12-01-add-personal-mode/proposal.md)、[任务](../../openspec/changes/archive/2026-12-01-add-personal-mode/tasks.md)和[增量规范](../../openspec/changes/archive/2026-12-01-add-personal-mode/specs/personal-mode/spec.md)维护范围与验证分类。
 
 组件实验室按用户要求退出默认应用：移除演示页、导航与欢迎页入口，重新固定前端归档并更新 8854。共享通知、Dialog 和插件 SDK 仍服务正式功能。该次变更选用两仓类型检查、前端构建、静态产物与桌面/390px 浏览器验证，不增加布局测试；结果见[移除实验室验证](../verification/REMOVE-COMPONENT-LAB.md)。
 

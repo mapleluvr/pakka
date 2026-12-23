@@ -101,11 +101,12 @@ export interface MasClient {
 	abort(ref: ConversationRef): Promise<Member>;
 	retire(ref: ConversationRef): Promise<Member>;
 	/** Optional request identity is retained atomically; query it to recover instead of resubmitting. */
-	configure(ref: ConversationRef, profile: string, requestId?: string): Promise<Member>;
+	configure(ref: ConversationRef, profile: string, requestId?: string, expectedCwd?: string): Promise<Member>;
 	configureAgent(
 		ref: ConversationRef,
 		change: ConversationConfigurationChange,
 		requestId?: string,
+		expectedCwd?: string,
 	): Promise<Member>;
 	/** Reads this bound initiator's exact original under current owner authority, including historical bindings. */
 	configurationReceipt(original: MasConfigurationRequest): Promise<CatalogConfigurationReceipt | null>;

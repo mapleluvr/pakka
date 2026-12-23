@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID, createHash } from "node:crypto";
 import { readFileSync, realpathSync, existsSync, statSync, lstatSync } from "node:fs";
 import { mkdir, writeFile, open, readFile, unlink, mkdtemp, rm } from "node:fs/promises";
@@ -6,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve, relative, isAbsolute, dirname, basename, toNamespacedPath } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
-import type { JsonValue as ChordJsonValue, JsonRepresentation } from "@earendil-works/chord";
+import type { JsonValue as ChordJsonValue, JsonRepresentation } from "@earendil-works/chord/json";
 import {
 	Harness,
 	createSession,
@@ -18,6 +19,7 @@ import {
 	GenerationTask,
 	ToolTask,
 	ToolResultEntry,
+	AssistantEntry,
 	CompactionEntry,
 	defineDoc,
 	defineDocFamily,
@@ -33,7 +35,6 @@ import {
 	type Tx,
 	type Registry,
 	type ConversationId,
-	watchEvents,
 	type Conversation,
 	type Submission,
 	type SubmissionId,
@@ -46,12 +47,17 @@ import {
 	type TaskId,
 	type ToolExecutionApi,
 	type ConversationOwnership,
-	type AgentEvent,
-	type AgentEventStream,
+	type CommitObservation,
 	type LiveState,
 	type UsageState,
 } from "@earendil-works/pi-durable";
-import { SqliteStorage, SqliteReaderVersionError } from "@earendil-works/pi-durable/storage/sqlite";
+import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
+import { CodemodeSandbox } from "@earendil-works/pi-codemode";
+import {
+	SqliteStorage,
+	SqliteReaderVersionError,
+	type SqliteReaderView,
+} from "@earendil-works/pi-durable/storage/sqlite";
 import {
 	NodeSqliteDatabase,
 	openNodeSqliteStorage,
@@ -59,6 +65,10 @@ import {
 } from "@earendil-works/pi-durable/storage/sqlite/node";
 import {
 	createModels,
+	createAssistantMessageEventStream,
+	lazyApi,
+	lazyStream,
+	type Provider,
 	createProvider,
 	validateToolCall,
 	getSupportedThinkingLevels,
@@ -69,9 +79,16 @@ import {
 	type Usage,
 	type Message,
 	type AssistantMessage,
-	type TSchema,
 } from "@earendil-works/pi-ai";
-import * as oac from "@earendil-works/pi-ai/api/openai-completions";
+import type * as OpenAiCompletionsModule from "@earendil-works/pi-ai/api/openai-completions";
+import type { Schema } from "@earendil-works/pi-schema";
+
+let openAiCompletionsPromise: Promise<typeof OpenAiCompletionsModule> | undefined;
+function loadOpenAiCompletions() {
+	openAiCompletionsPromise ??= import("@earendil-works/pi-ai/api/openai-completions");
+	return openAiCompletionsPromise;
+}
+const lazyOpenAiCompletions = lazyApi(loadOpenAiCompletions);
 import { copy, hash, json } from "./artifact-journal.ts";
 import { createArtifactHistoryReader } from "./artifact-history.ts";
 import type { HistoricalEntryInput, HistoricalEntryContent } from "./types.ts";
@@ -80,15 +97,45 @@ import type { HistoricalPlan, HistoricalWork, HistoricalWorkOptions } from "./hi
 import type { JournalStorage, JournalMutation } from "./native-journal.ts";
 import { sourceWorkPlan, type StoredSourceWork, type SourceWorkMutation } from "./source-work.ts";
 import { planHistoryScan } from "./history-scan.ts";
-import { indexEntryJson } from "./entry-preview.ts";
+import { indexEntryJson, PreviewCapacityError } from "./entry-preview.ts";
 import {
 	projectConversationEntry,
 	readPreviewContent,
 	previewLiveArguments,
+	fitLivePreview,
+	minimalEntryPreview,
 	type IndexedConversationEntry,
 } from "./conversation-preview.ts";
 import { legacyModels, primaryModels, modelReference, modelKey, modelDTO } from "./model-access.ts";
-import { LifecycleTransitionRevoked } from "./strategy-control.ts";
+import { LifecycleTransitionRevoked, type InferenceTarget } from "./strategy-control.ts";
+import {
+	checkedExecutionResult,
+	classifyLocalExecutionEffectState,
+	executionFailureDTO,
+	isPureReadOnlyExecutionMethod,
+	isRecoverableExecutionFailure,
+	missingExecutionFailure,
+} from "./internal/execution-fault.ts";
+import { classifyDurableReport } from "./internal/report-routing.ts";
+import { JournalIntegrityError, isClassifiedTransientReadError } from "./internal/refresh-fault.ts";
+import { RequestPreparationBlockedError, runSyncContextCheck } from "./internal/context-source.ts";
+import { ObservationFeed } from "./internal/observation.ts";
+import type { ObservationOptions, ObservationEvent } from "./types.ts";
+import { ContextSlots } from "./internal/context-slots.ts";
+import type {
+	ContextRefreshOptions,
+	ContextRefreshResult,
+	PrimaryAttempt,
+	PrimaryWork,
+	PrimaryWorkQuery,
+	PrimaryContinuation,
+	PrimaryWorkPort,
+	ProjectionPreview,
+} from "./types.ts";
+import { capacity, measure, limitReason, type RequestScope } from "./primary-capacity.ts";
+import type { RequestEncoding, ProjectedRequest } from "./strategy-control.ts";
+import { primaryHistory, primaryHolds, unresolved, type WorkRecord, type Mutable } from "./primary-work.ts";
+import { emptyPrimaryError, rejection } from "./primary-stream.ts";
 import type {
 	HostOptions,
 	WriterRecoveryOptions,
@@ -103,6 +150,7 @@ import type {
 	ContextFrame,
 	MessageDTO,
 	ModelDTO,
+	ModelCatalogReadiness,
 	UsageDTO,
 	InferenceRequest,
 	InferenceResult,
@@ -115,6 +163,8 @@ import type {
 	ConversationSpec,
 	ConversationConfiguration,
 	ConversationConfigurationChange,
+	ConversationProfileSnapshot,
+	ConversationProfileWrite,
 	RuntimeOptions,
 	RuntimeLimits,
 	RuntimeBudgetChange,
@@ -129,6 +179,7 @@ import type {
 	RuntimeCatalog,
 	RuntimeStore,
 	RuntimeStoreOptions,
+	RuntimeStoreSnapshot,
 	RuntimeRecords,
 	RuntimeRecordsOptions,
 	RuntimeRecordsCommit,
@@ -184,11 +235,49 @@ import type {
 	ExecutionDriver,
 	ExecutionEnvironment,
 	ExecutionTarget,
-	ExecutionResult,
 	LocalExecutionOptions,
 } from "./execution-types.ts";
+import {
+	buildProfileApprovalDescriptor,
+	computeDeclarationDigest,
+	evaluateConversationModelRebindability,
+	evaluateManagedReopen,
+	evaluateSingleHostReopen,
+	stableDigest,
+	type ProfileApprovalBuildInput,
+	type ProfileApprovalDescriptor,
+	type RuntimeEvolutionAuditEntry,
+} from "./internal/approval-descriptor.ts";
+import {
+	mergeModelToolsAdd,
+	searchDeferredToolCandidates,
+	updateAdmittedFacets,
+	validateDeferredToolAdmissionCas,
+	type DeferredToolCandidate,
+} from "./internal/facet-admission.ts";
+import {
+	bindToolInvocation,
+	invocationFor,
+	TOOL_OUTPUT_LIMITS_V1,
+	unbindToolInvocation,
+	validateAndNormalizeToolResult,
+	validateToolDeclarationFields,
+} from "./internal/tool-contract.ts";
+import type {
+	RuntimeProfileChange,
+	RuntimeProfileMigrationOptions,
+	RuntimeProfileMigrationResult,
+} from "./types.ts";
+
+export { invocationFor, TOOL_OUTPUT_LIMITS_V1 };
 
 import { agentFacetSource, AgentFacetRevoked, type AgentFacet } from "./agent-facet.ts";
+import {
+	profileBaseName,
+	profileExtensionName,
+	profileFacetName,
+	validProfileWrite,
+} from "./composed-profile.ts";
 
 // Fixed public filesystem operations. The count is the number of arguments before signal/Context.
 const executionMethods = {
@@ -236,50 +325,6 @@ export async function executionFor(scope: ToolInvocationScope): Promise<Executio
 function executionContext(signal?: AbortSignal) {
 	return signal ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT;
 }
-function missingExecution(method: string): ExecutionResult<never> {
-	return copy({
-		ok: false,
-		error: {
-			code: method === "exec" ? "shell_unavailable" : "not_supported",
-			message: `Execution method unavailable: ${method}`,
-		},
-	});
-}
-function checkedExecutionResult(result: any): asserts result is { ok: boolean; value?: any; error?: any } {
-	if (
-		!result ||
-		typeof result !== "object" ||
-		typeof result.ok !== "boolean" ||
-		(!result.ok &&
-			(!result.error ||
-				!(
-					[
-						"aborted",
-						"not_found",
-						"permission_denied",
-						"not_directory",
-						"is_directory",
-						"invalid",
-						"not_supported",
-						"unknown",
-						"timeout",
-						"shell_unavailable",
-						"spawn_error",
-						"callback_error",
-					] satisfies (FileErrorCode | ExecutionErrorCode)[]
-				).includes(result.error.code) ||
-				typeof result.error.message !== "string"))
-	)
-		throw new Error("Invalid execution result; effects are unconfirmed");
-}
-function executionFailure(error: any) {
-	return copy({
-		code: error.code,
-		message: error.message,
-		...(typeof error.path === "string" ? { path: error.path } : {}),
-		...(typeof error.spillPath === "string" ? { spillPath: error.spillPath } : {}),
-	});
-}
 function nativeExecutionFailure(error: any, command = false) {
 	if (command) {
 		const codes = ["aborted", "timeout", "shell_unavailable", "spawn_error", "callback_error", "unknown"];
@@ -320,9 +365,22 @@ export function createLocalExecutionEnvironment(options: LocalExecutionOptions):
 	const check = () => {
 		if (closing) throw new Error("Execution environment is closed");
 	};
-	const convert = (result: any, method: string): any => {
+	const convert = (
+		result: any,
+		method: string,
+		args: readonly unknown[] = [],
+		abortedBeforeStart = false,
+	): any => {
 		checkedExecutionResult(result);
-		if (!result.ok) return copy({ ok: false, error: executionFailure(result.error) });
+		if (!result.ok) {
+			const effectState = classifyLocalExecutionEffectState(
+				method,
+				args,
+				result.error.code,
+				abortedBeforeStart,
+			);
+			return copy({ ok: false, error: executionFailureDTO(result.error, effectState) });
+		}
 		if (readerMethods[method]) {
 			const reader = result.value as ExecutionCalls;
 			let closed: Promise<void> | undefined;
@@ -338,8 +396,9 @@ export function createLocalExecutionEnvironment(options: LocalExecutionOptions):
 				facade[name] = async (...args: any[]) => {
 					check();
 					if (closed) throw new Error("Execution reader is closed");
+					const aborted = Boolean(args[count]?.aborted);
 					const value = await reader[name]!(...args.slice(0, count), executionContext(args[count]));
-					return convert(value, name === "read" ? "readBinaryFile" : name);
+					return convert(value, name === "read" ? "readBinaryFile" : name, args, aborted);
 				};
 			}
 			return Object.freeze({ ok: true, value: Object.freeze(facade) });
@@ -356,8 +415,9 @@ export function createLocalExecutionEnvironment(options: LocalExecutionOptions):
 			check();
 			// SAFETY: method is from the fixed public operation table; the callable is checked and retains its native receiver.
 			const fn = (native as unknown as ExecutionCalls)[method];
-			if (typeof fn !== "function") return missingExecution(method);
+			if (typeof fn !== "function") return missingExecutionFailure(method);
 			const args = Array.from({ length: count }, (_, i) => raw[i]);
+			const abortedBeforeStart = Boolean(raw[count]?.aborted);
 			const context = executionContext(raw[count]);
 			if ((method === "writeFile" || method === "appendFile") && typeof args[1] !== "string")
 				args[1] = Buffer.from(args[1].base64, "base64");
@@ -373,12 +433,12 @@ export function createLocalExecutionEnvironment(options: LocalExecutionOptions):
 			if (method === "watch") {
 				const onChange = args[1];
 				args[1] = (change: any) =>
-					onChange(copy(change.error ? { error: executionFailure(change.error) } : change));
+					onChange(copy(change.error ? { error: executionFailureDTO(change.error) } : change));
 			}
 			const pending = Promise.resolve(fn.apply(native, [...args, context]));
 			if (method === "exec") commands.add(pending);
 			try {
-				return convert(await pending, method);
+				return convert(await pending, method, args, abortedBeforeStart);
 			} finally {
 				commands.delete(pending);
 			}
@@ -426,7 +486,7 @@ function nativeExecutionEnvironment(driver: ExecutionDriver): ExecutionEnv {
 		result[method] = async (...raw: any[]) => {
 			// SAFETY: only fixed public operation names are selected; absent optional driver methods fail explicitly below.
 			const fn = (driver as unknown as ExecutionCalls)[method];
-			if (typeof fn !== "function") return convert(missingExecution(method), method);
+			if (typeof fn !== "function") return convert(missingExecutionFailure(method), method);
 			const args = Array.from({ length: count }, (_, i) => raw[i]);
 			const context = raw[count];
 			if ((method === "writeFile" || method === "appendFile") && typeof args[1] !== "string")
@@ -457,6 +517,7 @@ function boundExecutionAccess(
 	track: <T>(work: () => Promise<T>) => Promise<T>,
 	signal: AbortSignal | undefined,
 	resources: Set<() => Promise<void>>,
+	onMutationAttempt?: () => void,
 ): ExecutionAccess {
 	const invoke = <T>(work: () => Promise<T>): Promise<T> => {
 		try {
@@ -469,8 +530,8 @@ function boundExecutionAccess(
 	const result: Record<string, unknown> = { id: driver.id, cwd: driver.cwd };
 	const convert = async (value: any, method: string): Promise<any> => {
 		checkedExecutionResult(value);
-		if (!value.ok && ["unknown", "callback_error"].includes(value.error.code))
-			throw new Error(`Execution effects are unconfirmed: ${value.error.message}`);
+		if (!value.ok && !isRecoverableExecutionFailure(method, value.error!))
+			throw new Error(`Execution effects are unconfirmed: ${value.error!.message}`);
 		if (!value.ok || !readerMethods[method]) {
 			check();
 			return copy(value);
@@ -509,8 +570,10 @@ function boundExecutionAccess(
 				check();
 				// SAFETY: method belongs to the fixed public table; optional driver methods are tested before calling.
 				const fn = (driver as unknown as ExecutionCalls)[method];
-				if (typeof fn !== "function") return missingExecution(method);
+				if (typeof fn !== "function") return missingExecutionFailure(method);
+				if (!isPureReadOnlyExecutionMethod(method)) onMutationAttempt?.();
 				const args = Array.from({ length: count }, (_, i) => raw[i]);
+				let capturedOutputCallbackError: Error | undefined;
 				if (method === "exec" && args[1]) {
 					const { onOutput, ...options } = args[1];
 					args[1] = {
@@ -518,13 +581,20 @@ function boundExecutionAccess(
 						...(onOutput
 							? {
 									onOutput: (text: string, info: unknown) => {
+										if (capturedOutputCallbackError !== undefined) return;
 										try {
 											check();
 										} catch (error) {
 											if (error instanceof ExecutionAccessRevoked) return;
 											throw error;
 										}
-										onOutput(text, copy(info));
+										try {
+											onOutput(text, copy(info));
+										} catch (error) {
+											// Capture observer callback failures without aborting child/spill settlement.
+											// Once child exit & spill settle cleanly, return a structured callback_error without sealing Host.
+											capturedOutputCallbackError = error instanceof Error ? error : new Error(String(error));
+										}
 									},
 								}
 							: {}),
@@ -544,7 +614,26 @@ function boundExecutionAccess(
 				} else for (let i = 0; i < count; i++) args[i] = copy(args[i]);
 				const callSignal =
 					signal && raw[count] ? AbortSignal.any([signal, raw[count]]) : (signal ?? raw[count]);
-				return convert(await fn.apply(driver, [...args, callSignal]), method);
+				const rawResult = await fn.apply(driver, [...args, callSignal]);
+				if (method === "exec" && capturedOutputCallbackError !== undefined) {
+					checkedExecutionResult(rawResult);
+					if (rawResult.ok) {
+						check();
+						const spillPath =
+							rawResult.value && typeof (rawResult.value as { spillPath?: unknown }).spillPath === "string"
+								? (rawResult.value as { spillPath: string }).spillPath
+								: undefined;
+						return copy({
+							ok: false,
+							error: {
+								code: "callback_error" as const,
+								message: capturedOutputCallbackError.message,
+								...(spillPath ? { spillPath } : {}),
+							},
+						});
+					}
+				}
+				return convert(rawResult, method);
 			});
 	// SAFETY: all access methods are installed with invocation checks; cleanup is deliberately absent from this facade.
 	return Object.freeze(result) as unknown as ExecutionAccess;
@@ -567,10 +656,14 @@ export type AdapterFrame = Pick<
 
 export interface RunScopeToken {}
 
+const currentTool = new AsyncLocalStorage<ToolInvocationScope>();
+
 export interface AdapterControl {
 	project(
 		signal?: AbortSignal,
-	): Promise<{ messages: readonly MessageDTO[]; check(): void } | { block: string; check(): void }>;
+		slots?: ContextFrame["contextSlots"],
+		encoding?: RequestEncoding,
+	): Promise<ProjectedRequest>;
 	runScope(): RunScopeToken;
 	checkInvocation(scope: ToolInvocationScope): void;
 	configurationChanged(): void;
@@ -644,6 +737,51 @@ function usageDTO(usage?: Usage): UsageDTO {
 	};
 }
 
+// Both offline and live readers scan newest first. Reserve the cursor before admitting any row.
+async function previewRows(
+	headers: { readonly items: readonly EntryHeader[]; readonly next?: unknown },
+	conversationId: string,
+	envelope: object,
+	maxBytes: number,
+	authorize: () => void,
+	load: (header: EntryHeader) => Promise<ConversationSnapshot["entries"][number]>,
+) {
+	const entries: ConversationSnapshot["entries"][number][] = [];
+	let remaining =
+		maxBytes -
+		Buffer.byteLength(
+			JSON.stringify({ ...envelope, entries, entriesTruncated: false, olderBeforeId: "9".repeat(20) }),
+		);
+	for (const header of headers.items) {
+		let entry: ConversationSnapshot["entries"][number];
+		try {
+			entry = await load(header);
+		} catch (error) {
+			if (!(error instanceof PreviewCapacityError)) throw error;
+			entry = { id: String(header.id), conversationId, kind: "pakka.preview-truncated", messages: [] };
+		}
+		authorize();
+		const size = Buffer.byteLength(JSON.stringify(entry)) + (entries.length ? 1 : 0);
+		if (
+			size > remaining ||
+			entry.messages.length > 256 ||
+			entry.messages.some((m) => Array.isArray(m.content) && m.content.length > 256)
+		) {
+			if (!entries.length) entries.push(minimalEntryPreview(entry, remaining));
+			break;
+		}
+		entries.push(entry);
+		remaining -= size;
+	}
+	const older = headers.next !== undefined || entries.length < headers.items.length;
+	const first = entries.at(-1);
+	return {
+		entries: entries.reverse(),
+		entriesTruncated: older,
+		...(older && first ? { olderBeforeId: first.id } : {}),
+	};
+}
+
 function previewState(
 	live: Readonly<LiveState> | undefined,
 	usage: Readonly<UsageState> | undefined,
@@ -665,7 +803,7 @@ function previewState(
 	const original = live?.generation?.message;
 	let message: TranscriptMessage | undefined;
 	if (original) {
-		const content = original.content.map((part) => {
+		const content = original.content.slice(0, 256).map((part) => {
 			if (part.type === "text") return { ...part, text: snippet(part.text) };
 			if (part.type === "thinking") return { ...part, thinking: snippet(part.thinking) };
 			if (part.type === "toolCall") return { ...part, arguments: previewLiveArguments(part.arguments) };
@@ -685,10 +823,11 @@ function previewState(
 		live: {
 			busy: live?.run !== undefined,
 			...(message ? { message } : {}),
-			tools: (live?.tools ?? []).map((tool) => ({
+			tools: (live?.tools ?? []).slice(0, 256).map((tool) => ({
 				callId: tool.callId,
 				name: tool.name,
-				status: tool.status,
+				// A parked tool remains in progress under the existing public DTO.
+				status: tool.status === "sleeping" || tool.status === "waiting" ? "running" : tool.status,
 				...(tool.taskId === undefined ? {} : { taskId: String(tool.taskId) }),
 				...(tool.output === undefined ? {} : { output: snippet(tool.output) }),
 				...(tool.droppedBytes === undefined ? {} : { droppedBytes: tool.droppedBytes }),
@@ -791,7 +930,13 @@ const CompresserJobDoc = defineDoc<CompresserJobState>({
 		incidents: {},
 	}),
 });
-type AuxiliaryModel = { model: Model<Api>; apiKey: string; headers?: Record<string, string> };
+type AuxiliaryModel = {
+	model: Model<Api>;
+	apiKey?: string;
+	headers?: Record<string, string>;
+	registry?: Models;
+	checkAccess?(requestModel?: Model<Api>): void;
+};
 const CompressorPolicy = CompresserPolicyDoc,
 	CompressorJob = CompresserJobDoc;
 const HistorianPolicyDoc = defineDoc<CompresserPolicy>({
@@ -1057,64 +1202,140 @@ async function createAuxiliarySession(
 				let child: Conversation;
 				const raw = new Map<number, { id: string; text: string; bytes: number }>();
 				const providerApi = {
-					...oac,
+					...lazyOpenAiCompletions,
 					streamSimple: (
-						model: Parameters<typeof oac.streamSimple>[0],
-						transcript: Parameters<typeof oac.streamSimple>[1],
-						streamOptions: Parameters<typeof oac.streamSimple>[2],
+						model: Parameters<typeof OpenAiCompletionsModule.streamSimple>[0],
+						transcript: Parameters<typeof OpenAiCompletionsModule.streamSimple>[1],
+						streamOptions: Parameters<typeof OpenAiCompletionsModule.streamSimple>[2],
 					) => {
 						raw.clear();
-						return oac.streamSimple(model, transcript, {
-							...streamOptions,
-							maxRetries: 0,
-							timeoutMs: input.timeoutMs,
-							headers: { ...definition.headers, ...streamOptions?.headers },
-							onProviderStreamEvent: async (event, currentModel) => {
-								await streamOptions?.onProviderStreamEvent?.(event, currentModel);
-								const packet = event as {
-									choices?: {
-										delta?: {
-											tool_calls?: { index: number; id?: string; function?: { arguments?: string } }[];
+						return lazyStream(
+							model,
+							async () => {
+								const oac = await loadOpenAiCompletions();
+								return oac.streamSimple(model, transcript, {
+									...streamOptions,
+									maxRetries: 0,
+									timeoutMs: input.timeoutMs,
+									headers: { ...definition.headers, ...streamOptions?.headers },
+									onProviderStreamEvent: async (event, currentModel) => {
+										await streamOptions?.onProviderStreamEvent?.(event, currentModel);
+										const packet = event as {
+											choices?: {
+												delta?: {
+													tool_calls?: { index: number; id?: string; function?: { arguments?: string } }[];
+												};
+											}[];
 										};
-									}[];
-								};
-								for (const choice of packet?.choices ?? [])
-									for (const call of choice.delta?.tool_calls ?? []) {
-										const value = raw.get(call.index) ?? { id: "", text: "", bytes: 0 };
-										if (call.id) value.id = call.id;
-										const delta = call.function?.arguments ?? "";
-										value.bytes += Buffer.byteLength(delta, "utf8");
-										if (value.bytes <= 262144) value.text += delta;
-										raw.set(call.index, value);
-									}
+										for (const choice of packet?.choices ?? [])
+											for (const call of choice.delta?.tool_calls ?? []) {
+												const value = raw.get(call.index) ?? { id: "", text: "", bytes: 0 };
+												if (call.id) value.id = call.id;
+												const delta = call.function?.arguments ?? "";
+												value.bytes += Buffer.byteLength(delta, "utf8");
+												if (value.bytes <= 262144) value.text += delta;
+												raw.set(call.index, value);
+											}
+									},
+								});
 							},
-						});
+							undefined,
+							streamOptions?.signal,
+						);
 					},
 				};
-				models.setProvider(
-					createProvider({
+				if (definition.registry) {
+					const source = definition.registry;
+					const stream: Provider["streamSimple"] = (_model, transcript, streamOptions) => {
+						raw.clear();
+						const incoming = source.streamSimple({ ...definition.model, maxTokens: input.cap }, transcript, {
+							...streamOptions,
+							apiKey: undefined,
+							headers: undefined,
+							maxRetries: 0,
+							timeoutMs: input.timeoutMs,
+							onPayload: async (payload, model) => {
+								const adjusted = await streamOptions?.onPayload?.(payload, model);
+								checkRequest(model);
+								return adjusted;
+							},
+						});
+						const outgoing = createAssistantMessageEventStream();
+						void (async () => {
+							for await (const event of incoming) {
+								if (event.type === "toolcall_start" || event.type === "toolcall_delta") {
+									const part = event.partial.content[event.contentIndex];
+									const value = raw.get(event.contentIndex) ?? { id: "", text: "", bytes: 0 };
+									if (part?.type === "toolCall") value.id = part.id;
+									if (event.type === "toolcall_delta") {
+										value.bytes += Buffer.byteLength(event.delta, "utf8");
+										if (value.bytes <= 262144) value.text += event.delta;
+									}
+									raw.set(event.contentIndex, value);
+								}
+								outgoing.push(event);
+							}
+							outgoing.end(await incoming.result());
+						})();
+						return outgoing;
+					};
+					models.setProvider({
 						id: providerId,
-						name: providerId,
-						baseUrl: definition.model.baseUrl,
+						name: definition.model.name,
 						auth: {
 							apiKey: {
-								name: "Host-approved auxiliary model",
-								resolve: async () => ({
-									auth: { apiKey: definition.apiKey, baseUrl: definition.model.baseUrl },
-								}),
+								name: "Configured auxiliary model",
+								resolve: async () => ({ auth: { apiKey: "internal-forwarded" } }),
 							},
 						},
-						api: { "openai-completions": providerApi },
-						models: [
-							{ ...definition.model, api: "openai-completions", provider: providerId, maxTokens: input.cap },
-						],
-					}),
-				);
+						getModels: () => [{ ...definition.model, provider: providerId, maxTokens: input.cap }],
+						stream: () => {
+							throw new Error("Governed auxiliary Conversations use streamSimple");
+						},
+						streamSimple: stream,
+					});
+				} else
+					models.setProvider(
+						createProvider({
+							id: providerId,
+							name: providerId,
+							baseUrl: definition.model.baseUrl,
+							auth: {
+								apiKey: {
+									name: "Host-approved auxiliary model",
+									resolve: async () => ({
+										auth: { apiKey: definition.apiKey, baseUrl: definition.model.baseUrl },
+									}),
+								},
+							},
+							api: { "openai-completions": providerApi },
+							models: [
+								{
+									...definition.model,
+									api: "openai-completions",
+									provider: providerId,
+									maxTokens: input.cap,
+								},
+							],
+						}),
+					);
 				const check = () => {
 					guard(key);
 					input.signal.throwIfAborted();
 					input.check();
 				};
+				let refusedAttempt: string | undefined;
+				function checkRequest(requestModel?: Model<Api>) {
+					try {
+						definition.checkAccess?.(requestModel);
+					} catch (error) {
+						// Durable can block this hop before afterResponse. Bind positive
+						// evidence of a local refusal to this attempt alone.
+						refusedAttempt = currentAttempt;
+						throw error;
+					}
+					check();
+				}
 				async function quarantine(error: unknown) {
 					localFault ??= "Unconfirmed source completion: " + String(error);
 					sealedJobs.add(key);
@@ -1219,7 +1440,7 @@ async function createAuxiliarySession(
 				}
 				const nativeTool = defineTool({
 					...outputTool,
-					parameters: outputTool.parameters as TSchema,
+					parameters: outputTool.parameters as Schema,
 					replay: "unsafe",
 					execute: async (_args, api, context) => {
 						try {
@@ -1298,9 +1519,10 @@ async function createAuxiliarySession(
 										const job = await tx.doc(CompresserJobDoc, child.id);
 										job.pendingAttempt = currentAttempt!;
 									});
+									checkRequest();
 									if (!(await input.reserve())) throw new Error("Session auxiliary attempt budget exhausted");
-									check();
-									return { messages: request.messages, check };
+									checkRequest();
+									return { messages: request.messages, check: checkRequest };
 								} catch (error) {
 									if (currentAttempt) await record(output("failed", String(error)));
 									await finish(localFault || latest?.status === "quarantined" ? "quarantined" : "failed");
@@ -1317,6 +1539,12 @@ async function createAuxiliarySession(
 									return;
 								}
 								if (message.stopReason === "error") {
+									// A rejected dispatch cannot be repaired by sending this source again.
+									if (currentAttempt && currentAttempt === refusedAttempt) {
+										if (await record(output("failed", "Configured inference unavailable")))
+											await finish("failed");
+										return;
+									}
 									const attempt = currentAttempt!,
 										reason = message.errorMessage ?? "Provider request failed";
 									if (!(await record(output("failed", reason)))) return;
@@ -1343,7 +1571,7 @@ async function createAuxiliarySession(
 									)
 										throw new Error("Incomplete or normalized raw JSON");
 									json(call.arguments);
-									const parameters = { ...outputTool, parameters: outputTool.parameters as TSchema };
+									const parameters = { ...outputTool, parameters: outputTool.parameters as Schema };
 									if (
 										!isDeepStrictEqual(validateToolCall([parameters], structuredClone(call)), call.arguments)
 									)
@@ -1464,7 +1692,11 @@ async function createAuxiliarySession(
 					await child.waitForIdle(BACKGROUND_CONTEXT);
 					if (localFault) throw new Error(localFault);
 					if (currentAttempt)
-						await record(output("quarantined", "Compresser run ended without a confirmed output"));
+						await record(
+							currentAttempt === refusedAttempt
+								? output("failed", "Configured inference unavailable")
+								: output("quarantined", "Compresser run ended without a confirmed output"),
+						);
 					if (!latest) throw new Error("Compresser ended without an inference reservation");
 					if (latest.status === "completed") {
 						try {
@@ -1680,7 +1912,9 @@ async function probeExistingStorage(
 	} finally {
 		await reader.close();
 	}
-	const probe = new DatabaseSync(file, { readOnly: true });
+	// Windows backup and staging paths can exceed MAX_PATH. Keep the canonical identity
+	// for comparisons and pass its extended spelling only at the SQLite boundary.
+	const probe = new DatabaseSync(toNamespacedPath(file), { readOnly: true });
 	const owner: OwnedSqlite = {
 		close: async () => {
 			if (probe.isOpen) probe.close();
@@ -1780,13 +2014,79 @@ export async function recoverStorageWriter(options: WriterRecoveryOptions): Prom
 	}
 }
 
-/** Offline kernel only: no registry, scheduler, provider, tool or extension is installed. */
-export async function openStorageMaintenance(
-	options: StorageMaintenanceOptions,
-): Promise<StorageMaintenance> {
+async function readRuntimeRecord(view: SqliteReaderView): Promise<RuntimeRecord | undefined> {
+	const record = await view.findDocument(
+		{ kind: RuntimeDoc.definition.kind, scope: { kind: "session" } },
+		"current",
+		BACKGROUND_CONTEXT,
+	);
+	if (!record) return undefined;
+	const saved = await view.document(record.id, "current", BACKGROUND_CONTEXT);
+	if (!saved?.value) throw new Error("Missing stored runtime document");
+	return (
+		saved.version === RuntimeDoc.definition.version
+			? saved.value
+			: RuntimeDoc.definition.migrate!(
+					saved.value as Parameters<NonNullable<typeof RuntimeDoc.definition.migrate>>[0],
+					saved.version,
+				)
+	) as RuntimeRecord;
+}
+
+// Opening the writer can irreversibly migrate the SQLite indexes. Verify the owner first.
+async function maintenanceOwner(storageDir: string, expected: string | undefined) {
+	const reader = await openNodeSqliteReader(toNamespacedPath(join(storageDir, SQLITE_DESCRIPTION.file)));
+	try {
+		const identity = await reader.snapshot(async (view) => {
+			const requiresWriterMigration = view.requiresWriterMigration;
+			const runtime = await readRuntimeRecord(view);
+			if (runtime) return { sessionId: runtime.sessionId, kind: "runtime" as const, requiresWriterMigration };
+			const record = await view.findDocument(
+				{ kind: CompresserPolicyDoc.definition.kind, scope: { kind: "session" } },
+				"current",
+				BACKGROUND_CONTEXT,
+			);
+			const saved = record && (await view.document(record.id, "current", BACKGROUND_CONTEXT));
+			if (!saved || saved.version !== CompresserPolicyDoc.definition.version)
+				throw new Error("Maintenance Session identity mismatch");
+			return { sessionId: saved.value.sessionId, kind: "compresser" as const, requiresWriterMigration };
+		}, BACKGROUND_CONTEXT);
+		const { sessionId, kind } = identity;
+		if (typeof sessionId !== "string" || !sessionId || (expected !== undefined && expected !== sessionId))
+			throw new Error("Maintenance Session identity mismatch");
+		if (kind === "compresser") return { ...identity, cwd: undefined };
+		const provenance = JSON.parse(
+			await readFile(join(storageDir, "provenance.json"), "utf8"),
+		) as ProvenanceData;
+		if (
+			provenance.sessionId !== sessionId ||
+			typeof provenance.cwd !== "string" ||
+			!isAbsolute(provenance.cwd)
+		)
+			throw new Error("Maintenance provenance identity mismatch");
+		return { ...identity, cwd: provenance.cwd };
+	} finally {
+		await reader.close(BACKGROUND_CONTEXT);
+	}
+}
+
+/** Read an existing Runtime or Compresser without acquiring a writer or starting recovery. */
+export async function inspectStorageCompatibility(options: {
+	readonly storageDir: string;
+	readonly expectedSessionId: string;
+}) {
 	const storageDir = realpathSync(options.storageDir);
-	if (resolve(options.storageDir) !== storageDir || !lstatSync(storageDir).isDirectory())
+	if (resolve(options.storageDir) !== storageDir || !options.expectedSessionId)
 		throw new Error("Maintenance physical storage identity mismatch");
+	await probeExistingStorage(storageDir);
+	const { sessionId, kind, requiresWriterMigration } = await maintenanceOwner(
+		storageDir,
+		options.expectedSessionId,
+	);
+	return Object.freeze({ sessionId, kind, requiresWriterMigration });
+}
+
+function maintenanceStores(options: Pick<StorageMaintenanceOptions, "stores">) {
 	const approved = new Map(options.stores.map((value) => [value.namespace, copy(value)]));
 	if (
 		approved.size !== options.stores.length ||
@@ -1799,36 +2099,121 @@ export async function openStorageMaintenance(
 		)
 	)
 		throw new Error("Invalid approved maintenance namespaces");
+	return approved;
+}
+
+/** Read registered metadata from one saved snapshot. No Harness, kernel, writer claim or recovery. */
+export async function readStoredRuntimeMetadata(
+	options: Pick<StorageMaintenanceOptions, "storageDir" | "stores"> & { readonly expectedSessionId: string },
+) {
+	const storageDir = realpathSync(options.storageDir);
+	if (resolve(options.storageDir) !== storageDir || !options.expectedSessionId)
+		throw new Error("Maintenance physical storage identity mismatch");
+	const approved = maintenanceStores(options);
 	await probeExistingStorage(storageDir);
-	const release = await claimWriter(storageDir, true);
+	const reader = await openNodeSqliteReader(toNamespacedPath(join(storageDir, SQLITE_DESCRIPTION.file)));
+	try {
+		return await reader.snapshot(async (view) => {
+			const runtime = await readRuntimeRecord(view);
+			if (!runtime || runtime.sessionId !== options.expectedSessionId || !runtime.resources.root)
+				throw new Error("Maintenance Session identity mismatch");
+			const stores: Record<string, RuntimeStoreSnapshot> = Object.create(null);
+			for (const [key, selected] of approved) {
+				const record = await view.findDocument(
+					{ kind: CoordinatorDoc.definition.kind, scope: { kind: "session" }, key },
+					"current",
+					BACKGROUND_CONTEXT,
+				);
+				if (!record) {
+					stores[key] = { version: 0, data: {} };
+					continue;
+				}
+				const saved = await view.document(record.id, "current", BACKGROUND_CONTEXT);
+				if (
+					!saved ||
+					saved.version !== CoordinatorDoc.definition.version ||
+					hash(saved.value.options) !== hash(selected)
+				)
+					throw new Error("Maintenance store options conflict");
+				const { version, data } = saved.value as unknown as RuntimeStoreSnapshot;
+				if (
+					!Number.isSafeInteger(version) ||
+					version < 0 ||
+					!data ||
+					typeof data !== "object" ||
+					Array.isArray(data) ||
+					Buffer.byteLength(JSON.stringify(data)) > selected.maxBytes
+				)
+					throw new Error("Invalid stored coordinator state");
+				stores[key] = { version, data };
+			}
+			return copy({
+				stores,
+				conversationIds: Object.values(runtime.resources).map((ref) => ref.conversationId),
+			});
+		}, BACKGROUND_CONTEXT);
+	} finally {
+		await reader.close(BACKGROUND_CONTEXT);
+	}
+}
+
+/** Offline kernel only: no registry, scheduler, provider, tool or extension is installed. */
+export async function openStorageMaintenance(
+	options: StorageMaintenanceOptions,
+): Promise<StorageMaintenance> {
+	const storageDir = realpathSync(options.storageDir);
+	if (resolve(options.storageDir) !== storageDir || !lstatSync(storageDir).isDirectory())
+		throw new Error("Maintenance physical storage identity mismatch");
+	const approved = maintenanceStores(options);
+	const { inspection, expectedSessionId } = options;
+	if (inspection !== undefined && inspection !== "isolated-snapshot")
+		throw new Error("Invalid maintenance inspection mode");
+	await probeExistingStorage(storageDir);
+	const unlock = await claimWriter(storageDir, true);
+	let scratch: string | undefined;
+	const release = async () => {
+		try {
+			await unlock();
+		} finally {
+			if (scratch) await rm(scratch, { recursive: true, force: true });
+		}
+	};
 	let owner: OwnedSqlite | undefined;
 	let session: ReturnType<typeof createSession> | undefined;
 	let closed = false,
 		inspectionFailed = false;
 	try {
-		const storage = await openPersistentStorage(storageDir, true, (value) => {
+		const { sessionId, kind, cwd, requiresWriterMigration } = await maintenanceOwner(
+			storageDir,
+			expectedSessionId,
+		);
+		if (!inspection && options.preserveSchema && requiresWriterMigration !== false)
+			throw new Error("Storage migration required. Please use the original CLI for recovery.");
+		if (inspection) {
+			// Exercise the candidate writer on a consistent SQLite backup, including any committed WAL.
+			scratch = await mkdtemp(join(tmpdir(), "pk-probe-"));
+			const source = new DatabaseSync(toNamespacedPath(join(storageDir, SQLITE_DESCRIPTION.file)), {
+				readOnly: true,
+			});
+			try {
+				await backup(source, toNamespacedPath(join(scratch, SQLITE_DESCRIPTION.file)));
+			} finally {
+				source.close();
+			}
+			await writeFile(join(scratch, "storage.json"), JSON.stringify(SQLITE_DESCRIPTION), {
+				mode: 0o600,
+				flag: "wx",
+			});
+		}
+		const storage = await openPersistentStorage(scratch ?? storageDir, true, (value) => {
 			owner = value;
 		});
 		session = createSession(storage, { documentRetentionMs: 0 });
 		const kernel = session;
 		const runtime = await kernel.snapshot(RuntimeDoc, BACKGROUND_CONTEXT);
-		const compressor = runtime ? undefined : await kernel.snapshot(CompresserPolicyDoc, BACKGROUND_CONTEXT);
-		const sessionId = runtime?.sessionId ?? compressor?.sessionId;
-		if (!sessionId || (options.expectedSessionId !== undefined && options.expectedSessionId !== sessionId))
-			throw new Error("Maintenance Session identity mismatch");
-		let cwd: string | undefined;
-		if (runtime) {
-			const provenance = JSON.parse(
-				await readFile(join(storageDir, "provenance.json"), "utf8"),
-			) as ProvenanceData;
-			if (
-				provenance.sessionId !== sessionId ||
-				typeof provenance.cwd !== "string" ||
-				!isAbsolute(provenance.cwd)
-			)
-				throw new Error("Maintenance provenance identity mismatch");
-			cwd = provenance.cwd;
-		}
+		const policy = runtime ?? (await kernel.snapshot(CompresserPolicyDoc, BACKGROUND_CONTEXT));
+		if (policy?.sessionId !== sessionId || (runtime ? "runtime" : "compresser") !== kind)
+			throw new Error("Maintenance Session identity changed");
 		const ready = () => {
 			if (closed || inspectionFailed) throw new Error("Maintenance is closed/unknown");
 		};
@@ -1846,7 +2231,7 @@ export async function openStorageMaintenance(
 				sessionId,
 				storageDir,
 				...(cwd ? { cwd } : {}),
-				kind: runtime ? ("runtime" as const) : ("compresser" as const),
+				kind,
 			}),
 			snapshot: async (namespace: string) => {
 				const selected = choice(namespace);
@@ -1947,6 +2332,7 @@ export async function openStorageMaintenance(
 			},
 			commit: async (changes: Parameters<StorageMaintenance["commit"]>[0]) => {
 				ready();
+				if (inspection) throw new MutationDenied("Maintenance inspection is read-only");
 				if (!changes.length || new Set(changes.map((value) => value.namespace)).size !== changes.length)
 					throw new MutationDenied("Invalid maintenance mutation set");
 				const inputs = changes.map((change) => {
@@ -2003,13 +2389,20 @@ export async function openStorageMaintenance(
 			close: async () => {
 				if (closed) return;
 				closed = true;
-				await kernel.close(BACKGROUND_CONTEXT);
-				const end = await kernel.closed;
-				await owner?.close();
-				// A failed kernel cannot prove that its last mutation was adopted; keep ownership for explicit recovery.
-				if (end.reason === "failed" || inspectionFailed)
-					throw new Error("Maintenance storage outcome unknown; writer retained");
-				await release();
+				try {
+					await kernel.close(BACKGROUND_CONTEXT);
+					const end = await kernel.closed;
+					await owner?.close();
+					if (end.kind === "failed" || inspectionFailed)
+						throw new Error(
+							inspection
+								? "Maintenance probe failed"
+								: "Maintenance storage outcome unknown; writer retained",
+						);
+				} finally {
+					if (inspection) await release();
+				}
+				if (!inspection) await release();
 			},
 		});
 	} catch (error) {
@@ -2018,7 +2411,7 @@ export async function openStorageMaintenance(
 			try {
 				await session.close(BACKGROUND_CONTEXT);
 				const end = await session.closed;
-				safe = end.reason === "closed";
+				safe = end.kind === "closed";
 			} catch {
 				safe = false;
 			}
@@ -2028,7 +2421,7 @@ export async function openStorageMaintenance(
 		} catch {
 			safe = false;
 		}
-		if (safe) await release();
+		if (safe || inspection) await release();
 		throw error;
 	}
 }
@@ -2046,7 +2439,7 @@ async function openPersistentStorage(
 	else if (reopening || existsSync(file) || existsSync(join(storageDir, "main.jsonl"))) {
 		throw new Error("Storage backend identity description is missing");
 	}
-	const handle = new DatabaseSync(file, { timeout: 5000 }),
+	const handle = new DatabaseSync(toNamespacedPath(file), { timeout: 5000 }),
 		database = new NodeSqliteDatabase(handle);
 	let published = false;
 	opened({
@@ -2103,11 +2496,42 @@ type RuntimeRecord = {
 	/** null only while upgrading a pre-policy Runtime document. */
 	policyVersion: number | null;
 	profiles: Record<string, string>;
+	approvalDescriptor?: JsonRepresentation<ProfileApprovalDescriptor>;
+	declarationDigest?: string;
+	evolutionAudit?: JsonRepresentation<RuntimeEvolutionAuditEntry>[];
 	resources: Record<
 		string,
 		{ key: string; sessionId: string; conversationId: string; incarnation: string; profile: string }
 	>;
 };
+// Exact cwd admitted by a trusted catalog, committed alongside native configuration.
+const ConversationDirectoryDoc = defineDoc<{ cwd: string | null }>({
+	kind: "pakka.conversation-directory",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	checkpointWhen: () => true,
+	initial: () => ({ cwd: null }),
+});
+const ComposedProfileDoc = defineDoc<{ saved: JsonRepresentation<ConversationProfileWrite> | null }>({
+	kind: "pakka.composed-profile",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	checkpointWhen: () => true,
+	initial: () => ({ saved: null }),
+});
+const ConversationAdmissionDoc = defineDoc<{ epoch: number; admittedFacets: string[] }>({
+	kind: "pakka.conversation-admission",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	checkpointWhen: () => true,
+	initial: () => ({ epoch: 0, admittedFacets: [] }),
+});
 const RuntimeDoc = defineDoc<RuntimeRecord>({
 	kind: "pakka.runtime",
 	version: 3,
@@ -2204,7 +2628,7 @@ export async function readStoredConversation(
 	try {
 		const before = sourceIdentity();
 		const context = executionContext(options.signal);
-		const reader = await openNodeSqliteReader(before.file);
+		const reader = await openNodeSqliteReader(toNamespacedPath(before.file));
 		let result: StoredConversationResult;
 		try {
 			authorize();
@@ -2221,7 +2645,11 @@ export async function readStoredConversation(
 					if (!record) return undefined;
 					const saved = await read.document(record.id, "current", context);
 					authorize();
-					if (!saved || saved.version !== version) throw new StoredHistoryReadRefusal("unsupported");
+					// v4 adds retry.from; saved previews use only fields shared with v3.
+					// Do not migrate a document while browsing an unopened Session.
+					const legacyLive = kind === LiveDoc.definition.kind && version === 4 && saved?.version === 3;
+					if (!saved || (saved.version !== version && !legacyLive))
+						throw new StoredHistoryReadRefusal("unsupported");
 					return saved.value;
 				};
 				const state = await document(RuntimeDoc.definition.kind, RuntimeDoc.definition.version, {
@@ -2328,37 +2756,27 @@ export async function readStoredConversation(
 				]);
 				// Stored native JSON was materialized without definition migration/initialization callbacks.
 				const presentation = previewState(live as LiveState | undefined, usage as UsageState | undefined);
-				const page: ConversationHistoryPage = {
+				const maxBytes = pageOptions.maxBytes ?? 256 * 1024;
+				const page = {
 					reference,
 					sequence,
-					entries: [],
-					entriesTruncated: false,
-					saved: presentation.live,
+					saved: fitLivePreview(presentation.live, Math.floor(maxBytes / 2)),
 					usage: presentation.usage,
 				};
-				const maxBytes = pageOptions.maxBytes ?? 256 * 1024;
-				let size = Buffer.byteLength(JSON.stringify(page), "utf8") + 256;
-				const entries: ConversationHistoryPage["entries"][number][] = [];
-				for (const header of headers.items) {
-					const item = await indexed(header);
-					const bytes = Buffer.byteLength(JSON.stringify(item.entry), "utf8") + 1;
-					if (size + bytes > maxBytes) {
-						if (!entries.length) throw new StoredHistoryReadRefusal("unavailable");
-						break;
-					}
-					entries.push(item.entry);
-					size += bytes;
-				}
-				const older = headers.next !== undefined || entries.length < headers.items.length;
-				const first = entries.at(-1);
 				const value: ConversationHistoryPage = {
 					...page,
-					entries: entries.reverse(),
-					entriesTruncated: older,
-					...(older && first ? { olderBeforeId: first.id } : {}),
+					...(await previewRows(
+						headers,
+						reference.conversationId,
+						page,
+						maxBytes,
+						authorize,
+						async (header) => {
+							const item = await indexed(header);
+							return item.entry;
+						},
+					)),
 				};
-				if (Buffer.byteLength(JSON.stringify(value), "utf8") > maxBytes)
-					throw new StoredHistoryReadRefusal("unavailable");
 				authorize();
 				return { kind: "page", page: value };
 			}, context);
@@ -2472,16 +2890,26 @@ interface ManagedState {
 	profiles: Map<string, HostOptions>;
 	profileHashes: Record<string, string>;
 	cwdRoots: readonly string[];
+	selectionRoots: readonly string[];
+	profileSelectionRoots: ReadonlyMap<string, string>;
 	explicitCwdRoots: boolean;
 	contextSources: readonly RuntimeContextSource[];
+	agentFacets: readonly AgentFacet[];
 	jobTasks: Map<string, { definition: RuntimeJobDefinition; task: ReturnType<typeof backendJobTask> }>;
+	modelState: { prepared: boolean; loadFailed: boolean };
 	state: Readonly<RuntimeRecord>;
 	closed: boolean;
 	failure?: string;
 	unsubscribe?: () => void;
 }
 /** Internal pure-command seam. Never exports a Harness, Session, registry or Tx. */
-export interface ManagedAdapterPort {
+export interface ManagedAdapterPort extends PrimaryWorkPort {
+	observeConversation(
+		ref: ConversationRef,
+		options: ObservationOptions,
+	): AsyncIterableIterator<ObservationEvent>;
+	closeObservations(): void;
+	refreshContextSources(ref: ConversationRef, options: ContextRefreshOptions): Promise<ContextRefreshResult>;
 	view(): RuntimeView;
 	budgetPolicy(check: () => void): Promise<RuntimeBudgetSnapshot>;
 	changeBudget(input: RuntimeBudgetChange, check: () => void): Promise<RuntimeBudgetReceipt>;
@@ -2492,11 +2920,21 @@ export interface ManagedAdapterPort {
 	budgetHistory(query: RuntimeBudgetQuery, check: () => void): Promise<RuntimeBudgetPage>;
 	profileChoices(): readonly { readonly id: string; readonly model: string; readonly cwd: string }[];
 	modelChoices(): Promise<readonly ModelDTO[]>;
+	modelCatalogReadiness(): ModelCatalogReadiness;
+	prepareModels(): Promise<"ready" | "unavailable">;
 	modelAllowed(selection: string): boolean;
 	profileOptions(id: string): HostOptions;
 	optionsFor(ref: ConversationRef): Promise<HostOptions>;
+	admitFacet(
+		ref: ConversationRef,
+		opts: { readonly facetId: string; readonly admitted: boolean },
+		check: () => void,
+	): Promise<ConversationRef>;
 	configuration(ref: ConversationRef): Promise<ConversationConfiguration>;
+	composedProfile(ref: ConversationRef, check: () => void): Promise<ConversationProfileSnapshot>;
 	directoryRoots(profiles?: readonly string[]): readonly string[];
+	/** Native canonical selection roots fixed at startup, independent of legacy bootstrap spelling. */
+	directorySelectionRoots(profiles?: readonly string[]): readonly string[];
 	validateReference(ref: ConversationRef): void;
 	createConversation(spec: ConversationSpec): Promise<ConversationRef>;
 	catalog(options: CatalogOptions): RuntimeCatalog;
@@ -2516,6 +2954,7 @@ export interface ManagedAdapterPort {
 		options?: ConversationReadOptions,
 	): Promise<ConversationSnapshot>;
 	observationRevision(ref: ConversationRef, check: () => void): number;
+	prepareHistory(ref: ConversationRef, check: () => void): Promise<void>;
 	prepareExecution(ref: ConversationRef, check: () => void): Promise<void>;
 	previewConversation(
 		ref: ConversationRef,
@@ -2578,7 +3017,14 @@ function prepareContextSources(
 				throw new Error("Invalid context source");
 			const row = source as Record<string, unknown>;
 			if (
-				Object.keys(row).some((key) => !["id", "version", "profiles", "render"].includes(key)) ||
+				Object.keys(row).some(
+					(key) => !["id", "version", "profiles", "render", "skillIds", "placement", "refresh"].includes(key),
+				) ||
+				(row.skillIds !== undefined && typeof row.skillIds !== "function") ||
+				(row.placement !== undefined &&
+					row.placement !== "durable-prefix" &&
+					row.placement !== "ephemeral-tail") ||
+				(row.refresh !== undefined && row.refresh !== "per-request" && row.refresh !== "explicit") ||
 				typeof row.id !== "string" ||
 				!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(row.id) ||
 				ids.has(row.id) ||
@@ -2600,15 +3046,22 @@ function prepareContextSources(
 				version: Number(row.version),
 				profiles: Object.freeze([...row.profiles]),
 				render: (input: Parameters<RuntimeContextSource["render"]>[0]) => render(input),
+				...(row.skillIds ? { skillIds: row.skillIds as NonNullable<RuntimeContextSource["skillIds"]> } : {}),
+				...(row.placement ? { placement: row.placement as RuntimeContextSource["placement"] } : {}),
+				...(row.refresh ? { refresh: row.refresh as RuntimeContextSource["refresh"] } : {}),
 			});
 		}),
 	);
 }
-function approvedDirectory(value: unknown, roots?: readonly string[]): string {
+function approvedDirectory(
+	value: unknown,
+	roots?: readonly string[],
+	canonicalize: (path: string) => string = realpathSync.native,
+): string {
 	if (typeof value !== "string" || !isAbsolute(value) || value.length > 8192 || /[\x00-\x1f\x7f]/.test(value))
 		throw new MutationDenied("Unapproved working directory");
 	try {
-		const path = realpathSync(value);
+		const path = canonicalize(value);
 		if (
 			!statSync(path).isDirectory() ||
 			(roots &&
@@ -2729,6 +3182,26 @@ function profileOptions(options: HostOptions, profile?: ConversationProfile): Ho
 			/[\x00-\x1f\x7f]/.test(model))
 	)
 		throw new Error("Invalid bootstrap profile model identifier");
+	const rawCodemode = profile?.codemode ?? options.codemode;
+	let codemode: HostOptions["codemode"];
+	if (rawCodemode !== undefined) {
+		if (
+			!rawCodemode ||
+			typeof rawCodemode !== "object" ||
+			Array.isArray(rawCodemode) ||
+			Object.keys(rawCodemode).some((k) => k !== "enabled" && k !== "inlineBudget") ||
+			typeof rawCodemode.enabled !== "boolean" ||
+			(rawCodemode.inlineBudget !== undefined &&
+				(!Number.isSafeInteger(rawCodemode.inlineBudget) ||
+					rawCodemode.inlineBudget < 100 ||
+					rawCodemode.inlineBudget > 65536))
+		)
+			throw new Error("Invalid codemode configuration");
+		codemode = Object.freeze({
+			enabled: rawCodemode.enabled,
+			...(rawCodemode.inlineBudget !== undefined ? { inlineBudget: rawCodemode.inlineBudget } : {}),
+		});
+	}
 	return Object.freeze({
 		...options,
 		cwd,
@@ -2736,10 +3209,508 @@ function profileOptions(options: HostOptions, profile?: ConversationProfile): Ho
 		thinkingLevel: profile?.thinkingLevel ?? options.thinkingLevel,
 		execution: prepareExecution(profile?.execution ?? options.execution, profile?.tools ?? options.tools),
 		systemPrompt: profile?.systemPrompt ?? options.systemPrompt,
-		tools: (profile?.tools ?? options.tools)?.map((tool) =>
-			Object.freeze({ ...tool, parameters: copy(tool.parameters) }),
-		),
+		...(codemode ? { codemode } : {}),
+		tools: (profile?.tools ?? options.tools)?.map((tool) => {
+			validateToolDeclarationFields(tool);
+			return Object.freeze({
+				...tool,
+				parameters: copy(tool.parameters),
+				...(tool.structuredOutputSchema ? { structuredOutputSchema: copy(tool.structuredOutputSchema) } : {}),
+				...(tool.outputLimits ? { outputLimits: Object.freeze({ ...tool.outputLimits }) } : {}),
+				...(tool.callers ? { callers: Object.freeze([...tool.callers]) } : {}),
+			});
+		}),
 	});
+}
+
+function sortedProfileRecord(input: Readonly<Record<string, string>>): Record<string, string> {
+	return Object.fromEntries(Object.entries(input).sort(([a], [b]) => a.localeCompare(b)));
+}
+
+function buildApprovalInput(
+	profiles: ReadonlyMap<string, HostOptions>,
+	contextSources: readonly RuntimeContextSource[],
+	agentFacets: readonly AgentFacet[],
+	explicitCwdRoots: readonly string[] | null,
+	effectiveCwdRoots: readonly string[],
+): ProfileApprovalBuildInput {
+	const map = new Map<
+		string,
+		ProfileApprovalBuildInput["profiles"] extends ReadonlyMap<string, infer V> ? V : never
+	>();
+	for (const [id, profile] of profiles) {
+		const selectedSources = contextSources
+			.filter((source) => source.profiles.includes(id))
+			.map((source) => ({
+				id: source.id,
+				version: source.version,
+				placement: source.placement,
+				refresh: source.refresh,
+			}));
+		const selectedFacets = agentFacets
+			.filter((facet) => facet.profiles.includes(id))
+			.map((facet) => {
+				const { definition } = agentFacetSource(facet);
+				return {
+					id: definition.id,
+					version: definition.version,
+					instructions: definition.instructions,
+					defaultAdmission: definition.defaultAdmission,
+					namespace: definition.namespace,
+					tools: definition.tools.map((tool) => ({
+						name: tool.name,
+						description: tool.description,
+						parameters: tool.parameters,
+						callers: tool.callers,
+						replay: tool.replay,
+						deferred: tool.deferred,
+						structuredOutputSchema: tool.structuredOutputSchema,
+						outputLimits: tool.outputLimits as Record<string, unknown> | undefined,
+					})),
+				};
+			});
+		map.set(id, {
+			cwd: profile.cwd,
+			executionFingerprint: executionFingerprint(profile.execution),
+			hasNativeModels: Boolean(profile.models),
+			endpoint: profile.endpoint,
+			model: profile.model,
+			systemPrompt: profile.systemPrompt,
+			inferenceModels: (profile.inference?.models ?? []).map(({ apiKey: _k, headers: _h, ...m }) => m),
+			inferencePolicies: (profile.inference?.policies ?? []) as unknown as Record<string, unknown>[],
+			inferenceConfiguredPolicies: (profile.inference?.configured?.policies ?? []) as unknown as Record<
+				string,
+				unknown
+			>[],
+			tools: (profile.tools ?? []).map((tool) => ({
+				name: tool.name,
+				description: tool.description,
+				parameters: tool.parameters,
+				callers: tool.callers,
+				replay: tool.replay,
+				deferred: tool.deferred,
+				structuredOutputSchema: tool.structuredOutputSchema,
+				outputLimits: tool.outputLimits as Record<string, unknown> | undefined,
+			})),
+			agentFacets: selectedFacets,
+			contextSources: selectedSources,
+			codemodeEnabled: profile.codemode?.enabled === true,
+			codemodeTempDiskWrite:
+				profile.codemode?.enabled === true &&
+				Boolean(profile.execution?.tools?.some((t) => ["write", "edit", "bash", "powershell"].includes(t))),
+		});
+	}
+	return { explicitCwdRoots, effectiveCwdRoots, profiles: map };
+}
+
+function resolveRuntimeApproval(
+	baseOptions: HostOptions,
+	managedOptions?: Pick<
+		RuntimeOptions,
+		"limits" | "profiles" | "cwdRoots" | "contextSources" | "agentFacets"
+	>,
+) {
+	const profiles = new Map<string, HostOptions>([["default", profileOptions(baseOptions)]]);
+	const options = profiles.get("default")!;
+	if (managedOptions) {
+		if (managedOptions.limits !== undefined && !validBudgetLimits(managedOptions.limits))
+			throw new Error("Invalid Session budget limits");
+		for (const profile of managedOptions.profiles ?? []) {
+			if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(profile.id) || profiles.has(profile.id))
+				throw new Error("Invalid/duplicate runtime profile");
+			profiles.set(profile.id, profileOptions(options, profile));
+		}
+	}
+	const contextSources = prepareContextSources(managedOptions?.contextSources, profiles);
+	const agentFacets = prepareAgentFacets(managedOptions?.agentFacets, profiles);
+	if (
+		managedOptions?.cwdRoots !== undefined &&
+		(!Array.isArray(managedOptions.cwdRoots) ||
+			!managedOptions.cwdRoots.length ||
+			managedOptions.cwdRoots.length > 64)
+	)
+		throw new Error("Invalid approved directory roots");
+	const cwdRoots = [
+		...new Set(
+			(managedOptions?.cwdRoots ?? [...profiles.values()].map((profile) => profile.cwd)).map((path) =>
+				approvedDirectory(path, undefined, realpathSync),
+			),
+		),
+	];
+	const explicitCwdRoots =
+		managedOptions?.cwdRoots !== undefined
+			? [...new Set(managedOptions.cwdRoots.map((path) => approvedDirectory(path, undefined, realpathSync)))]
+			: null;
+	const selectionRoots = [...new Set(cwdRoots.map((root) => approvedDirectory(root)))];
+	const profileSelectionRoots = new Map(
+		[...profiles].map(([id, profile]) => [id, approvedDirectory(profile.cwd, selectionRoots)]),
+	);
+	const approvedHashes = Object.fromEntries(
+		[...profiles].map(([id, profile]) => [id, profileHash(profile, contextSources, id, agentFacets)]),
+	);
+	if (managedOptions?.cwdRoots !== undefined) approvedHashes["@cwdRoots"] = hash(cwdRoots);
+	const approvalInput = buildApprovalInput(profiles, contextSources, agentFacets, explicitCwdRoots, cwdRoots);
+	const approvalDescriptor = buildProfileApprovalDescriptor(approvalInput);
+	const declarationDigest = computeDeclarationDigest(approvalInput);
+	return {
+		options,
+		profiles,
+		contextSources,
+		agentFacets,
+		cwdRoots,
+		explicitCwdRoots,
+		selectionRoots,
+		profileSelectionRoots,
+		approvedHashes,
+		approvalDescriptor,
+		declarationDigest,
+	};
+}
+
+function evaluateRuntimeReopen(runtime: RuntimeRecord, resolved: ReturnType<typeof resolveRuntimeApproval>) {
+	return evaluateManagedReopen({
+		storedProfiles: runtime.profiles,
+		storedDescriptor: runtime.approvalDescriptor as unknown as ProfileApprovalDescriptor | undefined,
+		storedDeclarationDigest: runtime.declarationDigest,
+		inUseProfiles: new Set(Object.values(runtime.resources).map((ref) => ref.profile)),
+		currentLegacyHashes: resolved.approvedHashes,
+		currentDescriptor: resolved.approvalDescriptor,
+		currentDeclarationDigest: resolved.declarationDigest,
+	});
+}
+
+/** Read-only pre-open inspection: zero database writes, zero task recovery, zero writer claim. */
+async function inspectStorageReadOnly(storageDir: string): Promise<{
+	readonly runtime: RuntimeRecord | undefined;
+	readonly pendingTasks: number;
+	readonly queuedInputs: number;
+	readonly pendingRecords: number;
+	readonly conversationModels: readonly {
+		readonly key: string;
+		readonly conversationId: string;
+		readonly profile: string;
+		readonly currentModel: string | null;
+	}[];
+}> {
+	const dbFile = toNamespacedPath(join(storageDir, SQLITE_DESCRIPTION.file));
+	const reader = await openNodeSqliteReader(dbFile);
+	let runtime: RuntimeRecord | undefined;
+	let pendingRecords = 0;
+	const conversationModels: {
+		key: string;
+		conversationId: string;
+		profile: string;
+		currentModel: string | null;
+	}[] = [];
+	try {
+		await reader.snapshot(async (read) => {
+			runtime = await readRuntimeRecord(read);
+			const recMeta = await read.findDocument(
+				{ kind: RecordWorkDoc.definition.kind, scope: { kind: "session" } },
+				"current",
+				BACKGROUND_CONTEXT,
+			);
+			if (recMeta) {
+				const recSaved = await read.document(recMeta.id, "current", BACKGROUND_CONTEXT);
+				const items = (recSaved?.value as { items?: Record<string, unknown> } | undefined)?.items;
+				pendingRecords = items && typeof items === "object" ? Object.keys(items).length : 0;
+			}
+			if (runtime) {
+				for (const [key, ref] of Object.entries(runtime.resources)) {
+					let currentModel: string | null = null;
+					try {
+						const agentMeta = await read.findDocument(
+							{
+								kind: AgentDoc.definition.kind,
+								scope: { kind: "conversation", conversationId: conversationId(ref.conversationId) },
+							},
+							"current",
+							BACKGROUND_CONTEXT,
+						);
+						if (agentMeta) {
+							const agentSaved = await read.document(agentMeta.id, "current", BACKGROUND_CONTEXT);
+							const modelRef = (agentSaved?.value as { model?: unknown } | undefined)?.model;
+							if (typeof modelRef === "string" && modelRef) {
+								currentModel = modelRef;
+							} else if (modelRef && typeof modelRef === "object" && !Array.isArray(modelRef)) {
+								const rec = modelRef as { provider?: unknown; modelId?: unknown };
+								if (typeof rec.modelId === "string" && rec.modelId) {
+									currentModel =
+										typeof rec.provider === "string" && rec.provider
+											? `${rec.provider}/${rec.modelId}`
+											: rec.modelId;
+								}
+							}
+						}
+					} catch {
+						// Missing or uninitialized AgentDoc leaves currentModel null.
+					}
+					conversationModels.push({
+						key,
+						conversationId: ref.conversationId,
+						profile: ref.profile,
+						currentModel,
+					});
+				}
+			}
+		}, BACKGROUND_CONTEXT);
+	} finally {
+		await reader.close(BACKGROUND_CONTEXT);
+	}
+
+	let pendingTasks = 0;
+	let queuedInputs = 0;
+	const roDb = new DatabaseSync(dbFile, { readOnly: true });
+	try {
+		const taskRow = roDb.prepare("SELECT COUNT(*) AS n FROM tasks WHERE status != 'terminal'").get() as
+			| { n?: number }
+			| undefined;
+		pendingTasks = Number(taskRow?.n ?? 0);
+		const subRow = roDb
+			.prepare("SELECT COUNT(*) AS n FROM submissions WHERE status IN ('queued', 'placed')")
+			.get() as { n?: number } | undefined;
+		queuedInputs = Number(subRow?.n ?? 0);
+	} finally {
+		roDb.close();
+	}
+	return { runtime, pendingTasks, queuedInputs, pendingRecords, conversationModels };
+}
+
+/** Explicit offline read-only preview and exclusive-writer migration for stored RuntimeDoc approvals. */
+export async function migrateRuntimeProfiles(
+	options: RuntimeProfileMigrationOptions,
+): Promise<RuntimeProfileMigrationResult> {
+	if (!options.expectedSessionId || typeof options.expectedSessionId !== "string")
+		throw new Error("Maintenance Session identity mismatch");
+	if (options.confirmDigest !== undefined && !/^[a-f0-9]{64}$/.test(options.confirmDigest))
+		throw new Error("Runtime profile migration digest mismatch; re-preview before confirming");
+	const resolved = resolveRuntimeApproval(options.runtime, options.runtime);
+	const target = sortedProfileRecord(resolved.approvedHashes);
+	const storageDir = realpathSync(options.storageDir);
+	if (resolve(options.storageDir) !== storageDir || !lstatSync(storageDir).isDirectory())
+		throw new Error("Maintenance physical storage identity mismatch");
+	await probeExistingStorage(storageDir);
+
+	// Verify provenance.json (root provenance identity is never migrated).
+	const provenance = JSON.parse(
+		await readFile(join(storageDir, "provenance.json"), "utf8"),
+	) as ProvenanceData;
+	if (
+		provenance.sessionId !== options.expectedSessionId ||
+		typeof provenance.cwd !== "string" ||
+		!isAbsolute(provenance.cwd) ||
+		resolve(provenance.cwd) !== resolve(resolved.options.cwd)
+	)
+		throw new Error("Reopen must match cwd and session provenance");
+	if (provenance.execution !== executionFingerprint(resolved.options.execution))
+		throw new Error("Reopen execution configuration mismatch");
+
+	const buildPlan = (
+		runtime: RuntimeRecord,
+		conversationModels: readonly {
+			readonly key: string;
+			readonly conversationId: string;
+			readonly profile: string;
+			readonly currentModel: string | null;
+		}[],
+		counts: { readonly pendingTasks: number; readonly queuedInputs: number; readonly pendingRecords: number },
+	) => {
+		if (runtime.sessionId !== options.expectedSessionId || !Object.hasOwn(runtime.profiles, "default"))
+			throw new Error("Maintenance Session identity mismatch");
+		const current = sortedProfileRecord(runtime.profiles);
+		const inUse = new Set(Object.values(runtime.resources).map((ref) => ref.profile));
+		const currentApproval = copy(
+			(runtime.approvalDescriptor as unknown as ProfileApprovalDescriptor | undefined) ?? null,
+		);
+		const targetApproval = copy(resolved.approvalDescriptor);
+		const legacyUnprovable = !currentApproval;
+		if (currentApproval && currentApproval.schema !== 1)
+			throw new Error("Unsupported stored ProfileApprovalDescriptor schema");
+		const compatible = evaluateRuntimeReopen(runtime, resolved).ok;
+		const keys = [...new Set([...Object.keys(current), ...Object.keys(target)])].sort((a, b) =>
+			a.localeCompare(b),
+		);
+		const changes: RuntimeProfileChange[] = [];
+		for (const profile of keys) {
+			const previous = Object.hasOwn(current, profile) ? current[profile]! : null;
+			const next = Object.hasOwn(target, profile) ? target[profile]! : null;
+			// The compatibility hash omits e.g. placement and refresh. Compare the actual grant too.
+			if (previous === next) {
+				if (profile === "@cwdRoots") continue;
+				if (
+					currentApproval &&
+					stableDigest(currentApproval.profiles[profile] ?? null) ===
+						stableDigest(targetApproval.profiles[profile] ?? null)
+				)
+					continue;
+			}
+			const kind = previous === null ? "added" : next === null ? "removed" : "changed";
+			changes.push({
+				profile,
+				kind,
+				previous,
+				next,
+				inUse: inUse.has(profile),
+				...(legacyUnprovable ? { legacyUnprovable: true } : {}),
+			});
+		}
+		if (changes.some((change) => change.kind === "removed" && (change.profile === "default" || change.inUse)))
+			throw new Error("Cannot migrate runtime profiles: existing Conversation references removed profile");
+		const blockedConversations = evaluateConversationModelRebindability(
+			conversationModels,
+			resolved.approvalDescriptor.profiles,
+		);
+		const descriptorChanged =
+			!runtime.approvalDescriptor ||
+			stableDigest(runtime.approvalDescriptor) !== stableDigest(resolved.approvalDescriptor) ||
+			runtime.declarationDigest !== resolved.declarationDigest;
+		const digest = stableDigest({
+			schema: 3,
+			sessionId: runtime.sessionId,
+			current,
+			target,
+			currentApproval,
+			targetApproval,
+			currentDeclarationDigest: runtime.declarationDigest ?? null,
+			approvalRevision: runtime.evolutionAudit?.at(-1)?.seq ?? 0,
+			changes,
+			legacyUnprovable,
+			declarationDigest: resolved.declarationDigest,
+			blockedConversations,
+		});
+		return {
+			current,
+			currentApproval,
+			targetApproval,
+			changes,
+			legacyUnprovable,
+			blockedConversations,
+			descriptorChanged,
+			compatible,
+			digest,
+			counts,
+		};
+	};
+
+	// Preview path: strictly read-only, zero writer claim, zero SQLite recovery writes.
+	if (options.confirmDigest === undefined) {
+		const inspected = await inspectStorageReadOnly(storageDir);
+		if (!inspected.runtime) throw new Error("Single-Host storage does not support offline profile migration");
+		const plan = buildPlan(inspected.runtime, inspected.conversationModels, inspected);
+		const status: RuntimeProfileMigrationResult["status"] =
+			plan.changes.length === 0 && !plan.descriptorChanged ? "unchanged" : "preview";
+		return Object.freeze({
+			status,
+			sessionId: inspected.runtime.sessionId,
+			reopen: plan.blockedConversations.length
+				? "blocked"
+				: plan.compatible
+					? "compatible"
+					: "approval-required",
+			storageDir,
+			digest: plan.digest,
+			current: plan.current,
+			currentApproval: plan.currentApproval,
+			targetApproval: plan.targetApproval,
+			target,
+			changes: Object.freeze(plan.changes.map((c) => Object.freeze(c))),
+			legacyUnprovable: plan.legacyUnprovable,
+			blockedConversations: Object.freeze(plan.blockedConversations.map((b) => Object.freeze(b))),
+			pendingTasks: plan.counts.pendingTasks,
+			queuedInputs: plan.counts.queuedInputs,
+			pendingRecords: plan.counts.pendingRecords,
+		});
+	}
+
+	// Confirm path: acquire exclusive writer claim, re-verify snapshot, model rebindability, and pending work gate.
+	const release = await claimWriter(storageDir, true);
+	let owner: OwnedSqlite | undefined;
+	let session: ReturnType<typeof createSession> | undefined;
+	let handleClosed = false;
+	try {
+		// Re-inspect read-only under exclusive writer claim before opening writable storage.
+		const preCheck = await inspectStorageReadOnly(storageDir);
+		if (!preCheck.runtime) throw new Error("Single-Host storage does not support offline profile migration");
+		const prePlan = buildPlan(preCheck.runtime, preCheck.conversationModels, preCheck);
+		if (options.confirmDigest !== prePlan.digest)
+			throw new Error("Runtime profile migration digest mismatch; re-preview before confirming");
+		if (prePlan.blockedConversations.length > 0)
+			throw new Error(
+				"Cannot migrate runtime profiles: existing Conversation models have no remaining approved source",
+			);
+		const totalPending =
+			prePlan.counts.pendingTasks + prePlan.counts.queuedInputs + prePlan.counts.pendingRecords;
+		if (totalPending > 0 && !options.allowPendingWork)
+			throw new Error("Cannot migrate runtime profiles while pending work remains");
+
+		const storage = await openPersistentStorage(storageDir, true, (value) => {
+			owner = value;
+		});
+		session = createSession(storage, { documentRetentionMs: 0 });
+		const kernel = session;
+		let status: RuntimeProfileMigrationResult["status"] = "unchanged";
+		if (prePlan.changes.length > 0 || prePlan.descriptorChanged) {
+			await kernel.commit(async (tx) => {
+				const state = await tx.doc(RuntimeDoc);
+				state.profiles = { ...target };
+				state.approvalDescriptor =
+					resolved.approvalDescriptor as unknown as JsonRepresentation<ProfileApprovalDescriptor>;
+				const prevDecl = state.declarationDigest ?? null;
+				state.declarationDigest = resolved.declarationDigest;
+				const audit = state.evolutionAudit ? [...state.evolutionAudit] : [];
+				audit.push({
+					seq: audit.length + 1,
+					at: new Date().toISOString(),
+					kind: "profile-migrated",
+					previousDeclarationDigest: prevDecl,
+					nextDeclarationDigest: resolved.declarationDigest,
+					addedProfiles: prePlan.changes.filter((c) => c.kind === "added").map((c) => c.profile),
+				} as unknown as JsonRepresentation<RuntimeEvolutionAuditEntry>);
+				state.evolutionAudit = audit;
+			}, BACKGROUND_CONTEXT);
+			status = "migrated";
+		}
+		await session.close(BACKGROUND_CONTEXT);
+		session = undefined;
+		owner = undefined;
+		handleClosed = true;
+		return Object.freeze({
+			status,
+			sessionId: preCheck.runtime.sessionId,
+			reopen: "compatible" as const,
+			storageDir,
+			digest: prePlan.digest,
+			current: prePlan.current,
+			currentApproval: prePlan.currentApproval,
+			targetApproval: prePlan.targetApproval,
+			target,
+			changes: Object.freeze(prePlan.changes.map((c) => Object.freeze(c))),
+			legacyUnprovable: prePlan.legacyUnprovable,
+			blockedConversations: Object.freeze(prePlan.blockedConversations.map((b) => Object.freeze(b))),
+			pendingTasks: prePlan.counts.pendingTasks,
+			queuedInputs: prePlan.counts.queuedInputs,
+			pendingRecords: prePlan.counts.pendingRecords,
+		});
+	} finally {
+		if (session) {
+			try {
+				await session.close(BACKGROUND_CONTEXT);
+				handleClosed = true;
+			} catch {
+				handleClosed = false;
+			}
+		} else if (owner) {
+			try {
+				await owner.close();
+				handleClosed = true;
+			} catch {
+				handleClosed = false;
+			}
+		} else {
+			handleClosed = true;
+		}
+		if (handleClosed) await release();
+	}
 }
 function productStorageHeld(dataDir: string): boolean {
 	return (
@@ -2796,6 +3767,13 @@ export class ConfigurationChangeRefusedError extends MutationDenied {
 	constructor(message: string) {
 		super(message);
 		this.name = "ConfigurationChangeRefusedError";
+	}
+}
+/** Redacted refusal when the host's model catalog is unavailable; never discloses paths, config or credentials. */
+export class ModelCatalogUnavailableError extends Error {
+	constructor() {
+		super("Model catalog unavailable");
+		this.name = "ModelCatalogUnavailableError";
 	}
 }
 /** A records request was rejected without committing effects. */
@@ -3305,7 +4283,759 @@ function conversationId(value: string): ConversationId {
 	return Number(value) as ConversationId;
 }
 
+type PendingAttempt = Mutable<PrimaryAttempt>;
+const PrimaryWorkDoc = defineDocFamily<{ value: JsonRepresentation<WorkRecord> | null }, null>({
+	kind: "pakka.primary-work",
+	version: 1,
+	checkpointWhen: () => true,
+	scope: "session",
+	family: true,
+	initial: () => ({ value: null }),
+});
+const PrimaryIndexDoc = defineDocFamily<{ workId: string; first: string }, null>({
+	kind: "pakka.primary-index",
+	version: 1,
+	checkpointWhen: () => true,
+	scope: "session",
+	family: true,
+	initial: () => ({ workId: "", first: "" }),
+});
+function primaryKey(id: ConversationId, kind: "latest" | "receipt" | "continuation", value = "") {
+	return hash([String(id), kind, value]);
+}
+function inputReceipt(requestId: string | undefined) {
+	// The Host receipt survives withdrawal. Each explicitly authorized
+	// placement of that receipt needs a fresh native idempotency key.
+	const match = /^pakka\.(?:catalog|direct\.[0-9a-f-]+)\.(.+)$/.exec(requestId ?? "");
+	return match?.[1] ?? null;
+}
+async function registerPrimary(
+	tx: Tx,
+	id: ConversationId,
+	sub: SubmissionId,
+	receiptId: string,
+	first: EntryId,
+) {
+	const workId = randomUUID();
+	const head = await tx.doc(PrimaryIndexDoc, primaryKey(id, "latest"), null);
+	head.workId = workId;
+	head.first ||= String(first);
+	(await tx.doc(PrimaryIndexDoc, primaryKey(id, "receipt", receiptId), null)).workId = workId;
+	const doc = await tx.doc(PrimaryWorkDoc, workId, null);
+	doc.value = {
+		workId,
+		first: String(first),
+		leaf: String(first),
+		runInputs: [String(sub)],
+		inputs: [{ submissionId: String(sub), entryId: String(first), receiptId }],
+		toolGroups: [],
+		attempts: [],
+		continuations: [],
+		managed: false,
+		route: "",
+	};
+}
+function attachContext(
+	source: readonly MessageDTO[],
+	mounted: { prefix: Record<string, string>; tail: Record<string, string> } | undefined,
+	at: number,
+) {
+	const messages = clean<Message[]>(source);
+	if (mounted && Object.keys(mounted.prefix).length) {
+		const first = messages[0];
+		const sections = Object.fromEntries(
+			Object.entries(mounted.prefix).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+		);
+		if (first?.role === "system")
+			messages[0] = { ...first, sections: { ...sections, ...first.sections }, timestamp: 0 };
+		else messages.unshift({ role: "system", content: "", sections, timestamp: 0 });
+	}
+	if (mounted && Object.keys(mounted.tail).length)
+		messages.push({ role: "system", content: "", sections: mounted.tail, timestamp: at });
+	return messages;
+}
+
+// Native API encoding only. No registry, auth resolver, ambient key or network
+// transport is used. Both the payload callback and the fetch boundary stop here.
+async function encodePrimary(
+	model: Model<Api>,
+	messages: Message[],
+	sessionId: string | undefined,
+	thinking: ModelThinkingLevel | undefined,
+) {
+	let result: unknown;
+	const { normalizeContext } = await import("@earendil-works/pi-ai");
+	const transcript = normalizeContext({ messages });
+	const options = {
+		maxRetries: 0,
+		apiKey: "preview",
+		sessionId,
+		reasoning: thinking === "off" ? undefined : thinking,
+		fetch: async () => {
+			throw Error("Preview transport refused");
+		},
+		onPayload: (payload: unknown) => {
+			result = payload;
+			throw Error("Preview complete");
+		},
+	};
+	if (model.api === "openai-completions") {
+		const api = await loadOpenAiCompletions();
+		await api.streamSimple(model as Model<"openai-completions">, transcript, options).result();
+	} else if (model.api === "openai-responses") {
+		const api = await import("@earendil-works/pi-ai/api/openai-responses");
+		await api.streamSimple(model as Model<"openai-responses">, transcript, options).result();
+	}
+	return result;
+}
+
+// Same native task, model and exactly one immutable terminal after the request.
+// An edit, a second terminal or a later branch cannot stand in for this stop.
+async function primaryErrorTail(
+	tx: Tx,
+	id: ConversationId,
+	work: WorkRecord,
+	last: PrimaryAttempt,
+	leaf: EntryId,
+) {
+	if (!work.leaf || !last.reserved || (last.status !== "local-refusal" && last.status !== "provider-refusal"))
+		return false;
+	const page = await tx.scanEntries(
+		{ conversationId: id, minEntryId: Number(work.leaf) as EntryId, order: "ascending" },
+		3,
+	);
+	const [anchor, terminal] = page.items;
+	const response = terminal?.model?.[0];
+	if (
+		page.items.length !== 2 ||
+		String(anchor?.id) !== work.leaf ||
+		terminal?.id !== leaf ||
+		terminal.conversationId !== id ||
+		terminal.kind !== AssistantEntry.kind ||
+		String(terminal.byTaskId) !== last.taskId ||
+		terminal.model?.length !== 1 ||
+		response?.role !== "assistant" ||
+		!emptyPrimaryError(last, response)
+	)
+		return false;
+	if (last.status === "provider-refusal") return true;
+	// Legacy local-refusal alone does not prove that the provider wasn't entered.
+	return (
+		last.reason === "unavailable" &&
+		work.setupFailure?.attemptId === last.attemptId &&
+		work.setupFailure.timestamp === response.timestamp
+	);
+}
+
+type PrimaryStreamCall = Models["streamSimple"];
+interface PrimaryDispatch {
+	actual?: Model<Api>;
+	payload: (body: unknown, model: Model<Api>) => Promise<unknown>;
+	settle: (
+		message: AssistantMessage,
+		statuses: readonly number[],
+		partial: boolean,
+		setup: boolean,
+	) => Promise<boolean>;
+	check: () => void;
+	verify: (body: unknown) => void;
+}
+const primaryDispatches = new WeakMap<AbortSignal, PrimaryDispatch>();
+
+// Durable owns one generation. Keep the same context, provider options and
+// authority callback for its single, narrowly authorized output adjustment.
+function primaryModelsGuard(base: Models): Models {
+	return new Proxy(base, {
+		get(target, key) {
+			if (key !== "streamSimple") {
+				const value = Reflect.get(target, key, target);
+				return typeof value === "function" ? value.bind(target) : value;
+			}
+			const stream: PrimaryStreamCall = (model, context, options) => {
+				const gate = options?.signal && primaryDispatches.get(options.signal);
+				if (!gate) return target.streamSimple(model, context, { ...options, maxRetries: 0 });
+				const output = createAssistantMessageEventStream();
+				const run = async () => {
+					for (let step = 0; step < 2; step++) {
+						const statuses: number[] = [];
+						let partial = false;
+						// Pi Models runs transformHeaders after resolving auth and before entering
+						// the provider. Track that boundary separately on the adjusted attempt.
+						let setup = true;
+						const inner = target.streamSimple(model, context, {
+							...options,
+							maxRetries: 0,
+							transformHeaders: (headers) => {
+								setup = false;
+								return options?.transformHeaders ? options.transformHeaders(headers) : headers;
+							},
+							onPayload: async (body, actual) => {
+								gate.actual = actual;
+								const prepared = await options?.onPayload?.(body, actual);
+								gate.check();
+								// Only the body checked and persisted by the matching generation hook may leave.
+								gate.verify(prepared);
+								return prepared;
+							},
+							onResponse: async (response, actual) => {
+								statuses.push(response.status);
+								await options?.onResponse?.(response, actual);
+							},
+						});
+						for await (const event of inner) {
+							if (event.type !== "error") setup = false;
+							if (event.type === "error" || event.type === "done") continue;
+							if (event.partial.content.length) partial = true;
+							output.push(event);
+						}
+						const message = await inner.result();
+						if ((await gate.settle(message, statuses, partial, setup)) && step === 0) continue;
+						if (message.stopReason === "error" || message.stopReason === "aborted")
+							output.push({ type: "error", reason: message.stopReason, error: message });
+						else
+							output.push({
+								type: "done",
+								reason: message.stopReason as "stop" | "length" | "toolUse",
+								message,
+							});
+						output.end(message);
+						return;
+					}
+				};
+				void run().catch(() =>
+					output.end({
+						role: "assistant",
+						content: [],
+						provider: model.provider,
+						api: model.api,
+						model: model.id,
+						usage: {
+							input: 0,
+							output: 0,
+							cacheRead: 0,
+							cacheWrite: 0,
+							totalTokens: 0,
+							cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+						},
+						timestamp: Date.now(),
+						stopReason: "error",
+						errorMessage: "Primary settlement unavailable",
+					}),
+				);
+				return output;
+			};
+			return stream;
+		},
+	});
+}
+
+const allowPrimary = () => {};
 export class DurableAdapter {
+	#primaryRoute(attempt?: PendingAttempt) {
+		const options = this.#options;
+		const ref = modelReference(options);
+		const registry = primaryModels(options, this.#rawModels);
+		const owner = ref && registry.getProvider(ref.provider);
+		const selected = ref && registry.getModel(ref.provider, ref.modelId);
+		if (!ref || !owner || !selected) throw new RequestPreparationBlockedError("Model unavailable");
+		const model = structuredClone(selected);
+		const revision = options.configuredInferenceRevision;
+		const generation = revision?.(ref.provider);
+		const address = copy({
+			provider: model.provider,
+			model: model.id,
+			api: model.api,
+			baseUrl: model.baseUrl,
+		});
+		if (attempt) {
+			attempt.provider = model.provider;
+			attempt.model = model.id;
+			attempt.api = model.api;
+		}
+		const route = hash(address);
+		const policy = capacity(options.primaryCapacity?.(address));
+		const check = (actual?: Model<Api>) => {
+			if (
+				this.#disposed ||
+				this.#failedReason ||
+				this.#options !== options ||
+				this.#modelCatalogReadiness() !== "ready" ||
+				primaryModels(options, this.#rawModels) !== registry ||
+				registry.getProvider(ref.provider) !== owner ||
+				!isDeepStrictEqual(registry.getModel(ref.provider, ref.modelId), model) ||
+				(revision && (!generation || generation !== revision(ref.provider))) ||
+				!isDeepStrictEqual(policy, capacity(options.primaryCapacity?.(address))) ||
+				(actual &&
+					(actual.provider !== model.provider ||
+						actual.id !== model.id ||
+						actual.api !== model.api ||
+						actual.baseUrl !== model.baseUrl))
+			)
+				throw new RequestPreparationBlockedError("Primary source changed");
+		};
+		return { model, policy, route, check, generation };
+	}
+	async #openPrimary(taskId: TaskId) {
+		const id = this.#conversation.id;
+		const requestId = randomUUID();
+		const opened = await this.#persist(async (tx) => {
+			const live = await tx.doc(LiveDoc, id);
+			const run = live.run;
+			if (!run || run.taskId !== taskId || !run.inputs.length)
+				throw new MutationDenied("Stale generation task");
+			const head = await tx.doc(PrimaryIndexDoc, primaryKey(id, "latest"), null);
+			const submissions = [];
+			for (const native of run.inputs) {
+				const sub = await tx.submission(native);
+				if (!sub || sub.conversationId !== id || sub.status !== "placed")
+					throw new MutationDenied("Invalid run input");
+				submissions.push(sub);
+			}
+			const first = String(run.first ?? submissions[0]!.entry ?? "");
+			let work = head.workId ? (await tx.doc(PrimaryWorkDoc, head.workId, null)).value : null;
+			if (!work || work.first !== first) {
+				if (submissions[0]!.type !== "input" || !submissions[0]!.entry)
+					throw new MutationDenied("Missing work provenance");
+				const receiptId = inputReceipt(submissions[0]!.requestId);
+				await registerPrimary(
+					tx,
+					id,
+					submissions[0]!.id,
+					receiptId ?? "legacy-" + submissions[0]!.id,
+					submissions[0]!.entry,
+				);
+				work = (await tx.doc(PrimaryWorkDoc, head.workId, null)).value!;
+			}
+			for (const sub of submissions) {
+				if (
+					sub.type !== "input" ||
+					!sub.entry ||
+					work.inputs.some((input) => input.submissionId === String(sub.id))
+				)
+					continue;
+				const receiptId = inputReceipt(sub.requestId);
+				work.inputs.push({ submissionId: String(sub.id), entryId: String(sub.entry), receiptId });
+				if (receiptId)
+					(await tx.doc(PrimaryIndexDoc, primaryKey(id, "receipt", receiptId), null)).workId = work.workId;
+			}
+			work.runInputs = run.inputs.map(String);
+			const continuation = work.continuations.at(-1);
+			const selected = modelReference(this.#options);
+			const attempt: PendingAttempt = {
+				attemptId: randomUUID(),
+				requestId,
+				taskId: String(taskId),
+				model: selected?.modelId ?? "",
+				provider: selected?.provider ?? "",
+				api: "",
+				reserved: false,
+				status: "preparing",
+				reason: null,
+				fingerprint: null,
+				inputTokens: null,
+				lowerBound: null,
+				hardInputTokens: null,
+				outputTokens: null,
+				providerInputTokens: null,
+				providerLimit: null,
+				artifactVersion: null,
+				adoptionId: null,
+				continuationId: continuation?.continuationId ?? null,
+				retryOf: null,
+			};
+			const previous = work.attempts.at(-1);
+			const retryUnsafe = work.attempts.some(unresolved);
+			work.attempts.push(attempt);
+			return {
+				attempt,
+				workId: work.workId,
+				first: head.first,
+				inputs: storedJson<WorkRecord["inputs"]>(work.inputs),
+				retryUnsafe,
+				continuation: continuation
+					? storedJson<WorkRecord["continuations"][number]>(continuation)
+					: undefined,
+				firstContinuation: !!continuation && previous?.continuationId !== continuation.continuationId,
+			};
+		});
+		return opened;
+	}
+	async #recordPrimary(
+		workId: string,
+		attempt: PendingAttempt,
+		update?: (work: JsonRepresentation<WorkRecord>) => void,
+		reserve = false,
+	) {
+		return this.#persist(async (tx) => {
+			const work = (await tx.doc(PrimaryWorkDoc, workId, null)).value;
+			if (!work || work.attempts.at(-1)?.attemptId !== attempt.attemptId)
+				throw new MutationDenied("Primary attempt changed");
+			let available = true;
+			if (reserve && this.#managed) {
+				const state = await tx.doc(RuntimeDoc);
+				available = !exceedsSessionLimit(state.budget.primaryAttempts, state.limits.maxPrimaryAttempts);
+				if (available) state.budget.primaryAttempts++;
+			}
+			if (reserve) attempt.reserved = available;
+			update?.(work);
+			work.attempts[work.attempts.length - 1] = storedJson(attempt);
+			return available;
+		});
+	}
+	#continuationGuards = new Map<string, () => void>();
+
+	#primaryGate?: {
+		taskId: TaskId;
+		gate: PrimaryDispatch;
+	};
+	async #preparePrimary(
+		taskId: TaskId,
+		profile: string,
+		signal: AbortSignal | undefined,
+		facets: readonly (() => void)[],
+	) {
+		const opened = await this.#openPrimary(taskId);
+		const { workId } = opened;
+		let { attempt } = opened;
+		let denied = false;
+		let reason: PrimaryAttempt["reason"] = "unavailable";
+		const refuse = async (detail: string) => {
+			denied = true;
+			attempt.status = "local-refusal";
+			attempt.reason = reason;
+			await this.#recordPrimary(workId, attempt);
+			return { block: detail };
+		};
+		this.#primaryGate = undefined;
+		try {
+			if (opened.retryUnsafe) return await refuse("Unresolved earlier attempt");
+			const readiness = await this.#prepareModels();
+			await this.refreshCache(true);
+			if (this.#cacheStale || this.#failedReason) return await refuse("Conversation state cache unavailable");
+			const frame = this.frame();
+			const history = primaryHistory(frame.projection, opened.inputs);
+			const managed =
+				history.complete &&
+				frame.projection.find((e) => e.messages.some((m) => m.role === "user"))?.sourceEntryId ===
+					opened.first &&
+				this.#allEntries.every((e) => e.conversationId === this.#conversation.id) &&
+				opened.inputs.every((i) => i.receiptId !== null && !i.receiptId.startsWith("legacy-"));
+			// A tool may have completed before catalog preparation, route validation
+			// or execution setup failed. Keep its references at the actual stop point.
+			await this.#recordPrimary(workId, attempt, (w) => {
+				w.leaf = frame.leafId;
+				w.toolGroups = storedJson(history.groups);
+				w.managed = managed;
+			});
+			if (readiness !== "ready") return await refuse("Model catalog unavailable");
+			const route = this.#primaryRoute(attempt);
+			const { model, policy } = route;
+			const continuation = opened.continuation;
+			const authority = continuation
+				? this.#continuationGuards.get(continuation.continuationId)
+				: allowPrimary;
+			const current = () => {
+				if (!authority || signal?.aborted)
+					throw new RequestPreparationBlockedError("Primary operation no longer authorized");
+				checkAuthority(authority);
+				route.check();
+			};
+			attempt.hardInputTokens = policy.hardInputTokens ?? null;
+			reason = "authority";
+			current();
+			try {
+				await this.#execution();
+			} catch {
+				return await refuse("Execution environment unavailable");
+			}
+			const cutTarget = continuation?.cut && opened.firstContinuation ? continuation.target : null;
+			if (cutTarget !== null && continuation?.cutRoute !== route.route)
+				return await refuse("Authorized cut route changed");
+			const scope: RequestScope = {
+				workId,
+				managed,
+				cutTarget,
+				requestId: attempt.requestId,
+				api: model.api,
+				protectedEntryIds: history.protectedEntryIds,
+			};
+			reason = "source";
+			current();
+			const mounted = await this.#mountContext(profile, signal);
+			const at = Date.now();
+			const compose = (messages: readonly MessageDTO[]) => attachContext(messages, mounted, at);
+			const checkSources = () => {
+				try {
+					current();
+					for (const check of facets) check();
+					mounted?.check();
+				} catch {
+					reason = "authority";
+					throw new RequestPreparationBlockedError("Primary context authority changed");
+				}
+			};
+			const preview = async (messages: readonly MessageDTO[]) => {
+				checkSources();
+				const encoded = await encodePrimary(
+					model,
+					compose(messages),
+					frame.providerSessionId,
+					this.#options.thinkingLevel,
+				);
+				const result = await measure(scope, policy, encoded, messages);
+				checkSources();
+				return result;
+			};
+			reason = "projection";
+			const permitted = await this.#control.project(signal, mounted?.slots, {
+				requestId: attempt.requestId,
+				measure: preview,
+			});
+			if ("block" in permitted) {
+				attempt.artifactVersion = permitted.artifactVersion ?? null;
+				return await refuse(permitted.block);
+			}
+			const guard = () => {
+				if (denied) throw new RequestPreparationBlockedError("Primary request refused");
+				permitted.check();
+				checkSources();
+			};
+			attempt.artifactVersion = permitted.artifactVersion ?? null;
+			const remember = (p: ProjectionPreview) => {
+				attempt.fingerprint = p.fingerprint;
+				attempt.inputTokens = p.inputTokens;
+				attempt.outputTokens = p.outputTokens;
+				attempt.lowerBound = p.lowerBound;
+			};
+			const needsProof =
+				!!permitted.fingerprint || policy.hardInputTokens !== undefined || cutTarget !== null;
+			let expected = permitted.fingerprint;
+			if (needsProof) {
+				const p = await preview(permitted.messages);
+				remember(p);
+				const problem = limitReason(p);
+				if (problem) {
+					reason = problem;
+					if (permitted.projectionReason) attempt.projectionReason = permitted.projectionReason;
+					return await refuse("Primary input " + problem);
+				}
+				if ((expected && p.fingerprint !== expected) || (cutTarget !== null && !permitted.adopt))
+					return await refuse("Unverified projection");
+				expected = p.fingerprint;
+			}
+			reason = "authority";
+			guard();
+			if (
+				!(await this.#recordPrimary(
+					workId,
+					attempt,
+					(w) => {
+						w.route = route.route;
+					},
+					true,
+				))
+			) {
+				reason = "budget";
+				return await refuse("Session primary attempt budget exhausted");
+			}
+			guard();
+			const messages = compose(permitted.messages);
+			if (!signal) return await refuse("Primary signal unavailable");
+			let dispatched = false;
+			let collected: unknown;
+			let wireDigest: string | undefined;
+			let actualDigest: string | undefined;
+			let adjustment: { value: number; field: string } | undefined;
+			const queueClear = async (tx: Tx) => {
+				const record = (await tx.doc(PrimaryWorkDoc, workId, null)).value;
+				if (
+					!record ||
+					record.attempts.at(-1)?.attemptId !== attempt.attemptId ||
+					record.attempts.slice(0, -1).some(unresolved)
+				)
+					throw new MutationDenied("No retry authority");
+				const live = await tx.doc(LiveDoc, this.#conversation.id);
+				const pending = (await tx.doc(InboxDoc, this.#conversation.id)).items;
+				if (
+					pending.length ||
+					live.run?.taskId !== taskId ||
+					!isDeepStrictEqual(live.run.inputs.map(String), record.runInputs.slice()) ||
+					String(await tx.latestEntryId(this.#conversation.id)) !== record.leaf
+				)
+					return false;
+				checkAuthority(guard);
+				return true;
+			};
+			const gate: PrimaryDispatch = {
+				check: guard,
+				verify: (body) => {
+					if (
+						!dispatched ||
+						!actualDigest ||
+						!body ||
+						actualDigest !== hash(JSON.parse(JSON.stringify(body)))
+					)
+						throw Error("Missing or changed verified payload");
+				},
+				payload: async (original, actual) => {
+					try {
+						if (dispatched || denied || !gate.actual)
+							throw new Error("Duplicate or unbound provider request");
+						reason = "source";
+						guard();
+						route.check(actual);
+						route.check(gate.actual);
+						const digest = hash(JSON.parse(JSON.stringify(original)));
+						if (adjustment && (digest !== wireDigest || !(await this.#persist(queueClear))))
+							throw Error("Retry context changed");
+						wireDigest = digest;
+						const body = adjustment
+							? { ...(original as Record<string, unknown>), [adjustment.field]: adjustment.value }
+							: original;
+						const p = await measure(scope, policy, body, permitted.messages);
+						remember(p);
+						reason = limitReason(p) ?? "protocol";
+						if ((!adjustment && expected && p.fingerprint !== expected) || limitReason(p))
+							throw Error("Provider payload mismatch");
+						guard();
+						if (permitted.adopt && !adjustment) {
+							reason = "projection";
+							attempt.artifactVersion = await permitted.adopt(guard, {
+								workId,
+								attemptId: attempt.attemptId,
+								fingerprint: p.fingerprint,
+							});
+							attempt.adoptionId = permitted.adoptionId!;
+						}
+						reason = "authority";
+						guard();
+						attempt.status = "possible-send";
+						await this.#recordPrimary(workId, attempt);
+						if ((adjustment || continuation) && !(await this.#persist(queueClear)))
+							throw Error("Dispatch boundary moved");
+						guard();
+						collected = body;
+						actualDigest = hash(JSON.parse(JSON.stringify(body)));
+						dispatched = true;
+						return body;
+					} catch {
+						await refuse("Provider request refused");
+						return undefined;
+					}
+				},
+				settle: async (message, statuses, partial, setup) => {
+					if (denied) return false;
+					const setupFailure =
+						!dispatched &&
+						setup &&
+						!gate.actual &&
+						!partial &&
+						!statuses.length &&
+						!signal.aborted &&
+						!message.responseId &&
+						!message.deferred &&
+						emptyPrimaryError(attempt, message);
+					const matched =
+						dispatched &&
+						message.api === model.api &&
+						message.provider === model.provider &&
+						message.model === model.id;
+					const refusal =
+						matched && !partial && actualDigest === hash(JSON.parse(JSON.stringify(collected)))
+							? rejection(attempt, collected, message, statuses)
+							: undefined;
+					if (refusal) {
+						attempt.status = "provider-refusal";
+						attempt.reason = refusal.reason;
+						attempt.providerInputTokens = refusal.input;
+						attempt.providerLimit = refusal.limit;
+					} else if (matched && ["stop", "toolUse", "length"].includes(message.stopReason)) {
+						attempt.status = "response";
+						attempt.reason = null;
+					} else {
+						attempt.status = setupFailure ? "local-refusal" : "unknown";
+						attempt.reason = setupFailure
+							? "unavailable"
+							: statuses.some((n) => n === 400 || n === 422)
+								? "inconsistent"
+								: "transport";
+					}
+					await this.#recordPrimary(workId, attempt, (w) => {
+						if (setupFailure) w.setupFailure = { attemptId: attempt.attemptId, timestamp: message.timestamp };
+						if (attempt.status === "response") delete w.holds;
+						if (refusal) {
+							w.holds ??= {};
+							w.holds[route.route] =
+								refusal.reason === "input-limit" && attempt.inputTokens
+									? Math.max(1, Math.floor(attempt.inputTokens * (refusal.limit / refusal.input) * 0.9))
+									: null;
+						}
+					});
+					if (!refusal?.fit || adjustment || signal.aborted) return false;
+					try {
+						if (!(await this.#persist(queueClear))) return false;
+						guard();
+					} catch {
+						return false;
+					}
+					const next: PendingAttempt = {
+						...attempt,
+						status: "preparing",
+						attemptId: randomUUID(),
+						reserved: false,
+						retryOf: attempt.attemptId,
+						providerInputTokens: null,
+						providerLimit: null,
+						reason: null,
+						outputTokens: refusal.fit.value,
+						fingerprint: null,
+						adoptionId: null,
+					};
+					const approved = await this.#persist(async (tx) => {
+						if (!(await queueClear(tx))) return false;
+						const work = (await tx.doc(PrimaryWorkDoc, workId, null)).value!;
+						if (this.#managed) {
+							const state = await tx.doc(RuntimeDoc);
+							if (exceedsSessionLimit(state.budget.primaryAttempts, state.limits.maxPrimaryAttempts))
+								return false;
+							state.budget.primaryAttempts++;
+						}
+						next.reserved = true;
+						work.attempts.push(next);
+						checkAuthority(guard);
+						return true;
+					});
+					if (!approved) return false;
+					attempt = next;
+					adjustment = refusal.fit;
+					dispatched = false;
+					collected = undefined;
+					gate.actual = undefined;
+					try {
+						guard();
+					} catch {
+						await refuse("Retry authorization changed");
+						return false;
+					}
+					return true;
+				},
+			};
+			primaryDispatches.set(signal, gate);
+			this.#primaryGate = { taskId, gate };
+			return { messages, check: guard };
+		} catch (error) {
+			if (
+				!(error instanceof LifecycleTransitionRevoked) &&
+				!(error instanceof AgentFacetRevoked) &&
+				!(error instanceof RequestPreparationBlockedError) &&
+				!(error instanceof MutationDenied) &&
+				reason === "projection"
+			)
+				this.markFailed(error instanceof Error ? error : new Error("Projection failure"));
+			return await refuse("Primary request " + reason + " refused");
+		}
+	}
+
 	#executionPending = new Map<string, Promise<{ driver: ExecutionDriver; native: ExecutionEnv }>>();
 	#executionOwners = new Set<() => Promise<void>>();
 	#executionCleanup: Promise<void> | undefined;
@@ -3316,8 +5046,9 @@ export class DurableAdapter {
 	#notify: (notice: Notice) => void;
 	#control: AdapterControl;
 	#options: HostOptions;
+	#localModelState: { prepared: boolean; loadFailed: boolean };
 	#rawModels: Models;
-	#stream: AgentEventStream | undefined;
+	#liveObservation: CommitObservation | undefined;
 	#lazyObservation = false;
 	#executionCacheLoaded = false;
 	#statusUnsubscribe: (() => void) | undefined;
@@ -3327,6 +5058,9 @@ export class DurableAdapter {
 	#previewPages = new Map<string, { value: ConversationSnapshot; bytes: number }>();
 	#previewPagesBytes = 0;
 	#previewVersion = 0;
+	#liveVersion = 0;
+	#feed = new ObservationFeed();
+	#closingObservations = false;
 	#run: Promise<void> | undefined;
 	#primary: string | undefined;
 	#runScope: RunScopeToken | undefined;
@@ -3345,8 +5079,13 @@ export class DurableAdapter {
 	#allEntries: EntryRecord[] = [];
 	#historyConversationId: string | undefined;
 	#cacheRefresh: Promise<void> = Promise.resolve();
+	#cacheStale = false;
+	#unconfirmedExecutionEffects = false;
+	#taskExecutionEffects = new Map<string, { mutated: boolean; unconfirmed: boolean }>();
 	#contributions: (readonly Message[])[] = [];
 	#contextMessages: readonly Message[] = [];
+	#contextSlots = new ContextSlots();
+	#selectedSkills: readonly string[] | null | undefined;
 	#forkPromise: Promise<void> | undefined;
 	#failedReason: string | undefined;
 	#failListeners: (() => void)[] = [];
@@ -3354,6 +5093,7 @@ export class DurableAdapter {
 	#providerSessionId: string | undefined;
 	#registry: Registry | undefined;
 	#facetSubscriptions: (() => void)[] = [];
+	#codemodeSandbox: CodemodeSandbox | undefined;
 	#nativeInvocations = new WeakMap<
 		object,
 		{ api: ToolExecutionApi; active: boolean; signal?: AbortSignal }
@@ -3397,10 +5137,17 @@ export class DurableAdapter {
 				? {
 						...structuredClone({ models: options.inference.models, policies: options.inference.policies }),
 						compresserSession: options.inference.compresserSession,
+						configured: options.inference.configured
+							? {
+									models: options.inference.configured.models,
+									policies: structuredClone(options.inference.configured.policies),
+								}
+							: undefined,
 					}
 				: undefined,
 		};
 		this.#rawModels = rawModels;
+		this.#localModelState = { prepared: !options.prepareModels, loadFailed: false };
 	}
 
 	static async create(
@@ -3419,38 +5166,19 @@ export class DurableAdapter {
 			| "agentFacets"
 		>,
 	): Promise<DurableAdapter> {
-		const profiles = new Map<string, HostOptions>([["default", profileOptions(options)]]);
-		options = profiles.get("default")!;
-		if (managedOptions) {
-			if (managedOptions.limits !== undefined && !validBudgetLimits(managedOptions.limits))
-				throw new Error("Invalid Session budget limits");
-			for (const profile of managedOptions.profiles ?? []) {
-				if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(profile.id) || profiles.has(profile.id))
-					throw new Error("Invalid/duplicate runtime profile");
-				profiles.set(profile.id, profileOptions(options, profile));
-			}
-		}
-		const contextSources = prepareContextSources(managedOptions?.contextSources, profiles);
-		const agentFacets = prepareAgentFacets(managedOptions?.agentFacets, profiles);
-		if (
-			managedOptions?.cwdRoots !== undefined &&
-			(!Array.isArray(managedOptions.cwdRoots) ||
-				!managedOptions.cwdRoots.length ||
-				managedOptions.cwdRoots.length > 64)
-		)
-			throw new Error("Invalid approved directory roots");
-		const cwdRoots = [
-			...new Set(
-				(managedOptions?.cwdRoots ?? [...profiles.values()].map((profile) => profile.cwd)).map((path) =>
-					approvedDirectory(path),
-				),
-			),
-		];
-		for (const profile of profiles.values()) approvedDirectory(profile.cwd, cwdRoots);
-		const approvedHashes = Object.fromEntries(
-			[...profiles].map(([id, profile]) => [id, profileHash(profile, contextSources, id, agentFacets)]),
-		);
-		if (managedOptions?.cwdRoots !== undefined) approvedHashes["@cwdRoots"] = hash(cwdRoots);
+		const approval = resolveRuntimeApproval(options, managedOptions);
+		const {
+			profiles,
+			contextSources,
+			agentFacets,
+			cwdRoots,
+			selectionRoots,
+			profileSelectionRoots,
+			approvedHashes,
+			approvalDescriptor,
+			declarationDigest,
+		} = approval;
+		options = approval.options;
 		const modelKeys = new Set<string>();
 		for (const model of options.inference?.models ?? []) {
 			if (
@@ -3472,7 +5200,7 @@ export class DurableAdapter {
 			modelKeys.add(model.key);
 		}
 		for (const policy of options.inference?.policies ?? []) {
-			if (policy.modelKeys.some((key) => !modelKeys.has(key)))
+			if (policy.modelKeys === null || policy.modelKeys.some((key) => !modelKeys.has(key)))
 				throw new Error("Inference model policy is not allowlisted");
 		}
 
@@ -3491,6 +5219,7 @@ export class DurableAdapter {
 		let storageDir: string;
 		let sessionFile: string;
 
+		let preOpenReopenEval: ReturnType<typeof evaluateManagedReopen> | undefined;
 		if (options.reopenSessionFile !== undefined) {
 			const file = realpathSync(options.reopenSessionFile);
 			const inside = relative(realpathSync(sessionsDir), file);
@@ -3501,6 +5230,10 @@ export class DurableAdapter {
 				throw new Error("Reopen storage file identity must be main.sqlite");
 
 			storageDir = dirname(file);
+			// A retained writer may have an unsettled WAL. Refuse before probing its storage.
+			// claimWriter still arbitrates concurrent openers after read-only approval.
+			if (existsSync(join(storageDir, "pakka-writer.json")))
+				throw new Error("Pakka storage writer is locked; no implicit stale-claim recovery");
 			const provPath = join(storageDir, "provenance.json");
 			if (existsSync(provPath)) {
 				try {
@@ -3520,6 +5253,21 @@ export class DurableAdapter {
 			if (reserved && sessionId !== reserved)
 				throw new Error("Reserved Session identity does not match provenance");
 			sessionFile = file;
+
+			// Read-only pre-open approval check BEFORE acquiring writer claim or running any pi-durable recovery writes.
+			await probeExistingStorage(storageDir);
+			const inspected = await inspectStorageReadOnly(storageDir);
+			if (!managedOptions) {
+				if (inspected.runtime)
+					throw new Error("Managed storage requires createRuntime; legacy bypass refused");
+				const singleEval = evaluateSingleHostReopen(approvalDescriptor.profiles.default!);
+				if (!singleEval.ok) throw new Error(singleEval.reason);
+			} else {
+				if (!inspected.runtime || inspected.runtime.sessionId !== sessionId)
+					throw new Error("Managed runtime profile mismatch; explicit migration required");
+				preOpenReopenEval = evaluateRuntimeReopen(inspected.runtime, approval);
+				if (!preOpenReopenEval.ok) throw new Error(preOpenReopenEval.reason);
+			}
 		} else {
 			sessionId = reserved ?? randomUUID();
 			storageDir = join(sessionsDir, sessionId);
@@ -3544,6 +5292,7 @@ export class DurableAdapter {
 		let openedStorage: SqliteStorage | undefined;
 		let openedDatabase: OwnedSqlite | undefined;
 		const facetSubscriptions: (() => void)[] = [];
+		let codemodeSandbox: CodemodeSandbox | undefined;
 		try {
 			const storage = await openPersistentStorage(
 				storageDir,
@@ -3594,14 +5343,35 @@ export class DurableAdapter {
 
 			const routes = new Map<ConversationId, DurableAdapter>();
 			const extensions = new Map<string, ReturnType<typeof defineExtension>>();
+			const codemodeProfiles = [...profiles.entries()].filter(([, p]) => p.codemode?.enabled === true);
+			if (codemodeProfiles.length > 0) {
+				codemodeSandbox = new CodemodeSandbox();
+				const inlineBudget = codemodeProfiles[0]?.[1].codemode?.inlineBudget;
+				const cmExt = createCodemodeExtension({
+					sandbox: codemodeSandbox,
+					models: false,
+					...(inlineBudget !== undefined ? { inlineBudget } : {}),
+				});
+				// Closed-inference invariant: zero pi.codemode.models.* tools may be registered.
+				const leakedModelTools = (cmExt.tools ?? []).filter((t) => t.name.startsWith("pi.codemode.models."));
+				if (leakedModelTools.length > 0) {
+					await codemodeSandbox.close();
+					throw new Error("Codemode closed-inference violation: model tools registered");
+				}
+				registry.install(cmExt);
+			}
 			for (const [id, profile] of profiles) {
 				const extension = DurableAdapter.#extension(profile, routes, id, agentFacets);
 				registry.install(extension);
+				registry.install(DurableAdapter.#extension(profile, routes, id, [], profileBaseName(id)));
 				extensions.set(id, extension);
 			}
 			for (const facet of agentFacets) {
+				const publish = () => registry.install(DurableAdapter.#configuredFacet(facet, routes));
+				publish();
 				facetSubscriptions.push(
 					agentFacetSource(facet).subscribe(() => {
+						publish();
 						for (const id of facet.profiles) {
 							const extension = DurableAdapter.#extension(profiles.get(id)!, routes, id, agentFacets);
 							registry.install(extension);
@@ -3612,10 +5382,42 @@ export class DurableAdapter {
 			}
 			const ext = extensions.get("default")!;
 
+			let reopenModelsPrepared = !options.prepareModels;
+			let reopenModelsFailed = false;
+			if (options.prepareModels && options.reopenSessionFile !== undefined) {
+				let cursor: Parameters<typeof storage.scanTasks>[2];
+				let hasPendingTask = false;
+				do {
+					const page = await storage.scanTasks({ order: "ascending" }, 64, cursor, BACKGROUND_CONTEXT);
+					if (page.items.some((task) => task.state.status !== "terminal")) {
+						hasPendingTask = true;
+						break;
+					}
+					cursor = page.next;
+				} while (cursor);
+				if (hasPendingTask) {
+					try {
+						const outcome = await options.prepareModels();
+						reopenModelsPrepared = true;
+						if (outcome === "unavailable") reopenModelsFailed = true;
+						else if (outcome === undefined && options.modelCatalogReadiness?.() === "unavailable")
+							reopenModelsFailed = true;
+					} catch {
+						reopenModelsPrepared = true;
+						reopenModelsFailed = true;
+					}
+				}
+			}
+
+			const guardedModels: Models | (() => Models) =
+				typeof options.models === "function"
+					? () => primaryModelsGuard((options.models as () => Models)())
+					: primaryModelsGuard(options.models ?? rawModels);
+
 			const harness = await Harness.open(
 				storage,
 				{
-					models: options.models ?? rawModels,
+					models: guardedModels,
 					registry,
 					// Preparation may report-and-continue an env error. The generation gate below explicitly blocks it.
 					env: async ({ conversationId }) => {
@@ -3635,9 +5437,23 @@ export class DurableAdapter {
 						compaction: { enabled: false },
 						retry: { enabled: false },
 					},
-					onReport: (err) => {
-						const errorObj = err instanceof Error ? err : new Error(String(err));
-						if (adapterRef) adapterRef.#failSession(errorObj);
+					onReport: (report) => {
+						if (!adapterRef) return;
+						const decision = classifyDurableReport(report);
+						if (decision.scope === "session") {
+							adapterRef.#failSession(decision.error);
+							return;
+						}
+						const targetRoute = [...routes.values()].find(
+							(route) => String(route.#conversation.id) === decision.conversationId,
+						);
+						if (!targetRoute) {
+							adapterRef.#failSession(decision.error);
+							return;
+						}
+						if (decision.scope === "conversation") {
+							targetRoute.markFailed(decision.error);
+						}
 					},
 				},
 				BACKGROUND_CONTEXT,
@@ -3651,7 +5467,8 @@ export class DurableAdapter {
 				agent: {
 					model: modelReference(options),
 					thinkingLevel: options.thinkingLevel,
-					extensions: [ext],
+					extensions:
+						options.codemode?.enabled === true ? [ext, registry.snapshot().extension("codemode")!] : [ext],
 					instructions: options.systemPrompt ?? undefined,
 					cwd: options.cwd,
 				},
@@ -3665,6 +5482,10 @@ export class DurableAdapter {
 								const policy = await tx.doc(BudgetPolicyDoc);
 								policy.bootstrapLimits = { ...state.limits };
 								state.profiles = { ...approvedHashes };
+								state.approvalDescriptor =
+									approvalDescriptor as unknown as JsonRepresentation<ProfileApprovalDescriptor>;
+								state.declarationDigest = declarationDigest;
+								state.evolutionAudit = [];
 								state.conversationCount = 1;
 								state.resources.root = {
 									key: "root",
@@ -3681,32 +5502,28 @@ export class DurableAdapter {
 			let savedRuntime = managedOptions ? await harness.snapshot(RuntimeDoc, BACKGROUND_CONTEXT) : undefined;
 			if (managedOptions) {
 				const expected = { ...approvedHashes };
-				if (
-					!savedRuntime ||
-					savedRuntime.sessionId !== sessionId ||
-					!Object.hasOwn(savedRuntime.profiles, "default") ||
-					(savedRuntime.profiles["@cwdRoots"] ?? null) !== (expected["@cwdRoots"] ?? null) ||
-					Object.entries(savedRuntime.profiles).some(([id, fingerprint]) => expected[id] !== fingerprint) ||
-					Object.values(savedRuntime.resources).some(
-						(ref) => !expected[ref.profile] || savedRuntime!.profiles[ref.profile] !== expected[ref.profile],
-					)
-				) {
+				if (!savedRuntime || savedRuntime.sessionId !== sessionId) {
 					await harness.close(BACKGROUND_CONTEXT);
 					throw new Error("Managed runtime profile mismatch; explicit migration required");
+				}
+				const reopenEval = preOpenReopenEval ?? evaluateRuntimeReopen(savedRuntime, approval);
+				if (!reopenEval.ok) {
+					await harness.close(BACKGROUND_CONTEXT);
+					throw new Error(reopenEval.reason);
 				}
 				const priorPolicy = await harness.snapshot(BudgetPolicyDoc, BACKGROUND_CONTEXT);
 				if (!validBudgetLimits(savedRuntime.limits)) throw new Error("Invalid stored Session budget limits");
 				if (savedRuntime.policyVersion === null) {
 					if (priorPolicy) throw new Error("Legacy budget policy identity conflict");
 				} else budgetHead(savedRuntime, priorPolicy);
-				const addedProfiles = Object.keys(expected).filter(
-					(id) => !Object.hasOwn(savedRuntime!.profiles, id),
-				);
+				const addedProfiles = [...reopenEval.addedProfiles];
 				const explicitLimits = managedOptions.limits;
 				const bootstrapChanged =
 					explicitLimits !== undefined &&
 					hash(priorPolicy?.bootstrapLimits ?? savedRuntime.limits) !== hash(explicitLimits);
-				if (!priorPolicy || addedProfiles.length || bootstrapChanged) {
+				const needsEvolutionCommit =
+					reopenEval.upgradeLegacyDescriptor || reopenEval.declarationEvolved || addedProfiles.length > 0;
+				if (!priorPolicy || bootstrapChanged || needsEvolutionCommit) {
 					await harness.commit(async (tx) => {
 						const state = await tx.doc(RuntimeDoc),
 							policy = await tx.doc(BudgetPolicyDoc);
@@ -3723,7 +5540,23 @@ export class DurableAdapter {
 								addedProfiles,
 								limits: bootstrapChanged ? explicitLimits : state.limits,
 							});
+						}
+						if (needsEvolutionCommit) {
+							const prevDecl = state.declarationDigest ?? null;
 							state.profiles = { ...expected };
+							state.approvalDescriptor =
+								approvalDescriptor as unknown as JsonRepresentation<ProfileApprovalDescriptor>;
+							state.declarationDigest = declarationDigest;
+							const audit = state.evolutionAudit ? [...state.evolutionAudit] : [];
+							audit.push({
+								seq: audit.length + 1,
+								at: new Date().toISOString(),
+								kind: reopenEval.upgradeLegacyDescriptor ? "legacy-upgraded" : "declaration-evolved",
+								previousDeclarationDigest: prevDecl,
+								nextDeclarationDigest: declarationDigest,
+								addedProfiles,
+							} as unknown as JsonRepresentation<RuntimeEvolutionAuditEntry>);
+							state.evolutionAudit = audit;
 						}
 						if (bootstrapChanged) policy.bootstrapLimits = { ...explicitLimits };
 					}, BACKGROUND_CONTEXT);
@@ -3763,6 +5596,7 @@ export class DurableAdapter {
 			adapter.#routes = routes;
 			adapter.#registry = registry;
 			adapter.#facetSubscriptions = facetSubscriptions;
+			adapter.#codemodeSandbox = codemodeSandbox;
 			routes.set(conversation.id, adapter);
 			if (managedOptions) {
 				const hashes = { ...approvedHashes };
@@ -3770,18 +5604,30 @@ export class DurableAdapter {
 					profiles,
 					profileHashes: hashes,
 					cwdRoots,
+					selectionRoots,
+					profileSelectionRoots,
 					explicitCwdRoots: managedOptions.cwdRoots !== undefined,
 					contextSources,
+					agentFacets,
 					jobTasks,
+					modelState: { prepared: reopenModelsPrepared, loadFailed: reopenModelsFailed },
 					state: savedRuntime!,
 					closed: false,
 				};
-				adapter.#managed.unsubscribe = harness.subscribeCommits((publication) => {
-					adapter.#previewVersion++;
-					for (const change of publication.changes)
-						if (change.type === "document" && change.record.kind === "pakka.runtime" && change.value)
-							adapter.#managed!.state = change.value as RuntimeRecord;
+				const observation = harness.observeCommits({
+					advance: (publication) => {
+						adapter.#previewVersion++;
+						for (const change of publication.changes)
+							if (
+								change.type === "document" &&
+								change.kind === "change" &&
+								change.record.kind === "pakka.runtime"
+							)
+								adapter.#managed!.state = change.value as RuntimeRecord;
+					},
+					end: () => {},
 				});
+				adapter.#managed.unsubscribe = () => observation.detach();
 			}
 
 			for (const def of options.inference?.models ?? []) {
@@ -3799,7 +5645,7 @@ export class DurableAdapter {
 								}),
 							},
 						},
-						api: { "openai-completions": oac },
+						api: { "openai-completions": lazyOpenAiCompletions },
 						models: [
 							{
 								id: def.model,
@@ -3835,6 +5681,7 @@ export class DurableAdapter {
 			return adapter;
 		} catch (error) {
 			for (const unsubscribe of facetSubscriptions) unsubscribe();
+			if (codemodeSandbox) await codemodeSandbox.close().catch(() => {});
 			// A claim is released only after the known writer is closed; cleanup failure retains it.
 			if (openedHarness) await openedHarness.close(BACKGROUND_CONTEXT);
 			else if (openedStorage) await openedStorage.close(BACKGROUND_CONTEXT);
@@ -3907,6 +5754,9 @@ export class DurableAdapter {
 		const run = this.activeRunScope ?? this.#control.runScope();
 		return this.#control.invoke(run, async (invocation) => {
 			const current = { api, active: true, signal: context.abortSignal };
+			const taskKey = String(api.taskId);
+			const taskEffect = { mutated: false, unconfirmed: false };
+			this.#taskExecutionEffects.set(taskKey, taskEffect);
 			const resources = new Set<() => Promise<void>>();
 			const pending = new Set<Promise<unknown>>();
 			let accepting = true;
@@ -3917,13 +5767,37 @@ export class DurableAdapter {
 				void operation.then(
 					() => pending.delete(operation),
 					(error) => {
-						if (!(error instanceof ExecutionAccessRevoked)) operationFailed = true;
+						if (!(error instanceof ExecutionAccessRevoked)) {
+							operationFailed = true;
+							taskEffect.unconfirmed = true;
+							this.#unconfirmedExecutionEffects = true;
+						}
 						pending.delete(operation);
 					},
 				);
 				return operation;
 			};
 			this.#nativeInvocations.set(invocation, current);
+			const managedRef =
+				this.#managed &&
+				Object.values(this.#managed.state.resources).find(
+					(entry) => entry.conversationId === String(api.conversationId),
+				);
+			const activeRef: ConversationRef = managedRef
+				? { ...managedRef }
+				: {
+						key: "root",
+						sessionId: this.#sessionId,
+						conversationId: String(api.conversationId),
+						incarnation: this.#sessionId,
+						profile: "default",
+					};
+			bindToolInvocation(invocation, {
+				target: activeRef,
+				sessionId: activeRef.sessionId,
+				conversationId: String(api.conversationId),
+				callId: String(api.callId),
+			});
 			const check = () => {
 				if (!current.active || this.#disposed || context.abortSignal?.aborted)
 					throw new ExecutionAccessRevoked("Execution invocation is inactive");
@@ -3942,39 +5816,165 @@ export class DurableAdapter {
 				const env = await this.#execution();
 				admit();
 				if (!env) throw new Error("Execution environment is not configured");
-				return boundExecutionAccess(env.driver, check, admit, track, context.abortSignal, resources);
+				return boundExecutionAccess(env.driver, check, admit, track, context.abortSignal, resources, () => {
+					taskEffect.mutated = true;
+				});
 			});
 			try {
-				return await work(invocation);
+				return await currentTool.run(invocation, () => work(invocation));
 			} finally {
 				accepting = false;
+				unbindToolInvocation(invocation);
 				await Promise.allSettled([...pending]);
 				current.active = false;
 				executionScopes.delete(invocation);
 				const closed = await Promise.allSettled([...resources].map((close) => Promise.resolve().then(close)));
 				const failure = closed.find((result) => result.status === "rejected");
 				if (failure?.status === "rejected") {
+					taskEffect.unconfirmed = true;
+					this.#unconfirmedExecutionEffects = true;
 					this.markFailed(new Error("Execution resource closure is unconfirmed"));
 					throw failure.reason;
 				}
-				if (operationFailed) this.markFailed(new Error("Execution effects are unconfirmed"));
+				if (operationFailed) {
+					taskEffect.unconfirmed = true;
+					this.#unconfirmedExecutionEffects = true;
+					this.markFailed(new Error("Execution effects are unconfirmed"));
+				}
 			}
 		});
 	}
 
+	static #registeredTool(
+		tool: NonNullable<HostOptions["tools"]>[number],
+		routes: Map<ConversationId, DurableAdapter>,
+	) {
+		validateToolDeclarationFields(tool);
+		return defineTool({
+			name: tool.name,
+			description: tool.description,
+			// The bootstrap tool schema is validated by Durable before execution.
+			parameters: tool.parameters as Schema,
+			replay: tool.replay ?? "unsafe",
+			...(tool.callers ? { callers: [...tool.callers] } : {}),
+			...(tool.deferred ? { deferred: true as const } : {}),
+			...(tool.structuredOutputSchema ? { structuredOutputSchema: tool.structuredOutputSchema } : {}),
+			execute: async (args, api, context) => {
+				const adapter = routes.get(api.conversationId);
+				if (!adapter || adapter.#disposed) throw new Error("Conversation authority is not bound");
+				const result = await adapter.#invokeExecutionTool(api, context, (invocation) =>
+					tool.execute(args as Record<string, unknown>, context.abortSignal, invocation),
+				);
+				const normalized = validateAndNormalizeToolResult(result, {
+					limits: tool.outputLimits,
+					structuredOutputSchema: tool.structuredOutputSchema,
+				});
+				return {
+					output: [...normalized.output],
+					...(normalized.structuredOutput !== undefined
+						? {
+								structuredOutput: normalized.structuredOutput as Parameters<
+									typeof defineTool
+								>[0] extends never
+									? never
+									: any,
+							}
+						: {}),
+					...(normalized.details !== undefined ? { details: normalized.details as any } : {}),
+					...(normalized.isError ? { isError: true } : {}),
+				};
+			},
+		});
+	}
+	static #configuredFacet(facet: AgentFacet, routes: Map<ConversationId, DurableAdapter>) {
+		const name = profileFacetName(facet.id);
+		const status = facet.status();
+		if (status.phase !== "ready") return defineExtension({ name });
+		const source = agentFacetSource(facet);
+		const { definition } = source;
+		return defineExtension({
+			name,
+			...(definition.namespace
+				? {
+						namespace: {
+							name: definition.namespace,
+							description: definition.instructions || definition.id,
+						},
+					}
+				: {}),
+			tools: definition.tools.map((tool) =>
+				DurableAdapter.#registeredTool(
+					{
+						...tool,
+						execute(args, signal, scope) {
+							source.check(status.generation);
+							return tool.execute(args, signal, scope);
+						},
+					},
+					routes,
+				),
+			),
+			sections: definition.instructions
+				? [section("facet-" + definition.id, () => definition.instructions, { tag: false })]
+				: [],
+		});
+	}
 	static #extension(
 		options: HostOptions,
 		routes: Map<ConversationId, DurableAdapter>,
 		profile: string,
 		facets: readonly AgentFacet[],
+		name = profileExtensionName(profile),
 	) {
 		const active = facets
-			.filter((facet) => facet.profiles.includes(profile) && facet.status().phase === "ready")
+			.filter(
+				(facet) =>
+					facet.profiles.includes(profile) &&
+					facet.status().phase === "ready" &&
+					(agentFacetSource(facet).definition.defaultAdmission ?? "enabled") === "enabled",
+			)
 			.map((facet) => {
 				const source = agentFacetSource(facet),
 					generation = facet.status().generation;
 				return { definition: source.definition, check: () => source.check(generation) };
 			});
+		const hasDeferredTools =
+			(options.tools ?? []).some((t) => t.deferred === true) ||
+			facets.some(
+				(f) =>
+					f.profiles.includes(profile) &&
+					agentFacetSource(f).definition.tools.some((t) => t.deferred === true),
+			);
+		const toolSearchRegistration = hasDeferredTools
+			? [
+					defineTool({
+						name: "tool_search",
+						description: "Search and load deferred tools admitted for this conversation.",
+						parameters: {
+							type: "object",
+							properties: {
+								query: {
+									type: "string",
+									description: "Keywords matching deferred tool names or descriptions",
+								},
+								limit: { type: "integer", minimum: 1, maximum: 16 },
+							},
+							required: ["query"],
+							additionalProperties: false,
+						} as Schema,
+						replay: "safe",
+						callers: ["model"],
+						execute: async (rawArgs, api) => {
+							const adapter = routes.get(api.conversationId);
+							if (!adapter || adapter.#disposed) throw new Error("Conversation authority is not bound");
+							const args = rawArgs as { query?: unknown; limit?: unknown };
+							const query = typeof args.query === "string" ? args.query : "";
+							const limit = typeof args.limit === "number" ? args.limit : 16;
+							return adapter.#executeToolSearch(api.conversationId, query, limit);
+						},
+					}),
+				]
+			: [];
 		const contributedTools = active.flatMap(({ definition, check }) =>
 			definition.tools.map((tool): NonNullable<HostOptions["tools"]>[number] => ({
 				...tool,
@@ -4004,7 +6004,7 @@ export class DurableAdapter {
 		};
 		const nativeTools = (options.execution?.tools ?? []).map((name) => {
 			const tool = factories[name]();
-			return defineTool<TSchema>({
+			return defineTool<Schema>({
 				...tool,
 				execute: async (args, api, context) => {
 					const adapter = resolveAdapter(api.conversationId);
@@ -4022,23 +6022,12 @@ export class DurableAdapter {
 			});
 		});
 		return defineExtension({
-			name: profile === "default" ? "pakka-core-extension" : "pakka-profile-" + profile,
+			name,
 			tools: [
+				...toolSearchRegistration,
 				...nativeTools,
 				...[...(options.tools ?? []), ...contributedTools].map((tool) =>
-					defineTool({
-						name: tool.name,
-						description: tool.description,
-						// SAFETY: bootstrap tool parameters are JSON Schema; Durable validates arguments before execute.
-						parameters: tool.parameters as unknown as TSchema,
-						execute: async (args, api, context) => {
-							const adapter = resolveAdapter(api.conversationId);
-							const result = await adapter.#invokeExecutionTool(api, context, (invocation) =>
-								tool.execute(args as Record<string, unknown>, context.abortSignal, invocation),
-							);
-							return { output: [{ type: "text", text: result }] };
-						},
-					}),
+					DurableAdapter.#registeredTool(tool, routes),
 				),
 			],
 			sections: [
@@ -4055,94 +6044,28 @@ export class DurableAdapter {
 						let adapter: DurableAdapter | undefined;
 						try {
 							adapter = resolveAdapter(api.conversationId);
-							try {
-								await adapter.#execution();
-							} catch {
-								return { block: "Execution environment unavailable" };
-							}
-							await adapter.refreshCache(true);
-							const permitted = await adapter.#control.project(context.abortSignal);
-							permitted.check();
-							if ("block" in permitted) return { block: permitted.block };
-							const checks: (() => void)[] = [permitted.check, ...active.map((source) => source.check)];
-							const sections: Record<string, string> = {};
-							let chars = 0;
-							for (const source of adapter.#managed?.contextSources ?? []) {
-								if (!source.profiles.includes(profile)) continue;
-								const target = Object.values(adapter.#managedReady().state.resources).find(
-									(ref) => ref.conversationId === String(api.conversationId),
-								);
-								if (!target) throw new Error("Context Conversation is unavailable");
-								const ref = copy(target),
-									cwd = adapter.#options.cwd,
-									currentAdapter = adapter;
-								const check = () => {
-									currentAdapter.#validateReference(ref);
-									if (currentAdapter.#options.cwd !== cwd) throw new Error("Context directory changed");
-									if (context.abortSignal?.aborted) throw new Error("Context preparation aborted");
-								};
-								check();
-								let result: unknown;
-								try {
-									result = await source.render(
-										Object.freeze({ target: ref, cwd, signal: context.abortSignal }),
-									);
-								} catch {
-									throw new Error("Context source unavailable");
-								}
-								if (!result || typeof result !== "object" || Array.isArray(result))
-									throw new Error("Invalid context source result");
-								const value = result as Record<string, unknown>;
-								if (
-									Object.keys(value).some((key) => !["text", "check"].includes(key)) ||
-									typeof value.check !== "function" ||
-									(value.text !== null &&
-										(typeof value.text !== "string" || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value.text)))
-								)
-									throw new Error("Invalid bounded context source result");
-								const sourceCheck = value.check;
-								const live = () => {
-									check();
-									let checked: unknown;
-									try {
-										checked = sourceCheck();
-									} catch {
-										throw new Error("Context validity unavailable");
-									}
-									if (checked !== undefined) {
-										// Consume a rejected async guard while refusing dispatch; a void callback is not an awaitable permission.
-										void Promise.resolve(checked).catch(() => {});
-										throw new Error("Context validity check must finish synchronously");
-									}
-								};
-								live();
-								checks.push(live);
-								if (typeof value.text === "string") {
-									chars += value.text.length;
-									if (chars > 65536) throw new Error("Context contribution capacity exhausted");
-									sections["pakka.context." + source.id] = value.text;
-								}
-							}
-							const check = () => {
-								for (const current of checks) current();
-							};
-							check();
-							if (!(await adapter.#reserveAttempt("primary")))
-								return { block: "Session primary attempt budget exhausted" };
-							check();
-							const messages = clean<Message[]>(permitted.messages);
-							if (Object.keys(sections).length)
-								messages.push({ role: "system", content: "", sections, timestamp: Date.now() });
-							return { messages, check };
+							return await adapter.#preparePrimary(
+								api.taskId,
+								profile,
+								context.abortSignal,
+								active.map((f) => f.check),
+							);
 						} catch (error) {
-							const failure = error instanceof Error ? error : new Error(String(error));
-							if (!(failure instanceof LifecycleTransitionRevoked) && !(failure instanceof AgentFacetRevoked))
-								adapter?.markFailed(failure);
-							return { block: failure.message };
+							adapter?.markFailed(error instanceof Error ? error : new Error("Primary attempt unavailable"));
+							return { block: "Primary request unavailable" };
 						}
+					},
+					beforeProviderRequest: async ({ payload, model }, api) => {
+						const adapter = routes.get(api.conversationId);
+						if (adapter) {
+							const gate = adapter.#primaryGate;
+							if (gate?.taskId === api.taskId) return { payload: await gate.gate.payload(payload, model) };
+						}
+						return undefined;
 					},
 					afterResponse: async (message, api) => {
 						const adapter = routes.get(api.conversationId);
+						if (adapter && adapter.#primaryGate?.taskId === api.taskId) adapter.#primaryGate = undefined;
 						if (message.stopReason === "error" && adapter)
 							adapter.#notify({
 								type: "generation_error",
@@ -4169,6 +6092,95 @@ export class DurableAdapter {
 			throw new Error("Runtime is " + (managed?.failure ?? "closed/unmanaged"));
 		return managed;
 	}
+	async #mountContext(
+		profile: string,
+		signal?: AbortSignal,
+		refresh?: {
+			sources: readonly RuntimeContextSource[];
+			check: () => void;
+		},
+	) {
+		const sources =
+			refresh?.sources ?? this.#managed?.contextSources.filter((source) => source.profiles.includes(profile));
+		if (!sources?.length) return;
+		const id = this.#conversation.id;
+		const target = Object.values(this.#managedReady().state.resources).find(
+			(ref) => ref.conversationId === String(id),
+		);
+		if (!target || target.profile !== profile)
+			throw new RequestPreparationBlockedError("Context Conversation unavailable");
+		const ref = copy(target),
+			cwd = this.#options.cwd;
+		const guard = () => {
+			this.#validateReference(ref);
+			if (this.#disposed || this.#options.cwd !== cwd || signal?.aborted)
+				throw new RequestPreparationBlockedError("Context scope changed");
+			refresh?.check();
+		};
+		// Acquire the slot synchronously, including when a refresh selects just one source.
+		const skills = this.#selectedSkills;
+		return this.#contextSlots.mount(
+			sources,
+			Object.freeze({
+				target: ref,
+				cwd,
+				signal,
+				...(skills !== undefined ? { skills: copy(skills) } : {}),
+			}),
+			guard,
+		);
+	}
+
+	async #refreshContextSources(
+		raw: ConversationRef,
+		options: ContextRefreshOptions,
+	): Promise<ContextRefreshResult> {
+		const ref = copy(raw);
+		const { check, scope, eager = false, signal } = options;
+		const local = currentTool.getStore();
+		const authorize = () => {
+			runSyncContextCheck(() => this.#validateReference(ref), check);
+			if (
+				signal?.aborted ||
+				this.#disposed ||
+				this.#failedReason ||
+				this.#closingObservations ||
+				(local && local !== scope)
+			)
+				throw new MutationDenied("Context refresh scope unavailable");
+			if (scope !== undefined) {
+				this.#control.checkInvocation(scope);
+				if (hash(invocationFor(scope).target) !== hash(ref))
+					throw new MutationDenied("Foreign tool invocation");
+			}
+		};
+		authorize();
+		const approved = this.#managedReady().contextSources.filter(
+			(source) => source.refresh === "explicit" && source.profiles.includes(ref.profile),
+		);
+		const ids = options.sourceIds ?? approved.map((source) => source.id);
+		if (!Array.isArray(ids) || typeof eager !== "boolean" || new Set(ids).size !== ids.length)
+			throw new MutationDenied("Invalid context refresh selection");
+		const sources = approved.filter((source) => ids.includes(source.id));
+		if (sources.length !== ids.length) throw new MutationDenied("Unknown or non-explicit context source");
+		authorize();
+		this.#contextSlots.invalidate(sources);
+		try {
+			const mounted = eager
+				? await this.#mountContext(ref.profile, signal, { sources, check: authorize })
+				: undefined;
+			mounted?.check();
+			authorize();
+			return copy({
+				status: "refreshed" as const,
+				sourceIds: sources.map((source) => source.id),
+				slots: mounted?.slots ?? [],
+			});
+		} catch {
+			return Object.freeze({ status: "failed", reason: "unavailable" });
+		}
+	}
+
 	#validateReference(ref: ConversationRef): void {
 		const managed = this.#managedReady();
 		const current = managed.state.resources[ref.key];
@@ -4184,6 +6196,11 @@ export class DurableAdapter {
 		);
 		if (!conversation) throw new Error("Managed Conversation is missing");
 		const agent = await conversation.agent(BACKGROUND_CONTEXT);
+		const directory = await this.#harness.snapshot(
+			ConversationDirectoryDoc,
+			conversationId(ref.conversationId),
+			BACKGROUND_CONTEXT,
+		);
 		this.#validateReference(ref);
 		if (
 			!profile.models &&
@@ -4201,7 +6218,7 @@ export class DurableAdapter {
 			...profile,
 			model: selected,
 			thinkingLevel: agent.thinkingLevel,
-			cwd: approvedDirectory(agent.cwd, managed.cwdRoots),
+			cwd: approvedDirectory(agent.cwd, directory?.cwd === agent.cwd ? undefined : managed.selectionRoots),
 		};
 	}
 	async #budgetRead<T>(check: () => void, read: () => Promise<T>): Promise<T> {
@@ -4349,8 +6366,260 @@ export class DurableAdapter {
 			return { items, ...(version > 0 ? { nextBeforeVersion: version + 1 } : {}) };
 		});
 	}
+	async #primaryProof(
+		tx: Tx,
+		ref: ConversationRef,
+		query: PrimaryWorkQuery,
+		route: DurableAdapter | undefined,
+	) {
+		const id = conversationId(ref.conversationId);
+		const latest = (await tx.doc(PrimaryIndexDoc, primaryKey(id, "latest"), null)).workId;
+		const find = async (kind: "continuation" | "receipt", value: string) =>
+			(await tx.doc(PrimaryIndexDoc, primaryKey(id, kind, value), null)).workId;
+		const workId =
+			query.workId ??
+			(query.continuationId
+				? await find("continuation", query.continuationId)
+				: query.receiptId
+					? await find("receipt", query.receiptId)
+					: latest);
+		if (!workId) return null;
+		const doc = (await tx.doc(PrimaryWorkDoc, workId, null)).value;
+		if (!doc || doc.workId !== workId) return null;
+		const work = storedJson<WorkRecord>(doc);
+		const { inputs, toolGroups, attempts } = work;
+		if (
+			(query.receiptId && !inputs.some((i) => i.receiptId === query.receiptId)) ||
+			(query.continuationId && !work.continuations.some((c) => c.continuationId === query.continuationId))
+		)
+			return null;
+		const original = await tx.submission(Number(inputs[0]!.submissionId) as SubmissionId);
+		if (
+			!original ||
+			original.conversationId !== id ||
+			original.type !== "input" ||
+			String(original.entry) !== work.first
+		)
+			return null;
+		const state = await tx.doc(RuntimeDoc);
+		if (hash(state.resources[ref.key]) !== hash(ref)) throw new MutationDenied("Stale work target");
+		const live = await tx.doc(LiveDoc, id);
+		const pending = (await tx.doc(InboxDoc, id)).items.length;
+		const leaf = await tx.latestEntryId(id);
+		const continuations: PrimaryWork["continuations"][number][] = [];
+		for (const c of work.continuations) {
+			const sub = await tx.submission(Number(c.submissionId) as SubmissionId);
+			continuations.push({
+				continuationId: c.continuationId,
+				cut: c.cut,
+				status: sub?.type === "continue" && sub.conversationId === id ? sub.status : "unknown",
+			});
+		}
+		const last = attempts.at(-1);
+		const unknown = attempts.some(unresolved);
+		let reason: PrimaryWork["eligibility"]["reason"] = "settled";
+		let status: PrimaryWork["eligibility"]["status"] = "denied";
+		if (unknown) reason = "unresolved";
+		else if (pending) reason = "queue";
+		else if (live.run || (route && route.#run)) reason = "active";
+		else if (latest !== workId) reason = "stale";
+		else if (last?.status === "response" && (continuations.at(-1)?.status ?? original.status) === "done")
+			reason = "settled";
+		else if (!last || !route || route.#disposed || route.#failedReason) reason = "unavailable";
+		else if (!work.managed || !toolGroups.every((g) => g.complete)) reason = "incomplete";
+		else if (
+			last &&
+			live.runFailure &&
+			String(live.runFailure.taskId) === last.taskId &&
+			isDeepStrictEqual(live.runFailure.inputs.map(String), work.runInputs) &&
+			original.status === "unanswered"
+		) {
+			reason = "stale";
+			const blocked =
+				last.status === "local-refusal" && live.runFailure.reason === "blocked" && String(leaf) === work.leaf;
+			const terminal =
+				live.runFailure.reason === "model_error" &&
+				String(live.runFailure.first) === work.first &&
+				leaf &&
+				(await primaryErrorTail(tx, id, work, last, leaf));
+			if (blocked || terminal) {
+				// A failed reduced-output setup cannot erase the earlier refusal and
+				// grant a new attempt with the original, oversized output settings.
+				const holds = primaryHolds(work);
+				if (!Object.keys(holds).length) {
+					reason = "local-refusal";
+					status = "continue";
+				} else {
+					reason = "unavailable";
+					try {
+						const current = route.#primaryRoute();
+						if (!Object.hasOwn(holds, current.route)) {
+							reason = "route-changed";
+							status = "continue";
+						} else if (current.policy.encoding && holds[current.route]) {
+							reason = "input-limit";
+							status = "cut";
+						}
+					} catch {
+						/* Preserve the earlier rejection when the route is unavailable. */
+					}
+				}
+			}
+		} else if (String(leaf) !== work.leaf) reason = "stale";
+		let source: string | null = null;
+		if (status !== "denied" && route) {
+			try {
+				const current = route.#primaryRoute();
+				current.check();
+				source = hash([current.route, current.policy, current.generation ?? null]);
+			} catch {
+				reason = "unavailable";
+				status = "denied";
+			}
+		}
+		const eligibility = { status, reason };
+		const revision = hash([ref, work, leaf ?? null, continuations, eligibility, source]);
+		const result: PrimaryWork = {
+			workId,
+			revision,
+			inputs,
+			toolGroups,
+			attempts,
+			continuations,
+			eligibility,
+			unresolved: unknown,
+		};
+		return { result, work };
+	}
+	#workGuard(ref: ConversationRef, check: () => void) {
+		return () => runSyncContextCheck(() => this.#validateReference(ref), check);
+	}
+	async #primaryWork(ref: ConversationRef, query: PrimaryWorkQuery, check: () => void) {
+		ref = copy(ref);
+		query = copy(query);
+		const guard = this.#workGuard(ref, check);
+		guard();
+		if (
+			!query ||
+			Object.keys(query).some((k) => !["receiptId", "workId", "continuationId"].includes(k)) ||
+			!Object.values(query).every(validKey)
+		)
+			throw Error("Invalid work query");
+		const route = this.#routes.get(conversationId(ref.conversationId));
+		// Even an absent receipt is read-only: tx.doc can initialize absent documents. Abort the read transaction even
+		// on success, so a negative lookup never allocates an index or wakes a run.
+		const completed = new MutationDenied("Read-only primary proof");
+		let result: PrimaryWork | null = null;
+		try {
+			await this.#harness.commit(async (tx) => {
+				const proof = await this.#primaryProof(tx, ref, query, route);
+				result = proof ? copy(proof.result) : null;
+				throw completed;
+			}, BACKGROUND_CONTEXT);
+		} catch (error) {
+			if (error !== completed) throw error;
+		}
+		guard();
+		return result;
+	}
+	async #continuePrimary(
+		ref: ConversationRef,
+		input: PrimaryContinuation,
+		check: () => void,
+	): Promise<PrimaryWork> {
+		ref = copy(ref);
+		input = copy(input);
+		const guard = this.#workGuard(ref, check);
+		guard();
+		if (
+			!input ||
+			!validKey(input.continuationId) ||
+			!validKey(input.workId) ||
+			!validKey(input.revision) ||
+			typeof input.principal !== "string" ||
+			!input.principal.trim() ||
+			input.principal.length > 256 ||
+			(input.cut !== undefined && input.cut !== true) ||
+			Object.keys(input).some(
+				(key) => !["workId", "continuationId", "principal", "cut", "revision"].includes(key),
+			)
+		)
+			throw Error("Invalid continuation");
+		const id = conversationId(ref.conversationId);
+		const route = this.#routes.get(id);
+		if (!route || route.#disposed || route.#failedReason) throw Error("Conversation not attached");
+		const source = route.#primaryRoute();
+		const current = () => {
+			guard();
+			source.check();
+		};
+		const { continuationId, workId, principal, revision } = input;
+		let owner = false;
+		const key = primaryKey(id, "continuation", continuationId);
+		try {
+			await this.#persist(async (tx) => {
+				checkAuthority(current);
+				const proof = await this.#primaryProof(tx, ref, { workId }, route);
+				if (!proof) throw new MutationDenied("Missing primary work");
+				const { result } = proof;
+				const index = await tx.doc(PrimaryIndexDoc, key, null);
+				if (index.workId) {
+					if (
+						index.workId !== workId ||
+						!proof.work.continuations.some(
+							(c) =>
+								c.continuationId === continuationId &&
+								c.principal === principal &&
+								c.revision === revision &&
+								c.cut === !!input.cut,
+						)
+					)
+						throw new MutationDenied("Continuation identity conflict");
+					return;
+				}
+				if (result.eligibility.status !== (input.cut ? "cut" : "continue") || result.revision !== revision)
+					throw new MutationDenied("Continuation unavailable");
+				const record = (await tx.doc(PrimaryWorkDoc, workId, null)).value!;
+				checkAuthority(current);
+				owner = true;
+				route.#continuationGuards.set(continuationId, current);
+				const submission = await route.#conversation.admit(tx, {
+					type: "continue",
+					requestId: "pakka.primary." + continuationId,
+				});
+				const holds = primaryHolds(proof.work);
+				const target = input.cut ? (holds[source.route] ?? null) : null;
+				if (input.cut ? !target : Object.hasOwn(holds, source.route))
+					throw new MutationDenied("Rejection constraint changed");
+				record.holds = holds;
+				delete record.hold;
+				record.continuations.push({
+					continuationId,
+					submissionId: String(submission),
+					principal,
+					revision,
+					cut: !!input.cut,
+					target,
+					...(input.cut ? { cutRoute: source.route } : {}),
+				});
+				index.workId = workId;
+				checkAuthority(current);
+			});
+		} catch (error) {
+			if (owner && route.#continuationGuards.get(continuationId) === current)
+				route.#continuationGuards.delete(continuationId);
+			throw error;
+		}
+		guard();
+		const result = await this.#primaryWork(ref, { workId, continuationId }, check);
+		if (!result) throw Error("Continuation result unavailable");
+		return result;
+	}
+
 	#managedPort(): ManagedAdapterPort {
 		return Object.freeze({
+			primaryWork: this.#primaryWork.bind(this),
+			continuePrimary: this.#continuePrimary.bind(this),
 			budgetPolicy: (check: () => void) => this.#budgetPolicy(check),
 			changeBudget: (input: RuntimeBudgetChange, check: () => void) => this.#changeBudget(input, check),
 			budgetReceipt: (identity: Pick<RuntimeBudgetChange, "actorId" | "requestId">, check: () => void) =>
@@ -4380,11 +6649,23 @@ export class DurableAdapter {
 						cwd: resolve(profile.cwd),
 					})),
 				),
+			modelCatalogReadiness: () => {
+				this.#managedReady();
+				return this.#modelCatalogReadiness();
+			},
+			prepareModels: async () => {
+				this.#managedReady();
+				const readiness = await this.#prepareModels();
+				this.#managedReady();
+				return readiness;
+			},
 			modelAllowed: (selection: string) => {
 				this.#managedReady();
 				return this.#approvedModel(selection);
 			},
 			modelChoices: async () => {
+				this.#managedReady();
+				await this.#prepareModels();
 				this.#managedReady();
 				const source = primaryModels(this.#options, this.#rawModels);
 				const available = new Set((await source.getAvailable()).map(modelKey));
@@ -4416,6 +6697,50 @@ export class DurableAdapter {
 					...(options.models ? { thinkingLevel: options.thinkingLevel } : {}),
 				});
 			},
+			composedProfile: async (ref: ConversationRef, check: () => void) => {
+				checkAuthority(check);
+				const options = await this.#conversationOptions(ref);
+				const id = conversationId(ref.conversationId);
+				const conversation = await this.#harness.conversation(id, BACKGROUND_CONTEXT);
+				if (!conversation) throw new MutationDenied("Conversation is unavailable");
+				const agent = await conversation.agent(BACKGROUND_CONTEXT);
+				const saved =
+					(await this.#harness.snapshot(ComposedProfileDoc, id, BACKGROUND_CONTEXT))?.saved ?? null;
+				const managed = this.#managedReady();
+				const skills = [
+					...new Set(
+						(
+							await Promise.all(
+								managed.contextSources
+									.filter((source) => source.profiles.includes(ref.profile) && source.skillIds)
+									.map((source) => source.skillIds!(options.cwd)),
+							)
+						).flat(),
+					),
+				]
+					.sort()
+					.slice(0, 64);
+				const plugins = managed.agentFacets
+					.filter((facet) => facet.profiles.includes(ref.profile))
+					.map((facet) => ({ id: facet.id, available: facet.status().phase === "ready" }));
+				this.#validateReference(ref);
+				checkAuthority(check);
+				return copy({
+					saved,
+					skills,
+					plugins,
+					effective: {
+						model: options.model,
+						cwd: options.cwd,
+						thinkingLevel: options.thinkingLevel ?? null,
+						instructions: agent.instructions ?? "",
+						plugins: plugins
+							.filter(({ id, available }) => available && (saved?.values.plugins?.includes(id) ?? true))
+							.map(({ id }) => id),
+						skills: skills.filter((id) => saved?.values.skills?.includes(id) ?? true),
+					},
+				});
+			},
 			directoryRoots: (ids?: readonly string[]) => {
 				const managed = this.#managedReady();
 				return copy(
@@ -4425,12 +6750,26 @@ export class DurableAdapter {
 								...new Set(
 									[...managed.profiles]
 										.filter(([id]) => !ids || ids.includes(id))
-										.map(([, profile]) => approvedDirectory(profile.cwd)),
+										.map(([, profile]) => approvedDirectory(profile.cwd, undefined, realpathSync)),
 								),
 							],
 				);
 			},
 			validateReference: (ref: ConversationRef) => this.#validateReference(ref),
+			directorySelectionRoots: (ids?: readonly string[]) => {
+				const managed = this.#managedReady();
+				return copy(
+					managed.explicitCwdRoots
+						? managed.selectionRoots
+						: [
+								...new Set(
+									[...managed.profileSelectionRoots]
+										.filter(([id]) => !ids || ids.includes(id))
+										.map(([, root]) => root),
+								),
+							],
+				);
+			},
 			catalog: (options: CatalogOptions) => this.#catalog(options),
 			store: (options: RuntimeStoreOptions) => this.#store(options),
 			records: (options: RuntimeRecordsOptions) => this.#records(options),
@@ -4442,12 +6781,55 @@ export class DurableAdapter {
 			jobs: (options: RuntimeJobOptions) => this.#jobs(options),
 			readConversation: (ref: ConversationRef, check: () => void, options?: ConversationReadOptions) =>
 				this.#readConversation(ref, check, options),
+			refreshContextSources: async (ref: ConversationRef, options: ContextRefreshOptions) => {
+				const target = copy(ref);
+				this.#validateReference(target);
+				const route = this.#routes.get(conversationId(target.conversationId));
+				if (!route || route.#disposed) throw new MutationDenied("Conversation is not bound");
+				return route.#refreshContextSources(target, options);
+			},
+			closeObservations: () => {
+				this.#closingObservations = true;
+				for (const route of this.#routes.values()) {
+					route.#closingObservations = true;
+					route.#feed.close();
+					route.#contextSlots.clear();
+				}
+			},
+			observeConversation: (raw: ConversationRef, options: ObservationOptions) => {
+				const ref = copy(raw);
+				const route = this.#routes.get(conversationId(ref.conversationId));
+				if (!route) throw new MutationDenied("Observation unavailable");
+				const check = options.check;
+				const authorize = () =>
+					runSyncContextCheck(() => {
+						this.#validateReference(ref);
+						if (this.#closingObservations || route.#disposed || route.#failedReason)
+							throw new MutationDenied("Observation closed");
+					}, check);
+				return route.#feed.open(
+					{ ...options, check: authorize },
+					() => this.#previewVersion + route.#liveVersion,
+				);
+			},
 			observationRevision: (ref: ConversationRef, check: () => void) => {
 				checkAuthority(() => {
 					this.#validateReference(ref);
 					check();
 				});
-				return this.#previewVersion;
+				const route = this.#routes.get(conversationId(ref.conversationId));
+				return this.#previewVersion + (route ? route.#liveVersion : 0);
+			},
+			prepareHistory: async (rawRef: ConversationRef, check: () => void) => {
+				const ref = copy(rawRef);
+				const authorize = this.#workGuard(ref, check);
+				authorize();
+				const route = this.#routes.get(conversationId(ref.conversationId));
+				if (!route || route.#disposed) throw new MutationDenied("Historical frame is not bound");
+				await route.refreshCache(true);
+				authorize();
+				if (route.#disposed || route.#cacheStale || route.#failedReason || !route.#executionCacheLoaded)
+					throw new MutationDenied("Historical frame unavailable");
 			},
 			prepareExecution: async (ref: ConversationRef, check: () => void) => {
 				const authorize = () =>
@@ -4458,6 +6840,7 @@ export class DurableAdapter {
 				authorize();
 				const route = this.#routes.get(conversationId(ref.conversationId));
 				if (!route || route.#disposed) throw new MutationDenied("Conversation execution frame is not bound");
+				await route.#prepareModels();
 				await route.refreshCache(true);
 				authorize();
 			},
@@ -4536,6 +6919,46 @@ export class DurableAdapter {
 				await adapter.refreshCache();
 				return adapter;
 			},
+			admitFacet: async (
+				ref: ConversationRef,
+				opts: { readonly facetId: string; readonly admitted: boolean },
+				check: () => void,
+			): Promise<ConversationRef> => {
+				checkAuthority(check);
+				this.#managedReady();
+				this.#validateReference(ref);
+				const managed = this.#managed!;
+				const facet = managed.agentFacets.find(
+					(f) => f.id === opts.facetId && f.profiles.includes(ref.profile),
+				);
+				if (!facet) throw new ConfigurationChangeRefusedError("Unapproved AgentFacet for profile");
+				if (opts.admitted && facet.status().phase !== "ready")
+					throw new ConfigurationChangeRefusedError("AgentFacet is not published by host");
+				const to = conversationId(ref.conversationId);
+				const registry = this.#registry!.snapshot();
+				const profile = managed.profiles.get(ref.profile)!;
+				await this.#persist(async (tx) => {
+					checkAuthority(check);
+					const admission = await tx.doc(ConversationAdmissionDoc, to);
+					admission.epoch += 1;
+					admission.admittedFacets = [
+						...updateAdmittedFacets(admission.admittedFacets, opts.facetId, opts.admitted),
+					];
+					const agent = await tx.doc(AgentDoc, to);
+					const extensionNames = new Set<string>([profileExtensionName(ref.profile)]);
+					if (profile.codemode?.enabled === true) extensionNames.add("codemode");
+					for (const admittedId of admission.admittedFacets) {
+						extensionNames.add(profileFacetName(admittedId));
+					}
+					agent.extensions = [...extensionNames].filter((n) => Boolean(registry.extension(n)));
+					if (!opts.admitted) {
+						const removedTools = agentFacetSource(facet).definition.tools.map((t) => t.name);
+						agent.modelTools = mergeModelToolsAdd(agent.modelTools, [], removedTools);
+					}
+				});
+				// Incarnation remains stable across session-level opt-in facet admission!
+				return Object.freeze({ ...ref });
+			},
 			waitForIdle: async () => {
 				this.#managedReady();
 				// This is an explicit progress-enabling command, unlike cold metadata/history reads.
@@ -4546,8 +6969,13 @@ export class DurableAdapter {
 			close: async () => {
 				if (this.#managed!.closed) return;
 				this.#managed!.closed = true;
+				for (const route of this.#routes.values()) route.#contextSlots.clear();
 				for (const unsubscribe of this.#facetSubscriptions.splice(0)) unsubscribe();
 				await this.#harness.close(BACKGROUND_CONTEXT);
+				if (this.#codemodeSandbox) {
+					await this.#codemodeSandbox.close();
+					this.#codemodeSandbox = undefined;
+				}
 				await Promise.all([...this.#routes.values()].map((route) => route.#closeExecution()));
 				await this.#database?.close();
 				this.#managed!.unsubscribe?.();
@@ -4555,6 +6983,90 @@ export class DurableAdapter {
 			},
 		});
 	}
+	async #executeToolSearch(
+		convId: ConversationId,
+		query: string,
+		limit: number,
+	): Promise<{ output: { type: "text"; text: string }[]; isError?: boolean }> {
+		const managed = this.#managed;
+		const profileId =
+			(managed &&
+				Object.values(managed.state.resources).find((r) => r.conversationId === String(convId))?.profile) ??
+			"default";
+		const profileOpts = managed?.profiles.get(profileId) ?? this.#options;
+		const snapshotAdmission = await this.#harness.snapshot(
+			ConversationAdmissionDoc,
+			convId,
+			BACKGROUND_CONTEXT,
+		);
+		const capturedEpoch = snapshotAdmission?.epoch ?? 0;
+		const admittedSet = new Set(snapshotAdmission?.admittedFacets ?? []);
+		const candidates: DeferredToolCandidate[] = [];
+		for (const tool of profileOpts.tools ?? []) {
+			if (tool.deferred === true) {
+				candidates.push({
+					name: tool.name,
+					description: tool.description,
+					facetId: null,
+					isOptInFacet: false,
+					capturedHostGeneration: null,
+				});
+			}
+		}
+		for (const facet of managed?.agentFacets ?? []) {
+			if (!facet.profiles.includes(profileId)) continue;
+			const status = facet.status();
+			if (status.phase !== "ready") continue;
+			const def = agentFacetSource(facet).definition;
+			const isOptIn = (def.defaultAdmission ?? "enabled") === "opt-in";
+			if (isOptIn && !admittedSet.has(def.id)) continue;
+			for (const tool of def.tools) {
+				if (tool.deferred === true) {
+					candidates.push({
+						name: tool.name,
+						description: tool.description,
+						facetId: def.id,
+						isOptInFacet: isOptIn,
+						capturedHostGeneration: status.generation,
+					});
+				}
+			}
+		}
+		const matched = searchDeferredToolCandidates(candidates, query, limit);
+		if (!matched.length) {
+			return { output: [{ type: "text", text: "No matching deferred tools found." }] };
+		}
+		// Atomic end-of-search commit with dual-layer CAS (session epoch + host facet generation).
+		const casResult = await this.#persist(async (tx) => {
+			const liveAdmission = await tx.doc(ConversationAdmissionDoc, convId);
+			const checked = validateDeferredToolAdmissionCas({
+				capturedEpoch,
+				currentEpoch: liveAdmission.epoch,
+				currentAdmittedFacets: new Set(liveAdmission.admittedFacets),
+				candidates: matched,
+				liveHostFacetStatus: (facetId) => managed?.agentFacets.find((f) => f.id === facetId)?.status(),
+			});
+			if (!checked.ok) return checked;
+			const agent = await tx.doc(AgentDoc, convId);
+			agent.modelTools = mergeModelToolsAdd(agent.modelTools, checked.verifiedNames);
+			return checked;
+		});
+		if (!casResult.ok) {
+			return {
+				isError: true,
+				output: [{ type: "text", text: casResult.reason }],
+			};
+		}
+		return {
+			output: [
+				{
+					type: "text",
+					text: `Loaded deferred tools: ${casResult.verifiedNames.join(", ")}`,
+				},
+			],
+		};
+	}
+
 	async #readConversation(
 		rawRef: ConversationRef,
 		check: () => void,
@@ -4582,79 +7094,29 @@ export class DurableAdapter {
 				check();
 			});
 		authorize();
-		const route = this.#routes.get(conversationId(ref.conversationId));
-		if (!route || route.#disposed) throw new MutationDenied("Conversation observation is not bound");
-		const watch = await route.#conversation.watch(BACKGROUND_CONTEXT);
-		let result: ConversationSnapshot;
-		try {
-			const native = watch.value;
-			const end =
-				options.beforeEntryId === undefined
-					? native.entries.length
-					: native.entries.findIndex((entry) => String(entry.id) === options.beforeEntryId);
-			if (end < 0) throw new MutationDenied("Unknown Conversation page boundary");
-			const start = Math.max(0, end - (options.limit ?? 256));
-			const live = native.docs["pi.live"] as LiveState | undefined;
-			const usage = native.docs["pi.usage"] as UsageState | undefined;
-			const total = { ...usageDTO() };
-			for (const item of [...Object.values(usage?.models ?? {}), ...Object.values(usage?.tools ?? {})]) {
-				const value = usageDTO(item);
-				total.input += value.input;
-				total.output += value.output;
-				total.cacheRead += value.cacheRead;
-				total.cacheWrite += value.cacheWrite;
-				total.totalTokens += value.totalTokens;
-				if (value.cost !== null) total.cost = (total.cost ?? 0) + value.cost;
-			}
-			let message = live?.generation?.message
-				? transcriptMessage(live.generation.message as AssistantMessage)
-				: undefined;
-			// Native pending describes an in-flight partial, not a terminal assistant outcome.
-			// Pocket uses the optional terminal reason and exposes in-flight state through live.busy.
-			if (message?.role === "assistant" && message.stopReason === "pending") {
-				const { stopReason: _pending, ...inFlight } = message;
-				message = inFlight;
-			}
-			result = {
-				ref,
-				entries: native.entries.slice(start, end).map((entry) => ({
-					id: String(entry.id),
-					conversationId: ref.conversationId,
-					...(String(entry.conversationId) === ref.conversationId
-						? {}
-						: { sourceConversationId: String(entry.conversationId) }),
-					kind: entry.kind,
-					...(entry.byTaskId === undefined ? {} : { taskId: String(entry.byTaskId) }),
-					messages: (entry.model ?? []).flatMap((item) => {
-						const value = transcriptMessage(item);
-						return value ? [value] : [];
-					}),
-					...(entry.kind === DisplayEntry.kind ? { display: storedJson<DisplayWrite>(entry.data) } : {}),
-				})),
-				entriesTruncated: start > 0,
-				...(start > 0 ? { olderBeforeId: String(native.entries[start]!.id) } : {}),
-				live: {
-					busy: live?.run !== undefined,
-					...(message ? { message } : {}),
-					tools: (live?.tools ?? []).map((tool) => ({
-						callId: tool.callId,
-						name: tool.name,
-						status: tool.status,
-						...(tool.taskId === undefined ? {} : { taskId: String(tool.taskId) }),
-						...(tool.output === undefined ? {} : { output: tool.output }),
-					})),
-				},
-				usage: total,
-			};
-			if (Buffer.byteLength(JSON.stringify(result), "utf8") > 2 * 1024 * 1024)
-				throw new MutationDenied("Conversation observation capacity exceeded");
-			authorize();
-		} finally {
-			await watch.stop();
-		}
-		// Native cleanup yields: recheck after it, with no further await before publication.
+		const page = await this.#previewConversation(ref, check, options, true);
 		authorize();
-		return copy(result);
+		return page;
+	}
+	async #smallTranscriptEntry(ref: ConversationRef, header: EntryHeader, authorize: () => void) {
+		const row = await this.#storage!.entry(conversationId(ref.conversationId), header.id, BACKGROUND_CONTEXT);
+		authorize();
+		if (!row || row.commitSeq !== header.commitSeq) throw new MutationDenied("Entry revision changed");
+		const { entry } = row;
+		return {
+			id: String(entry.id),
+			conversationId: ref.conversationId,
+			...(String(entry.conversationId) === ref.conversationId
+				? {}
+				: { sourceConversationId: String(entry.conversationId) }),
+			kind: entry.kind,
+			...(entry.byTaskId === undefined ? {} : { taskId: String(entry.byTaskId) }),
+			messages: (entry.model ?? []).flatMap((item) => {
+				const value = transcriptMessage(item);
+				return value ? [value] : [];
+			}),
+			...(entry.kind === DisplayEntry.kind ? { display: storedJson<DisplayWrite>(entry.data) } : {}),
+		};
 	}
 	async #indexedEntry(
 		ref: ConversationRef,
@@ -4708,6 +7170,7 @@ export class DurableAdapter {
 		rawRef: ConversationRef,
 		check: () => void,
 		rawOptions: ConversationPreviewOptions = {},
+		transcript = false,
 	): Promise<ConversationSnapshot> {
 		const ref = copy(rawRef),
 			options = copy(rawOptions);
@@ -4725,7 +7188,7 @@ export class DurableAdapter {
 			(options.beforeEntryId !== undefined &&
 				(!/^[1-9]\d*$/.test(options.beforeEntryId) || !Number.isSafeInteger(Number(options.beforeEntryId))))
 		)
-			throw new MutationDenied("Invalid bounded Conversation preview options");
+			throw new MutationDenied("Invalid bounded Conversation preview page options");
 		const authorize = () =>
 			checkAuthority(() => {
 				this.#validateReference(ref);
@@ -4734,8 +7197,8 @@ export class DurableAdapter {
 		authorize();
 		const route = this.#routes.get(conversationId(ref.conversationId));
 		if (!route || route.#disposed) throw new MutationDenied("Conversation observation is not bound");
-		const version = this.#previewVersion;
-		const key = JSON.stringify([ref, options, version]);
+		const version = this.#previewVersion + route.#liveVersion;
+		const key = JSON.stringify([ref, options, version, transcript]);
 		const cached = this.#previewPages.get(key);
 		if (cached) {
 			this.#previewPages.delete(key);
@@ -4757,7 +7220,7 @@ export class DurableAdapter {
 				order: "descending",
 				...(options.beforeEntryId ? { maxEntryId: (Number(options.beforeEntryId) - 1) as EntryId } : {}),
 			},
-			options.limit ?? 64,
+			options.limit ?? (transcript ? 256 : 64),
 			undefined,
 			BACKGROUND_CONTEXT,
 		);
@@ -4767,36 +7230,20 @@ export class DurableAdapter {
 			this.#harness.snapshot(UsageDoc, id, BACKGROUND_CONTEXT),
 		]);
 		authorize();
-		const result: ConversationSnapshot = {
-			ref,
-			entries: [],
-			entriesTruncated: false,
-			...previewState(live, usage),
-		};
-		const entries: ConversationSnapshot["entries"][number][] = [];
-		const maxBytes = options.maxBytes ?? 256 * 1024;
-		let bytes = Buffer.byteLength(JSON.stringify(result), "utf8") + 256;
-		for (const header of headers.items) {
-			const item = await this.#indexedEntry(ref, header, authorize);
-			const size = Buffer.byteLength(JSON.stringify(item.entry), "utf8") + 1;
-			if (bytes + size > maxBytes) {
-				if (!entries.length) throw new MutationDenied("One preview exceeds the selected byte page capacity");
-				break;
-			}
-			entries.push(item.entry);
-			bytes += size;
-		}
-		const older = headers.next !== undefined || entries.length < headers.items.length;
-		const first = entries.at(-1);
+		const maxBytes = transcript ? 2 * 1024 * 1024 : (options.maxBytes ?? 256 * 1024);
+		const state = previewState(live, usage);
+		const envelope = { ref, usage: state.usage, live: fitLivePreview(state.live, Math.floor(maxBytes / 2)) };
 		const page: ConversationSnapshot = {
-			...result,
-			entries: entries.reverse(),
-			entriesTruncated: older,
-			...(older && first ? { olderBeforeId: first.id } : {}),
+			...envelope,
+			...(await previewRows(headers, ref.conversationId, envelope, maxBytes, authorize, async (header) => {
+				if (transcript && header.byteLength <= 32768)
+					return this.#smallTranscriptEntry(ref, header, authorize);
+				const item = await this.#indexedEntry(ref, header, authorize);
+				return item.entry;
+			})),
 		};
 		const measured = Buffer.byteLength(JSON.stringify(page), "utf8");
-		if (measured > maxBytes) throw new MutationDenied("Conversation preview byte capacity exceeded");
-		if (version === this.#previewVersion && measured <= 2 * 1024 * 1024) {
+		if (version === this.#previewVersion + route.#liveVersion && measured <= 2 * 1024 * 1024) {
 			for (; this.#previewPagesBytes + measured > 2 * 1024 * 1024 && this.#previewPages.size; ) {
 				const oldest = this.#previewPages.entries().next().value;
 				if (!oldest) break;
@@ -4988,10 +7435,13 @@ export class DurableAdapter {
 			maxAttempts: options.maxAttempts,
 		});
 		const policy = (plan: HistoricalPlan) => {
-			const selected = this.#options.inference?.policies.find((p) => p.strategyId === plan.strategyId);
+			const selected = [
+				...(this.#options.inference?.policies ?? []),
+				...(this.#options.inference?.configured?.policies ?? []),
+			].find((p) => p.strategyId === plan.strategyId);
 			if (
 				!selected ||
-				!selected.modelKeys.includes(plan.request.modelKey) ||
+				(selected.modelKeys !== null && !selected.modelKeys.includes(plan.request.modelKey)) ||
 				plan.maxCalls > selected.maxJobCalls ||
 				!plan.request.outputTool
 			)
@@ -5024,7 +7474,7 @@ export class DurableAdapter {
 				},
 				run: async (plan, callbacks, validateCall, signal) => {
 					const approved = policy(plan),
-						definition = this.#inferenceModels.get(plan.request.modelKey);
+						definition = this.#inferenceModel(plan.request.modelKey);
 					if (!definition) throw new MutationDenied("Historical model unavailable");
 					const controller = new AbortController(),
 						abort = () => controller.abort(signal?.reason);
@@ -5628,6 +8078,10 @@ export class DurableAdapter {
 			rawOptions.maxPending <= 0
 		)
 			throw new Error("Invalid finite catalog options");
+		if (rawOptions.directoryScope !== undefined && rawOptions.directoryScope !== "host")
+			throw new Error("Invalid catalog directory scope");
+		const directoryRoots =
+			rawOptions.directoryScope === "host" ? undefined : this.#managedReady().selectionRoots;
 		const options = copy({ namespace: rawOptions.namespace, maxPending: rawOptions.maxPending });
 		const seed = { ...options };
 		const optionsMatch = (state: Readonly<CatalogRecord>) => {
@@ -5740,7 +8194,7 @@ export class DurableAdapter {
 				ref.sessionId !== this.#sessionId ||
 				![ref.sessionId, ref.key, ref.incarnation, ref.profile].every(validKey) ||
 				!selection ||
-				!["agent", "profile"].includes(selection.kind)
+				!["agent", "profile", "composed-profile"].includes(selection.kind)
 			)
 				throw new MutationDenied("Invalid original configuration identity");
 			try {
@@ -5748,7 +8202,10 @@ export class DurableAdapter {
 			} catch {
 				throw new MutationDenied("Invalid original Conversation identity");
 			}
-			if (selection.kind === "profile") {
+			if (selection.kind === "composed-profile") {
+				if (Object.keys(selection).sort().join(",") !== "change,kind" || !validProfileWrite(selection.change))
+					throw new MutationDenied("Invalid original composed Profile change");
+			} else if (selection.kind === "profile") {
 				if (Object.keys(selection).sort().join(",") !== "kind,profile" || !validKey(selection.profile))
 					throw new MutationDenied("Invalid original profile selection");
 			} else {
@@ -5783,7 +8240,11 @@ export class DurableAdapter {
 			if (doc.receipt)
 				throw new MutationDenied("Configuration request identity conflict; query the original");
 			doc.namespace = options.namespace;
-			doc.receipt = storedJson<CatalogConfigurationReceipt>({ original, ref, at: Date.now() });
+			doc.receipt = storedJson<JsonRepresentation<CatalogConfigurationReceipt>>({
+				original,
+				ref,
+				at: Date.now(),
+			});
 		};
 		const configurationReceipt = async (raw: CatalogConfigurationRequest, check: () => void) => {
 			this.#managedReady();
@@ -5874,7 +8335,6 @@ export class DurableAdapter {
 					!validKey(original.principal) ||
 					typeof original.text !== "string" ||
 					!original.text.trim() ||
-					original.text.length > 65536 ||
 					!["prompt", "steer", "followUp"].includes(original.mode)
 				)
 					throw new MutationDenied("Invalid original request");
@@ -6035,6 +8495,21 @@ export class DurableAdapter {
 			},
 			enroll: async (rawSpecs: readonly CatalogEnroll[], check: () => void) => {
 				checkAuthority(check);
+				let modelReadiness: "ready" | "unavailable" | undefined;
+				if (
+					Array.isArray(rawSpecs) &&
+					rawSpecs.some(
+						(s) =>
+							s &&
+							(s.configuration?.model !== undefined ||
+								s.configuration?.thinkingLevel !== undefined ||
+								s.inherit !== undefined ||
+								s.fork !== undefined),
+					)
+				) {
+					modelReadiness = await this.#prepareModels();
+					checkAuthority(check);
+				}
 				if (
 					!Array.isArray(rawSpecs) ||
 					rawSpecs.length === 0 ||
@@ -6068,10 +8543,14 @@ export class DurableAdapter {
 							Object.keys(configuration).some((key) => !["model", "cwd", "thinkingLevel"].includes(key))
 						)
 							throw new Error("Invalid initial configuration");
+						if (
+							(configuration.model !== undefined || configuration.thinkingLevel !== undefined) &&
+							(modelReadiness ?? this.#modelCatalogReadiness()) !== "ready"
+						)
+							throw new ModelCatalogUnavailableError();
 						if (configuration.model !== undefined && !this.#approvedModel(configuration.model))
 							throw new Error("Unconfigured initial model");
-						if (configuration.cwd !== undefined)
-							approvedDirectory(configuration.cwd, this.#managedReady().cwdRoots);
+						if (configuration.cwd !== undefined) approvedDirectory(configuration.cwd, directoryRoots);
 						if (
 							configuration.thinkingLevel !== undefined &&
 							!this.#approvedThinking(
@@ -6090,6 +8569,7 @@ export class DurableAdapter {
 						source: s.source ? copy(s.source) : undefined,
 						invocation: s.invocation,
 						fork: s.fork ? copy(s.fork) : undefined,
+						expectedCwd: s.expectedCwd,
 						inherit: s.inherit ? copy(s.inherit) : undefined,
 						configuration,
 					};
@@ -6134,13 +8614,22 @@ export class DurableAdapter {
 									? modelKey({ provider: agent.model.provider, id: agent.model.modelId })
 									: agent.model.modelId
 								: "";
+							if (agent.model && this.#modelCatalogReadiness() !== "ready")
+								throw new ModelCatalogUnavailableError();
 							if (agent.model ? !this.#approvedModel(selection) : !this.#options.models)
 								throw new MutationDenied("Unapproved inherited model");
+							const directory = await tx.doc(
+								ConversationDirectoryDoc,
+								conversationId(inheritedRef.conversationId),
+							);
 							inherited.set(spec.key, {
 								model: agent.model
 									? { provider: agent.model.provider, modelId: agent.model.modelId }
 									: undefined,
-								cwd: approvedDirectory(agent.cwd, this.#managedReady().cwdRoots),
+								cwd: approvedDirectory(
+									agent.cwd,
+									directory.cwd === agent.cwd ? undefined : this.#managedReady().selectionRoots,
+								),
 								thinkingLevel: agent.thinkingLevel,
 							});
 						}
@@ -6198,13 +8687,20 @@ export class DurableAdapter {
 						const extension = this.#registry!.snapshot().extension(
 							spec.profile === "default" ? "pakka-core-extension" : "pakka-profile-" + spec.profile,
 						)!;
+						const selectedCwd =
+							spec.configuration?.cwd === undefined
+								? inherited.get(spec.key)?.cwd
+								: approvedDirectory(spec.configuration.cwd, directoryRoots);
+						const cwd = selectedCwd ?? approvedDirectory(profile.cwd, directoryRoots);
+						if (spec.expectedCwd !== undefined && cwd !== spec.expectedCwd)
+							throw new MutationDenied("Directory changed");
 						await configure(tx, created.id, {
 							model: modelReference(profile, profile.model),
 							extensions: [extension],
 							instructions: profile.systemPrompt,
 							thinkingLevel: profile.thinkingLevel,
-							cwd: profile.cwd,
 							...(inherited.get(spec.key) ?? {}),
+							cwd,
 							...(spec.configuration?.model === undefined
 								? {}
 								: {
@@ -6213,10 +8709,13 @@ export class DurableAdapter {
 							...(spec.configuration?.thinkingLevel === undefined
 								? {}
 								: { thinkingLevel: spec.configuration.thinkingLevel }),
-							...(spec.configuration?.cwd === undefined
-								? {}
-								: { cwd: approvedDirectory(spec.configuration.cwd, this.#managedReady().cwdRoots) }),
 						});
+						if (selectedCwd !== undefined) {
+							const directory = await tx.doc(ConversationDirectoryDoc, created.id);
+							if (approvedDirectory(selectedCwd) !== selectedCwd)
+								throw new MutationDenied("Directory changed");
+							directory.cwd = selectedCwd;
+						}
 						const ref = {
 							key: resourceKey,
 							sessionId: this.#sessionId,
@@ -6243,6 +8742,9 @@ export class DurableAdapter {
 						members.push(member);
 					}
 					checkAuthority(check);
+					for (const { expectedCwd } of specs)
+						if (expectedCwd !== undefined && approvedDirectory(expectedCwd, directoryRoots) !== expectedCwd)
+							throw new MutationDenied("Directory changed");
 					state.version++;
 					return copy(members);
 				});
@@ -6255,6 +8757,7 @@ export class DurableAdapter {
 				raw: ConversationConfigurationChange,
 				check: () => void,
 				request?: CatalogConfigurationIdentity,
+				expectedCwd?: string,
 			) => {
 				let committed = false;
 				try {
@@ -6268,10 +8771,19 @@ export class DurableAdapter {
 						});
 					checkAuthority(check);
 					validateRef(ref);
-					const change = copy(raw),
-						managed = this.#managedReady();
+					const change = copy(raw);
 					const route = this.#routes.get(conversationId(ref.conversationId));
 					if (!route || route.#disposed || route.#failedReason) throw new MutationDenied("Member not ready");
+					if (
+						change &&
+						typeof change === "object" &&
+						!Array.isArray(change) &&
+						(Object.hasOwn(change, "model") || Object.hasOwn(change, "thinkingLevel"))
+					) {
+						const modelReadiness = await route.#prepareModels();
+						checkAuthority(check);
+						if (modelReadiness !== "ready") throw new ModelCatalogUnavailableError();
+					}
 					if (
 						!change ||
 						typeof change !== "object" ||
@@ -6285,7 +8797,7 @@ export class DurableAdapter {
 					)
 						throw new MutationDenied("Unapproved configuration change");
 					const cwd = Object.hasOwn(change, "cwd")
-						? approvedDirectory(change.cwd, managed.cwdRoots)
+						? approvedDirectory(change.cwd, directoryRoots)
 						: undefined;
 					const configured = await this.#persist(async (tx) => {
 						const state = await mutableState(tx, check),
@@ -6301,7 +8813,10 @@ export class DurableAdapter {
 						)
 							throw new MutationDenied("Configure requires active idle member");
 						checkAuthority(check);
-						if (cwd !== undefined && approvedDirectory(cwd, managed.cwdRoots) !== cwd)
+						if (
+							(expectedCwd !== undefined && expectedCwd !== cwd) ||
+							(cwd !== undefined && approvedDirectory(cwd, directoryRoots) !== cwd)
+						)
 							throw new MutationDenied("Directory changed");
 						await configure(tx, to, {
 							...(change.model !== undefined
@@ -6312,6 +8827,7 @@ export class DurableAdapter {
 							...(cwd !== undefined ? { cwd } : {}),
 							...(change.thinkingLevel !== undefined ? { thinkingLevel: change.thinkingLevel } : {}),
 						});
+						if (cwd !== undefined) (await tx.doc(ConversationDirectoryDoc, to)).cwd = cwd;
 						checkAuthority(check);
 						const next = { ...ref, incarnation: randomUUID() };
 						await retainConfiguration(tx, original, next);
@@ -6322,6 +8838,8 @@ export class DurableAdapter {
 						return storedJson<StoredMember>(state.members[found.key]);
 					});
 					committed = true;
+					route.#contextSlots.clear();
+					route.#feed.close();
 					route.#options = {
 						...route.#options,
 						...(change.model !== undefined ? { model: change.model } : {}),
@@ -6337,11 +8855,116 @@ export class DurableAdapter {
 					throw error;
 				}
 			},
+			configureProfile: async (
+				ref: ConversationRef,
+				raw: ConversationProfileWrite,
+				check: () => void,
+				request: CatalogConfigurationIdentity,
+				expectedCwd?: string,
+			) => {
+				let committed = false;
+				try {
+					const original = configurationOriginal({
+						...request,
+						target: ref,
+						selection: { kind: "composed-profile", change: raw },
+					});
+					if (original.selection.kind !== "composed-profile")
+						throw new MutationDenied("Invalid Profile operation");
+					const { values, metadata } = original.selection.change;
+					checkAuthority(check);
+					validateRef(ref);
+					const to = conversationId(ref.conversationId);
+					const route = this.#routes.get(to);
+					if (!route || route.#disposed || route.#failedReason) throw new MutationDenied("Member not ready");
+					const managed = this.#managedReady();
+					const base = managed.profiles.get(ref.profile)!;
+					const model = values.model || base.model;
+					const thinking = values.thinkingLevel;
+					if (model || thinking !== null) {
+						const readiness = await route.#prepareModels();
+						checkAuthority(check);
+						if (readiness !== "ready") throw new ModelCatalogUnavailableError();
+					}
+					if (
+						(model && !this.#approvedModel(model)) ||
+						(thinking !== null && !this.#approvedThinking(model, thinking))
+					)
+						throw new MutationDenied("Profile model or Thinking level is incompatible");
+					const cwd = approvedDirectory(values.cwd ?? base.cwd, directoryRoots);
+					const checkDirectory = () => {
+						if (
+							(expectedCwd !== undefined && expectedCwd !== cwd) ||
+							approvedDirectory(values.cwd ?? base.cwd, directoryRoots) !== cwd
+						)
+							throw new MutationDenied("Directory changed");
+					};
+					const member = await this.#persist(async (tx) => {
+						const state = await mutableState(tx, check),
+							runtime = await tx.doc(RuntimeDoc);
+						const found = requireMember(state, ref);
+						if (
+							found.data.phase !== "active" ||
+							(await tx.doc(LiveDoc, to)).run ||
+							(await tx.doc(InboxDoc, to)).items.length
+						)
+							throw new MutationDenied("Configure requires active idle member");
+						checkAuthority(check);
+						checkDirectory();
+						const registry = this.#registry!.snapshot();
+						const permittedFacets = managed.agentFacets.filter((facet) =>
+							facet.profiles.includes(ref.profile),
+						);
+						const selected = values.plugins;
+						const names =
+							selected === null
+								? [profileExtensionName(ref.profile)]
+								: [
+										profileBaseName(ref.profile),
+										...permittedFacets
+											.filter((facet) => selected.includes(facet.id))
+											.map((facet) => profileFacetName(facet.id)),
+									];
+						await configure(tx, to, {
+							model: modelReference(base, model) ?? null,
+							thinkingLevel: thinking,
+							cwd,
+							instructions: values.instructions,
+							extensions: names.map((name) => registry.extension(name)!),
+						});
+						(await tx.doc(ConversationDirectoryDoc, to)).cwd = cwd;
+						(await tx.doc(ComposedProfileDoc, to)).saved = storedJson<
+							JsonRepresentation<ConversationProfileWrite>
+						>({ values, metadata });
+						const next = { ...ref, incarnation: randomUUID() };
+						await retainConfiguration(tx, original, next);
+						checkAuthority(check);
+						checkDirectory();
+						runtime.resources[ref.key] = next;
+						state.members[found.key]!.ref = next;
+						state.version++;
+						return storedJson<StoredMember>(state.members[found.key]);
+					});
+					committed = true;
+					route.#contextSlots.clear();
+					route.#feed.close();
+					route.#selectedSkills = copy(values.skills);
+					route.#options = { ...route.#options, model, cwd, thinkingLevel: thinking ?? undefined };
+					route.#control.configurationChanged();
+					await route.refreshCache();
+					return member;
+				} catch (error) {
+					if (!committed && error instanceof MutationDenied)
+						throw new ConfigurationChangeRefusedError(error.message);
+					throw error;
+				}
+			},
 			configure: async (
 				ref: ConversationRef,
 				profileId: string,
 				check: () => void,
 				request?: CatalogConfigurationIdentity,
+				expectedCwd?: string,
 			) => {
 				let committed = false;
 				try {
@@ -6376,27 +8999,37 @@ export class DurableAdapter {
 						const extension = this.#registry!.snapshot().extension(
 							profileId === "default" ? "pakka-core-extension" : "pakka-profile-" + profileId,
 						)!;
+						const cwd = approvedDirectory(profile.cwd, directoryRoots);
+						if (expectedCwd !== undefined && expectedCwd !== cwd)
+							throw new MutationDenied("Directory changed");
 						await configure(tx, to, {
 							model: modelReference(profile, profile.model),
 							extensions: [extension],
 							instructions: profile.systemPrompt,
 							thinkingLevel: profile.thinkingLevel,
-							cwd: profile.cwd,
+							cwd,
 						});
+						(await tx.doc(ConversationDirectoryDoc, to)).cwd = null;
+						(await tx.doc(ComposedProfileDoc, to)).saved = null;
 						checkAuthority(check);
 						const next = { ...ref, incarnation: randomUUID(), profile: profileId };
 						await retainConfiguration(tx, original, next);
 						checkAuthority(check);
+						if (expectedCwd !== undefined && approvedDirectory(cwd, directoryRoots) !== cwd)
+							throw new MutationDenied("Directory changed");
 						runtime.resources[ref.key] = next;
 						state.members[found.key]!.ref = next;
 						state.version++;
-						return storedJson<StoredMember>(state.members[found.key]);
+						return { member: storedJson<StoredMember>(state.members[found.key]), cwd };
 					});
 					committed = true;
-					route.#options = profile;
+					route.#contextSlots.clear();
+					route.#feed.close();
+					route.#selectedSkills = undefined;
+					route.#options = { ...profile, cwd: configured.cwd };
 					route.#control.configurationChanged();
 					await route.refreshCache();
-					return configured;
+					return configured.member;
 				} catch (error) {
 					if (!committed && error instanceof MutationDenied)
 						throw new ConfigurationChangeRefusedError(error.message);
@@ -6405,6 +9038,10 @@ export class DurableAdapter {
 			},
 			deliver: async (original: CatalogDeliverySpec, check: () => void) => {
 				checkAuthority(check);
+				if (this.#options.prepareModels) {
+					await this.#prepareModels();
+					checkAuthority(check);
+				}
 				if (
 					!validKey(original.requestId) ||
 					!validKey(original.principal) ||
@@ -6416,7 +9053,6 @@ export class DurableAdapter {
 							!validKey(original.initiator.id))) ||
 					typeof original.text !== "string" ||
 					!original.text.trim() ||
-					original.text.length > 65536 ||
 					!["prompt", "steer", "followUp"].includes(original.mode)
 				)
 					throw new Error("Invalid delivery input");
@@ -6540,7 +9176,9 @@ export class DurableAdapter {
 								{},
 								{ ownership: { kind: "conversation" }, conversationId: to },
 							);
-							live.run = { taskId, inputs: [sub.id] };
+							live.run = { taskId, inputs: [sub.id], turns: 0, first: entry.id };
+							delete live.runFailure;
+							await registerPrimary(tx, to, sub.id, id, entry.id);
 						}
 						checkAuthority(check);
 						const record: StoredDelivery = { id, spec, fingerprint, submissionId, at: Date.now() };
@@ -6669,7 +9307,7 @@ export class DurableAdapter {
 				if (strategy) {
 					const key = hash(strategy.strategyId),
 						spent = state.strategyAttempts[key] ?? 0;
-					if (spent >= strategy.maxCalls) return false;
+					if (strategy.maxCalls > 0 && spent >= strategy.maxCalls) return false;
 					state.strategyAttempts[key] = spent + 1;
 				}
 				state.budget[field]++;
@@ -6686,6 +9324,8 @@ export class DurableAdapter {
 
 	markFailed(err: Error): void {
 		if (this.#disposed) return;
+		this.#feed.close();
+		this.#contextSlots.clear();
 		this.#failedReason = err.message;
 		this.#activeRuns = 0;
 		for (const fn of this.#failListeners) fn();
@@ -6699,68 +9339,92 @@ export class DurableAdapter {
 
 	async #initStream(): Promise<void> {
 		this.#statusUnsubscribe?.();
-		this.#statusUnsubscribe = undefined;
+		this.#liveObservation?.detach();
+		this.#liveObservation = undefined;
 		const epoch = ++this.#statusEpoch;
-		if (this.#stream) {
-			await this.#stream.stop().catch(() => {});
-			this.#stream = undefined;
+		const id = this.#conversation.id;
+		const current = () => !this.#disposed && epoch === this.#statusEpoch;
+		if (this.#managed?.contextSources.length) {
+			const profile = await this.#harness.snapshot(ComposedProfileDoc, id, BACKGROUND_CONTEXT);
+			if (!current()) return;
+			this.#selectedSkills = copy(profile?.saved?.values.skills);
 		}
-		if (this.#lazyObservation) {
-			// Subscribe first, then acquire only pi.live. A later committed live revision wins the seed race.
-			// No watchEvents/viewState mount: those intentionally hydrate the full active transcript.
-			const id = this.#conversation.id;
-			let liveRevision = 0;
-			this.#statusUnsubscribe = this.#harness.subscribeCommits((publication) => {
-				if (this.#disposed || epoch !== this.#statusEpoch) return;
+		// Receipts follow only stored commits; deferred progress never proves a durable write.
+		const commits = this.#harness.observeCommits({
+			advance: (publication) => {
+				if (!current()) return;
 				let changed = false;
 				for (const change of publication.changes) {
-					if (
-						change.type === "document" &&
-						change.conversationId === id &&
-						change.record.kind === "pi.live"
-					) {
-						liveRevision++;
-						const live = change.value as LiveState | null;
-						this.#activeRuns = live?.run === undefined ? 0 : 1;
-					} else if (change.type === "entry" && change.value.conversationId === id) changed = true;
-					else if (change.type === "submission" && change.value.conversationId === id)
+					if (change.type === "entry" && change.value.conversationId === id) {
+						changed = true;
+						if (change.value.kind === "pi.assistant")
+							for (const message of change.value.model ?? [])
+								if (message.role === "assistant") this.#feed.message(message.content, true);
+						this.#feed.emit({ kind: "changed" });
+					} else if (change.type === "submission" && change.value.conversationId === id) {
+						if (
+							change.value.type === "continue" &&
+							change.value.status !== "placed" &&
+							change.value.requestId?.startsWith("pakka.primary.")
+						)
+							this.#continuationGuards.delete(change.value.requestId.slice("pakka.primary.".length));
 						this.#observeSubmission(change.value);
-					else if (
+					} else if (
 						change.type === "task" &&
 						change.value.conversationId === id &&
 						change.value.state.status === "terminal"
 					) {
 						const outcome = change.value.state.outcome;
-						if (outcome.status === "faulted") this.markFailed(new Error(outcome.error.message));
-						else if (outcome.status === "orphaned") this.markFailed(new Error(outcome.reason));
+						if (outcome.status === "faulted" || outcome.status === "orphaned") {
+							const reason = outcome.status === "faulted" ? outcome.error.message : outcome.reason;
+							const taskKey = String(change.value.id);
+							const taskEffect = this.#taskExecutionEffects.get(taskKey);
+							this.#taskExecutionEffects.delete(taskKey);
+							const isKnownTaskKind =
+								change.value.kind === ToolTask.definition.name ||
+								change.value.kind === GenerationTask.definition.name;
+							const hasUnconfirmedOrMutatingSideEffect =
+								this.#unconfirmedExecutionEffects ||
+								Boolean(taskEffect?.unconfirmed) ||
+								(change.value.kind === ToolTask.definition.name && Boolean(taskEffect?.mutated)) ||
+								!isKnownTaskKind;
+							if (hasUnconfirmedOrMutatingSideEffect) {
+								this.markFailed(new Error(reason));
+							}
+						}
 					}
 				}
 				if (changed) this.#notify({ type: "changed" });
-			});
-			const revision = liveRevision;
-			const live = await this.#harness.snapshot(LiveDoc, id, BACKGROUND_CONTEXT);
-			if (epoch === this.#statusEpoch && liveRevision === revision)
-				this.#activeRuns = live?.run === undefined ? 0 : 1;
+			},
+			end: () => {},
+		});
+		this.#statusUnsubscribe = () => commits.detach();
+		// Observe pi.live without hydrating a cold Conversation's transcript.
+		let advanced = false;
+		const live = await this.#harness.observeDoc(
+			LiveDoc,
+			id,
+			{
+				advance: (call) => {
+					if (!current() || call.kind !== "value") return;
+					advanced = true;
+					this.#liveVersion++;
+					const state = call.value;
+					if (state.generation?.message) this.#feed.message(state.generation.message.content, false);
+					this.#feed.progress([...(state.tools ?? []), ...(state.nestedTools ?? [])]);
+					this.#feed.emit({ kind: "changed" });
+					this.#activeRuns = call.retired || call.value.run === undefined ? 0 : 1;
+				},
+				end: () => {},
+			},
+			BACKGROUND_CONTEXT,
+		);
+		if (!current()) {
+			live?.detach();
 			return;
 		}
-		this.#stream = await watchEvents(this.#harness, this.#conversation.id, BACKGROUND_CONTEXT);
-		this.#stream.start(async (batch) => {
-			for (const event of batch) this.#handleEvent(event);
-		});
-	}
-
-	#handleEvent(event: AgentEvent): void {
-		if (event.type === "run_start") {
-			this.#activeRuns++;
-		} else if (event.type === "run_end") {
-			if (this.#activeRuns > 0) this.#activeRuns--;
-		} else if (event.type === "message_end" || event.type === "entry_appended") {
-			this.#notify({ type: "changed" });
-		} else if (event.type === "task_failed") {
-			this.markFailed(new Error(event.message));
-		} else if (event.type === "submission") {
-			this.#observeSubmission(event.record);
-		}
+		this.#liveObservation = live;
+		if (!advanced) this.#activeRuns = live?.value.run === undefined ? 0 : 1;
 	}
 
 	#observeSubmission(sub: Awaited<ReturnType<Submission["status"]>>): void {
@@ -6847,8 +9511,8 @@ export class DurableAdapter {
 			let reader: DatabaseSync | undefined;
 			let storage: Storage | undefined;
 			try {
-				reader = new DatabaseSync(this.#sessionFile, { readOnly: true });
-				const file = join(dir, "snapshot.sqlite");
+				reader = new DatabaseSync(toNamespacedPath(this.#sessionFile), { readOnly: true });
+				const file = toNamespacedPath(join(dir, "snapshot.sqlite"));
 				await backup(reader, file);
 				reader.close();
 				reader = undefined;
@@ -6871,9 +9535,10 @@ export class DurableAdapter {
 		for (const [key, head] of Object.entries(index?.heads ?? {})) {
 			const known = this.#journalCache.get(key);
 			if (!Number.isSafeInteger(head.version) || head.version < (known?.snapshot.version ?? 0))
-				throw new Error("Invalid/regressed native journal head");
+				throw new JournalIntegrityError("Invalid/regressed native journal head");
 			if (!force && known && head.version === known.snapshot.version) {
-				if (head.checksum !== known.checksum) throw new Error("Native journal head integrity failure");
+				if (head.checksum !== known.checksum)
+					throw new JournalIntegrityError("Native journal head integrity failure");
 				continue;
 			}
 			const records = force ? [] : [...(known?.snapshot.records ?? [])],
@@ -6895,14 +9560,16 @@ export class DurableAdapter {
 					!batch.transactionId ||
 					!batch.records.length
 				)
-					throw new Error("Missing/invalid native journal batch");
+					throw new JournalIntegrityError("Missing/invalid native journal batch");
 				const { checksum: digest, ...payload } = batch;
-				if (hash(payload) !== digest) throw new Error("Native journal batch integrity failure");
+				if (hash(payload) !== digest)
+					throw new JournalIntegrityError("Native journal batch integrity failure");
 				records.push(...storedJson<JsonValue[]>(batch.records));
 				transactions.set(version, batch.transactionId);
 				checksum = digest;
 			}
-			if (checksum !== head.checksum) throw new Error("Native journal head integrity failure");
+			if (checksum !== head.checksum)
+				throw new JournalIntegrityError("Native journal head integrity failure");
 			this.#journalCache.set(key, {
 				checksum,
 				transactions,
@@ -6910,7 +9577,7 @@ export class DurableAdapter {
 			});
 		}
 		for (const key of this.#journalCache.keys())
-			if (!index?.heads[key]) throw new Error("Native journal head disappeared");
+			if (!index?.heads[key]) throw new JournalIntegrityError("Native journal head disappeared");
 		await this.#loadSourceWork(storage);
 	}
 	async #loadSourceWork(storage?: Storage): Promise<void> {
@@ -6920,7 +9587,7 @@ export class DurableAdapter {
 		const works = new Map<string, StoredSourceWork>();
 		for (const [namespace, ids] of Object.entries(index?.active ?? {})) {
 			if (!/^[0-9a-f]{64}$/.test(namespace) || !Array.isArray(ids) || new Set(ids).size !== ids.length)
-				throw new Error("Invalid source-work index");
+				throw new JournalIntegrityError("Invalid source-work index");
 			for (const id of ids) {
 				const address = namespace + "." + id;
 				const document = storage
@@ -6942,7 +9609,7 @@ export class DurableAdapter {
 					work.attemptIds.length > work.maxCalls ||
 					(work.result && hash(work.result) !== work.resultDigest)
 				)
-					throw new Error("Missing/invalid source work");
+					throw new JournalIntegrityError("Missing/invalid source work");
 				const proof = this.#journalCache
 					.get(namespace)
 					?.snapshot.records.find(
@@ -7070,6 +9737,21 @@ export class DurableAdapter {
 			const versions = await this.#persist(async (tx) => {
 				checkAuthority(check);
 				const index = await tx.doc(JournalIndexDoc);
+				const proof = mutations[0]!.primary;
+				if (proof) {
+					const work = (await tx.doc(PrimaryWorkDoc, proof.workId, null)).value;
+					const attempt = work?.attempts.at(-1);
+					if (
+						!attempt ||
+						attempt.attemptId !== proof.attemptId ||
+						attempt.fingerprint !== proof.fingerprint ||
+						attempt.status !== "preparing" ||
+						!attempt.reserved
+					)
+						throw new MutationDenied("Invalid adoption claim");
+					attempt.adoptionId = mutations[0]!.transactionId;
+					attempt.artifactVersion = mutations[0]!.expectedVersion + 1;
+				}
 				const receipts = [];
 				for (const row of mutations) {
 					const receipt = await tx.doc(JournalReceiptDoc, row.key + "." + row.transactionId, null);
@@ -7083,6 +9765,7 @@ export class DurableAdapter {
 					receipts.push({ receipt, fingerprint });
 				}
 				if (receipts.some(({ receipt }) => receipt.version > 0)) {
+					if (proof) throw new MutationDenied("Projection transaction already claimed");
 					if (!receipts.every(({ receipt }) => receipt.version > 0))
 						throw new MutationDenied("Transaction identity has a different companion set");
 					return receipts.map(({ receipt }) => receipt.version);
@@ -7191,7 +9874,10 @@ export class DurableAdapter {
 			else this.#allEntries.push(...additions);
 			this.#historyConversationId = conversationId;
 			this.#executionCacheLoaded = true;
+			this.#cacheStale = false;
 		} catch (e) {
+			this.#cacheStale = true;
+			if (isClassifiedTransientReadError(e)) return;
 			const reason = e instanceof Error ? e.message : String(e);
 			this.markFailed(new Error(reason));
 		}
@@ -7236,7 +9922,54 @@ export class DurableAdapter {
 		};
 	}
 
+	#modelState() {
+		return this.#managed?.modelState ?? this.#localModelState;
+	}
+
+	#modelCatalogReadiness(): ModelCatalogReadiness {
+		if (this.#options.modelCatalogReadiness) {
+			try {
+				const state = this.#options.modelCatalogReadiness();
+				if (state === "preparing" || state === "ready" || state === "unavailable") return state;
+				return "unavailable";
+			} catch {
+				return "unavailable";
+			}
+		}
+		if (!this.#options.prepareModels) return "ready";
+		const state = this.#modelState();
+		if (!state.prepared) return "preparing";
+		return state.loadFailed ? "unavailable" : "ready";
+	}
+
+	async #prepareModels(): Promise<"ready" | "unavailable"> {
+		const state = this.#modelState();
+		if (!this.#options.prepareModels) {
+			return this.#modelCatalogReadiness() === "unavailable" ? "unavailable" : "ready";
+		}
+		try {
+			const outcome = await this.#options.prepareModels();
+			state.prepared = true;
+			if (outcome === "unavailable") {
+				state.loadFailed = true;
+				return "unavailable";
+			}
+			if (outcome === "ready") {
+				state.loadFailed = false;
+				return "ready";
+			}
+			const probed = this.#options.modelCatalogReadiness ? this.#modelCatalogReadiness() : "ready";
+			state.loadFailed = probed === "unavailable";
+			return state.loadFailed ? "unavailable" : "ready";
+		} catch {
+			state.prepared = true;
+			state.loadFailed = true;
+			return "unavailable";
+		}
+	}
+
 	#approvedModel(selection: string): boolean {
+		if (this.#modelCatalogReadiness() !== "ready") return false;
 		if (!this.#options.models)
 			return [...this.#managedReady().profiles.values()].some((profile) => profile.model === selection);
 		try {
@@ -7302,6 +10035,50 @@ export class DurableAdapter {
 		return total;
 	}
 
+	#projection(): ContextFrame["projection"] {
+		// Public ContextView.messages orders the effective contributions (including tool results).
+		// Preserve the positions of empty barriers, and never reorder the archive itself.
+		const positions = new Map(this.#contextMessages.map((message, index) => [message, index]));
+		const edits = new Map(
+			this.#allEntries.flatMap((entry) =>
+				(entry.edits ?? []).map((edit) => [edit.target, entry.id] as const),
+			),
+		);
+		const rows = this.#activeEntries.map((entry, index) => {
+			const messages = this.#contributions[index] ?? [];
+			const system = entry.kind === "pi.system" || messages.some((message) => message.role === "system");
+			const boundary = ["pi.reset", "pi.compaction", "compaction", "branch_summary"].includes(entry.kind)
+				? ("host-summary" as const)
+				: system
+					? ("system" as const)
+					: null;
+			const edit = edits.get(entry.id);
+			const position = positions.get(messages[0]!) ?? -1;
+			return {
+				position,
+				row: {
+					sourceEntryId: String(entry.id),
+					messages: clean<MessageDTO[]>([...messages]),
+					boundary,
+					...(entry.kind === "pi.system" &&
+					edit === undefined &&
+					position > 0 &&
+					messages.length &&
+					messages.every((m) => m.role === "system")
+						? { systemDelta: true }
+						: {}),
+					excluded: (messages as unknown as readonly MessageDTO[]).some(
+						(m) => m.role === "bashExecution" && m.excludeFromContext === true,
+					),
+					fingerprint: hash(edit === undefined ? [entry, messages] : [entry, messages, edit]),
+				},
+			};
+		});
+		const ordered = rows.filter((r) => r.position >= 0).sort((a, b) => a.position - b.position);
+		let next = 0;
+		return rows.map((r) => (r.position < 0 ? r : ordered[next++]!).row);
+	}
+
 	frame(): AdapterFrame {
 		if (this.#lazyObservation && !this.#executionCacheLoaded)
 			throw new MutationDenied("Cold execution frame is not loaded; prepareExecution is required");
@@ -7320,31 +10097,97 @@ export class DurableAdapter {
 				raw: clean<ContextFrame["entries"][number]["raw"]>(entry),
 			})),
 			activeEntryIds: this.#activeEntries.map((e) => String(e.id)),
-			projection: this.#activeEntries.map((entry, idx) => {
-				// SAFETY: Message in pi-ai contains role and structured content compatible with MessageDTO
-				const msgs = (this.#contributions[idx] ?? []) as unknown as readonly MessageDTO[];
-				return {
-					sourceEntryId: String(entry.id),
-					messages: clean<MessageDTO[]>([...msgs]),
-					boundary: msgs.some((m) => m.role === "system")
-						? ("system" as const)
-						: ["pi.compaction", "compaction", "branch_summary"].includes(entry.kind)
-							? ("host-summary" as const)
-							: null,
-					excluded: msgs.some(
-						(m) => m.role === "bashExecution" && (m as Record<string, unknown>).excludeFromContext === true,
-					),
-					fingerprint: hash([entry, msgs]),
-				};
-			}),
+			projection: this.#projection(),
 			model: this.#primaryModelDTO(),
 			usage: this.#frameUsage(),
 		});
 	}
 
+	#configuredModels(): Models | undefined {
+		const source = this.#options.inference?.configured?.models;
+		return typeof source === "function" ? source() : source;
+	}
+	#inferenceModel(
+		key: string,
+		admitted?: (registry: Models, owner: Provider, generation?: string) => boolean,
+	): AuxiliaryModel | undefined {
+		const fixed = this.#inferenceModels.get(key);
+		if (fixed) return fixed;
+		const registry = this.#configuredModels();
+		if (!registry) return undefined;
+		const reference = modelReference({ ...this.#options, models: registry }, key);
+		if (!reference) return undefined;
+		const { provider, modelId } = reference;
+		const owner = registry.getProvider(provider);
+		const selected = registry.getModel(provider, modelId);
+		if (!owner || !selected || modelKey(selected) !== key) return undefined;
+
+		// models.json overlays can materialize a fresh model on every lookup. Bind the
+		// executing registry/provider, and detach the full definition (including compat
+		// and headers) so an in-place edit cannot change both sides of the comparison.
+		const snapshot = structuredClone(selected);
+		const revision = this.#options.configuredInferenceRevision;
+		const generation = revision?.(provider);
+		let invalidated = admitted !== undefined && !admitted(registry, owner, generation);
+		const checkAccess = (actual?: Model<Api>) => {
+			try {
+				if (
+					!invalidated &&
+					this.#modelCatalogReadiness() === "ready" &&
+					this.#configuredModels() === registry &&
+					registry.getProvider(provider) === owner &&
+					isDeepStrictEqual(registry.getModel(provider, modelId), snapshot) &&
+					(!revision ||
+						(typeof generation === "string" && generation.length > 0 && revision(provider) === generation)) &&
+					(!actual ||
+						(actual.provider === provider &&
+							actual.id === modelId &&
+							actual.api === snapshot.api &&
+							actual.baseUrl === snapshot.baseUrl))
+				)
+					return;
+			} catch {
+				// A source failure can contain credentials. Never persist it in a repair prompt.
+			}
+			invalidated = true;
+			throw new Error("Configured inference model changed before request");
+		};
+		return { model: structuredClone(snapshot), registry, checkAccess };
+	}
+
+	captureInference(): (key: string) => InferenceTarget | undefined {
+		// The job has not picked a key yet. Retain only provider identities and access
+		// generations across planning, not a copy of every model in a large catalog.
+		let source: Models | undefined;
+		const generations = new Map<Provider, string | undefined>();
+		try {
+			source = this.#configuredModels();
+			for (const owner of source?.getProviders() ?? [])
+				generations.set(owner, this.#options.configuredInferenceRevision?.(owner.id));
+		} catch {
+			// Artifact-only jobs and fixed models remain usable.
+			source = undefined;
+		}
+		return (key) => {
+			const definition = this.#inferenceModel(
+				key,
+				(registry, owner, generation) =>
+					source === registry && generations.has(owner) && generations.get(owner) === generation,
+			);
+			if (!definition) return undefined;
+			return {
+				maxOutputTokens: definition.model.maxTokens,
+				infer: (...args) => this.#infer(definition, ...args),
+				converse: (...args) => this.#converse(definition, ...args),
+			};
+		};
+	}
 	models(): readonly ModelDTO[] {
-		return copy(
-			[...this.#inferenceModels].map(([key, { model }]) => ({
+		return copy([
+			...(this.#configuredModels()?.getModels() ?? []).map((model) =>
+				modelDTO(model, `${encodeURIComponent(model.provider)}/${model.id}`, true),
+			),
+			...[...this.#inferenceModels].map(([key, { model }]) => ({
 				key,
 				model: model.id,
 				name: model.name,
@@ -7353,7 +10196,7 @@ export class DurableAdapter {
 				maxOutputTokens: model.maxTokens,
 				available: true,
 			})),
-		);
+		]);
 	}
 
 	checkCompresser(jobId?: string): void {
@@ -7371,19 +10214,35 @@ export class DurableAdapter {
 		return native.recover(source, request);
 	}
 
-	async converse(
+	async #converse(
+		definition: AuxiliaryModel,
 		input: Omit<GovernedConversation, "reserve">,
 		strategy: { strategyId: string; maxCalls: number },
 	): Promise<InferenceResult> {
 		this.checkCompresser(input.source.jobId);
 		input.check();
-		const definition = this.#inferenceModels.get(input.request.modelKey);
-		if (!definition) throw new Error("Model is not allowlisted");
+		const readiness = await this.#prepareModels();
+		input.check();
+		try {
+			if (definition.registry && readiness !== "ready") throw new Error("Configured models unavailable");
+			definition.checkAccess?.();
+		} catch {
+			// Settle the source plan even when no child can be started. Leaving it planned
+			// would let recovery retry the same material against a replacement endpoint.
+			const attempt = await input.begin();
+			return input.complete(attempt, {
+				status: "failed",
+				modelKey: input.request.modelKey,
+				reason: "Configured inference unavailable",
+				usageStatus: "unknown",
+			});
+		}
 		const native = nativeCompresserSessions.get(this.#options.inference!.compresserSession!)!;
 		return native.run({ ...input, reserve: () => this.#reserveAttempt("auxiliary", strategy) }, definition);
 	}
 
-	async infer(
+	async #infer(
+		definition: AuxiliaryModel,
 		request: InferenceRequest,
 		cap: number,
 		signal: AbortSignal,
@@ -7391,17 +10250,19 @@ export class DurableAdapter {
 		check: () => void,
 		strategy: { strategyId: string; maxCalls: number },
 	): Promise<Omit<InferenceResult, "attemptId">> {
-		const definition = this.#inferenceModels.get(request.modelKey);
-		if (!definition) throw new Error("Model is not allowlisted");
+		const readiness = await this.#prepareModels();
 		check();
+		if (definition.registry && readiness !== "ready") throw new Error("Configured models unavailable");
+		definition.checkAccess?.();
 		if (!(await this.#reserveAttempt("auxiliary", strategy)))
 			throw new Error("Session auxiliary attempt budget exhausted");
+		definition.checkAccess?.();
 		check();
 		const model = { ...definition.model, maxTokens: Math.min(cap, definition.model.maxTokens) };
 		const outputTool = request.outputTool
-			? { ...request.outputTool, parameters: request.outputTool.parameters as TSchema }
+			? { ...request.outputTool, parameters: request.outputTool.parameters as Schema }
 			: undefined;
-		const response = this.#rawModels.streamSimple(
+		const response = (definition.registry ?? this.#rawModels).streamSimple(
 			model,
 			{
 				systemPrompt: request.systemPrompt ?? "",
@@ -7417,8 +10278,11 @@ export class DurableAdapter {
 				timeoutMs,
 				maxRetries: 0,
 				sessionId: "pakka-aux-" + randomUUID(),
-				onPayload: async () => {
+				onPayload: (_payload, actual) => {
+					signal.throwIfAborted();
+					definition.checkAccess?.(actual);
 					check();
+					return undefined;
 				},
 			},
 		);
@@ -7483,17 +10347,34 @@ export class DurableAdapter {
 		this.#primary = id;
 		this.#runScope = this.#control.runScope();
 
+		let submitted = false;
 		const runPromise = (async () => {
 			if (this.#forkPromise) await this.#forkPromise;
-			if (!canStart()) throw new Error("Start invalidated by lifecycle transition");
-			const sub = await this.#conversation.submit(
-				{
+			const readiness = await this.#prepareModels();
+			if (readiness !== "ready") {
+				this.#notify({ type: "released", id, reason: "Model catalog is unavailable" });
+				return;
+			}
+			if (!canStart()) {
+				this.#notify({ type: "released", id, reason: "Start invalidated by lifecycle transition" });
+				return;
+			}
+			submitted = true;
+			const to = this.#conversation.id;
+			const submission = await this.#conversation.commit(async (tx) => {
+				const admitted = await this.#conversation.admit(tx, {
 					type: "input",
+					requestId: "pakka.direct." + randomUUID() + "." + id,
 					content: text,
 					whenBusy: "reject",
-				},
-				BACKGROUND_CONTEXT,
-			);
+				});
+				const live = await tx.doc(LiveDoc, to);
+				if (live.run?.first && live.run.inputs[0] === admitted)
+					await registerPrimary(tx, to, admitted, id, live.run.first);
+				return admitted;
+			}, BACKGROUND_CONTEXT);
+			const sub = await this.#harness.submission(submission, BACKGROUND_CONTEXT);
+			if (!sub) throw Error("Missing admitted submission");
 			this.#submissions.set(sub.id, { id, kind: "prompt" });
 			this.#submissionByPakkaId.set(id, sub.id);
 
@@ -7524,13 +10405,20 @@ export class DurableAdapter {
 
 			if (settled.status === "unanswered") {
 				if (settled.reason === "blocked") return;
-				if (settled.reason === "model_error" || settled.reason === "no_model") {
+				if (
+					settled.reason === "model_error" ||
+					settled.reason === "no_model" ||
+					((settled.reason === "faulted" || settled.reason === "orphaned") &&
+						!this.#unconfirmedExecutionEffects)
+				) {
 					const reasonStr =
 						typeof settled.detail === "string"
 							? settled.detail
 							: settled.detail
 								? JSON.stringify(settled.detail)
-								: "Provider failed";
+								: settled.reason === "faulted" || settled.reason === "orphaned"
+									? `Run ended ${settled.reason}`
+									: "Provider failed";
 					this.#notify({ type: "generation_error", id, reason: reasonStr });
 				} else {
 					this.#notify({
@@ -7549,7 +10437,12 @@ export class DurableAdapter {
 				},
 				async (error) => {
 					await this.refreshCache();
-					this.markFailed(error instanceof Error ? error : new Error(String(error)));
+					const reason = error instanceof Error ? error.message : String(error);
+					if (!submitted) {
+						this.#notify({ type: "released", id, reason });
+						return;
+					}
+					this.markFailed(error instanceof Error ? error : new Error(reason));
 				},
 			)
 			.finally(() => {
@@ -7565,11 +10458,30 @@ export class DurableAdapter {
 		const entry = { text, kind, sub: undefined as Submission | undefined, cancelled: false };
 		this.#queued.set(id, entry);
 		const operation = (async () => {
+			let submitted = false;
 			try {
 				if (this.#forkPromise) await this.#forkPromise;
+				if (entry.cancelled) {
+					this.#queued.delete(id);
+					this.#notify({ type: "released", id, reason: "Cancelled before persistence" });
+					return;
+				}
+				const readiness = await this.#prepareModels();
+				if (readiness !== "ready") {
+					this.#queued.delete(id);
+					this.#notify({ type: "released", id, reason: "Model catalog is unavailable" });
+					return;
+				}
+				if (entry.cancelled) {
+					this.#queued.delete(id);
+					this.#notify({ type: "released", id, reason: "Cancelled before persistence" });
+					return;
+				}
+				submitted = true;
 				const sub = await this.#conversation.submit(
 					{
 						type: "input",
+						requestId: "pakka.direct." + randomUUID() + "." + id,
 						content: text,
 						whenBusy: kind,
 					},
@@ -7581,7 +10493,14 @@ export class DurableAdapter {
 				if (entry.cancelled) await this.#withdraw(id, sub);
 				else this.#observeSubmission(await sub.status(BACKGROUND_CONTEXT));
 			} catch (e) {
-				this.#failSession(e instanceof Error ? e : new Error(String(e)));
+				const err = e instanceof Error ? e : new Error(String(e));
+				if (!submitted) {
+					this.#queued.delete(id);
+					this.#notify({ type: "released", id, reason: err.message });
+					return;
+				}
+				this.#notify({ type: "unknown", id, reason: "Queued input persistence could not be confirmed" });
+				this.#failSession(err);
 			}
 		})();
 		this.#trackQueue(operation);
@@ -7717,10 +10636,14 @@ export class DurableAdapter {
 	branch(id: string): void {
 		const targetEntry = this.#allEntries.find((e) => String(e.id) === id);
 		if (!targetEntry) throw new Error("Unknown branch target");
+		const branchSource = this.#conversation;
+		const source = String(branchSource.id);
 		if (this.#managed) {
 			const managed = this.#managedReady();
 			if (exceedsSessionLimit(managed.state.conversationCount, managed.state.limits.maxConversations))
 				throw new Error("Session Conversation limit exhausted");
+			const registered = Object.values(managed.state.resources).find((ref) => ref.conversationId === source);
+			if (!registered) throw new Error("Managed fork source is unregistered");
 		}
 		const cutoffIndex = this.#allEntries.findIndex((e) => String(e.id) === id);
 		if (cutoffIndex >= 0) {
@@ -7728,11 +10651,9 @@ export class DurableAdapter {
 		}
 		// SAFETY: Branded EntryId is assigned by numeric cast
 		const branchTargetId = Number(id) as unknown as EntryId;
-		const branchSource = this.#conversation,
-			prevFork = this.#forkPromise ?? Promise.resolve();
+		const prevFork = this.#forkPromise ?? Promise.resolve();
 		const forkOp = prevFork
 			.then(() => {
-				const source = String(branchSource.id);
 				const resource = this.#managed
 					? Object.values(this.#managedReady().state.resources).find((ref) => ref.conversationId === source)
 					: undefined;
@@ -7831,15 +10752,15 @@ export class DurableAdapter {
 	}
 
 	async dispose(): Promise<void> {
+		this.#feed.close();
 		await Promise.all([...this.#pendingQueue]);
 		this.#disposed = true;
+		this.#contextSlots.clear();
 		this.#statusEpoch++;
 		this.#statusUnsubscribe?.();
 		this.#statusUnsubscribe = undefined;
-		if (this.#stream) {
-			await this.#stream.stop().catch(() => {});
-			this.#stream = undefined;
-		}
+		this.#liveObservation?.detach();
+		this.#liveObservation = undefined;
 		await this.#conversation.abort(BACKGROUND_CONTEXT).catch(() => {});
 		await this.#closeExecution();
 		this.#previewEntries.clear();

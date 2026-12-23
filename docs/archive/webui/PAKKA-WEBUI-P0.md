@@ -6,7 +6,7 @@
 
 ## 1. 采用树不是扩展参考树
 
-[固定来源](../../../integrations/pocket/source-lock.json) 与可执行 [来源检查](../../../integrations/pocket/source.mjs) 分别记录：
+[固定来源](../../../docs/archive/integrations/pocket/source-lock.json) 与可执行 [来源检查](https://github.com/mapleluvr/pakka/blob/7f4bd2e0557d0277aa0cedc5ad88af20ebc01acc/integrations/pocket/source.mjs) 分别记录：
 
 | 身份     | Commit / tree                                                                           | 用途                                                  |
 | -------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------- |
@@ -17,7 +17,7 @@
 
 主树 **259** 个文件，参考树 **215** 个文件。逐文件 mode、Git blob、SHA-256、长度由 Git 对象生成；拒绝错误 commit/tree、修改过或混入未跟踪文件的 checkout 和未批准的 symlink/submodule。不会把旧依赖或其 `node_modules` 搬进生产图。
 
-[MIT](../../../integrations/pocket/licenses/pi-pocket-MIT.txt) 与 [JetBrains Mono OFL](../../../integrations/pocket/licenses/JetBrains-Mono-OFL.txt) 保留原始字节及 copyright。以后真正迁入组件/字体时，交付包也必须保留来源、原 notice 和逐文件映射；现在的来源记录不代表已经完成 UI 采用。
+[MIT](../../../docs/archive/integrations/pocket/licenses/pi-pocket-MIT.txt) 与 [JetBrains Mono OFL](../../../docs/archive/integrations/pocket/licenses/JetBrains-Mono-OFL.txt) 保留原始字节及 copyright。以后真正迁入组件/字体时，交付包也必须保留来源、原 notice 和逐文件映射；现在的来源记录不代表已经完成 UI 采用。
 
 ## 2. 真实上游基线：失败保留
 
@@ -25,13 +25,13 @@
 
 **548 项：378 passed、40 failed、130 skipped，cancelled/todo 为 0。**
 
-平台为 Windows x64，Node `24.18.0`。这是 FAIL，不是 Pakka 的通过数字。Chromium 未被上游检测到而跳过的案例也不能当作已验证。原始日志未修改；[机器记录](../../../integrations/pocket/upstream-baseline.json) 保存执行身份、结果和证据位置，[重跑脚本](../../../integrations/pocket/upstream-baseline.mjs) 始终使用新隔离 profile。
+平台为 Windows x64，Node `24.18.0`。这是 FAIL，不是 Pakka 的通过数字。Chromium 未被上游检测到而跳过的案例也不能当作已验证。原始日志未修改；[机器记录](../../../docs/archive/integrations/pocket/upstream-baseline.json) 保存执行身份、结果和证据位置，[重跑脚本](https://github.com/mapleluvr/pakka/blob/7f4bd2e0557d0277aa0cedc5ad88af20ebc01acc/integrations/pocket/upstream-baseline.mjs) 始终使用新隔离 profile。
 
 观察到路径/文件名的 Windows 差异、git/worktree 与归属断言、browser/snap 检测、被截断 shell、skills/docs/旧 session import 等失败。**不把全部失败都解释为平台问题**，也不改上游断言换取绿色。后续按新服务逐项验证迁入行为。上游 faux provider 只服务这份原始基线；不是当前 Pakka 真实生产路径的替代品。
 
 ## 3. 页面与 action ledger
 
-[adoption-map.json](../../../integrations/pocket/adoption-map.json) 为全部 **61 个 Web 模块** 指定唯一归属、scope、model effect 和实际测试路径；检查拒绝漏项和双重归属。AST 原始清单包含主树 **364 个调用位置、113 个路由条件、880 个旧 authority 候选引用**，位置保存在 `artifacts/pakka-pocket/p0/source-inventory.json`。
+[adoption-map.json](../../../docs/archive/integrations/pocket/adoption-map.json) 为全部 **61 个 Web 模块** 指定唯一归属、scope、model effect 和实际测试路径；检查拒绝漏项和双重归属。AST 原始清单包含主树 **364 个调用位置、113 个路由条件、880 个旧 authority 候选引用**，位置保存在 `artifacts/pakka-pocket/p0/source-inventory.json`。
 
 这些数字不是“364 个功能”或“880 个已确认漏洞”。公共 store/API 的调用按下表拆到真实服务；嵌套路由条件和 AST 候选引用保留原始位置，不用纯 grep 的命中数宣称删除完成。
 
@@ -80,7 +80,7 @@
 - native watch 的 `stop()` 会 yield。追加反例证明清理间撤权仍可能返回 acquired snapshot；修订为清理后再检查，之后不再 await 才发布 DTO。
 - 完整旧 suite 揭示了一个新测试的错误前提：本地模型默认 price `0` 不代表宿主给出了权威免费价格。恢复既有 `UsageDTO.cost = null` 语义；不改旧推理断言，不用 GUI 端口扩大计费声明。先前的 `usage-zero-red.log` 不是有效缺陷证明，完整失败与修订结果均保留。
 - display 并发相同请求只提交一次；actor/namespace 独立；错误 shape、过大文本、旧引用无新 commit；运行中 chat/card 不改变原输入来源或下一次真实 HTTP。
-- [原生 task probe](../../../integrations/pocket/native-jobs.test.mjs) 仅证明 public API 的取消/恢复机制：取消 waiter 的 exact reason 被观察到，任务继续存在；显式 abort 得 terminal receipt；checkpoint 经 writer close/reopen 后只恢复下一阶段，不重放 prepare。
+- [原生 task probe](https://github.com/mapleluvr/pakka/blob/7f4bd2e0557d0277aa0cedc5ad88af20ebc01acc/integrations/pocket/native-jobs.test.mjs) 仅证明 public API 的取消/恢复机制：取消 waiter 的 exact reason 被观察到，任务继续存在；显式 abort 得 terminal receipt；checkpoint 经 writer close/reopen 后只恢复下一阶段，不重放 prepare。
 - 早期 scratch `native-jobs.log` 的宽泛 rejection 曾接受无关 API error；已作废，不作为取消证明。只认修订后的 exact-reason 运行与已提交测试。后台任务服务仍须在 P1 绑定人类、额度和 effect-time checks，不能向插件直接暴露 native task。
 
 ### 权限/profile 决策
@@ -91,7 +91,7 @@
 
 ## 5. 阶段证据与下一步
 
-P0 日志、raw 本地 HTTP 与生成清单集中在 `artifacts/pakka-pocket/p0/`；[重现说明](../../../integrations/pocket/README.md) 指向版本化脚本和固定输入。最终阶段门禁：
+P0 日志、raw 本地 HTTP 与生成清单集中在 `artifacts/pakka-pocket/p0/`；[重现说明](../../../docs/archive/integrations/README.md) 指向版本化脚本和固定输入。最终阶段门禁：
 
 | 主体                              | 结果                                                                            | 证据                                                                                                                  |
 | --------------------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |

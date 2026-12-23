@@ -89,6 +89,44 @@ test("Product model configuration: absent selection and credentials do not preve
 	}
 });
 
+test('Native provider route isolation preserves other providers and restores normal catalog after correction',async()=>{
+ const {f,agentDir}=await isolated();let source:Awaited<ReturnType<typeof openProductModels>>|undefined;
+ try{await configuration(agentDir,f.endpoint);const path=join(agentDir,'models.json'),original=JSON.parse(await readFile(path,'utf8'));const copy=structuredClone(original);copy.providers.openai={baseUrl:f.endpoint};await writeFile(path,JSON.stringify(copy));source=await openProductModels({agentDir,cwd:f.cwd});const c=source.bind({id:'owner',check:allow,signal:new AbortController().signal});const rows=await c.auth.accounts();assert.equal(rows.find(p=>p.id==='openai')?.source,'connection_review');assert.equal(c.catalog({provider:'openai'}).total,0);assert.throws(()=>c.auth.prepare('openai','oauth'));assert.equal(c.catalog({provider:'alpha'}).total,1);await writeFile(path,JSON.stringify(original));await c.refresh();assert.ok(c.catalog({provider:'openai'}).total>0);assert.ok(!(await c.auth.accounts()).find(p=>p.id==='openai'&&p.source==='connection_review'));assert.equal(f.requests.length,0);
+ }finally{await source?.close();await f.close();}
+});
+
+test("Pi subscriptions registered by the application retain their native connection boundary", async () => {
+	const { f, agentDir } = await isolated();
+	let source: Awaited<ReturnType<typeof openProductModels>> | undefined;
+	try {
+		await configuration(agentDir, f.endpoint);
+		const path = join(agentDir, "models.json");
+		const original = await readFile(path, "utf8");
+		const provider = "google-ai-ultra";
+		const config = JSON.parse(original);
+		config.providers[provider] = { baseUrl: f.endpoint };
+		await writeFile(path, JSON.stringify(config));
+		source = await openProductModels({ agentDir, cwd: f.cwd });
+		const control = source.bind({ id: "owner", check: allow, signal: new AbortController().signal });
+		const account = async () => (await control.auth.accounts()).find((row) => row.id === provider);
+		assert.equal((await account())?.source, "connection_review");
+		assert.equal((await account())?.builtin, true);
+		assert.equal(control.catalog({ provider }).total, 0);
+		assert.throws(() => control.auth.prepare(provider, "oauth"));
+		assert.equal(control.catalog({ provider: "alpha" }).total, 1);
+
+		await writeFile(path, original);
+		await control.refresh();
+		assert.equal((await account())?.builtin, true);
+		assert.notEqual((await account())?.source, "connection_review");
+		assert.ok(control.catalog({ provider }).total > 0);
+		assert.equal(f.requests.length, 0);
+	} finally {
+		await source?.close();
+		await f.close();
+	}
+});
+
 test("Product model configuration: malformed native input is diagnosed without disclosure and recovers through refresh", async () => {
 	const { f, agentDir } = await isolated();
 	let source: Awaited<ReturnType<typeof openProductModels>> | undefined;

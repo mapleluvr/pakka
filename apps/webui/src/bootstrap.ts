@@ -10,6 +10,8 @@ import {
 } from "@pakka/agent";
 import {
 	createPocketPeople,
+	resolveDirectory,
+	directoryWithin,
 	createPocketWorkspace,
 	createPocketCollaboration,
 	createPocketCredentials,
@@ -18,6 +20,8 @@ import {
 	type PocketNotificationsOptions,
 	type PocketCredentials,
 	type PocketSession,
+	type PocketLoginAuthority,
+	type HostLoginAuthority,
 } from "@pakka/server/pocket";
 import { createPocketHttp, type PocketHttpOptions } from "./http.ts";
 import { createPersonalNavigation } from "./navigation.ts";
@@ -30,14 +34,36 @@ import { createWebUiServices, type WebUiServices } from "./webui-services.ts";
 import { createPersonModelDefaults } from "./model-defaults.ts";
 import { loadWebUiAssets, type WebUiArtifactSource } from "./assets.ts";
 import { defaultWebUiArtifact } from "./default-frontend.ts";
+import type { GuiRunningRelease } from "@pakka/protocol/gui";
 export type { PocketServiceContext } from "./backend.ts";
 export { openProductModels, type ProductModelSource } from "./product-models.ts";
+async function childDirectoryRoots(cwd: string, roots: readonly string[]): Promise<readonly string[]> {
+	const canonical = await resolveDirectory(cwd, null);
+	// Legacy registrations did not store the fixed selection; Runtime must verify the original fingerprints.
+	return directoryWithin(canonical, roots) ? roots : [...roots, canonical];
+}
 export interface PocketProductOptions {
 	readonly runtime: RuntimeOptions;
+	/** Trusted OS-enrolled authority shared with a separately running host controller. */
+	readonly loginAuthority?: PocketLoginAuthority;
+	readonly hostManagement?: {
+		readonly authority: HostLoginAuthority;
+		readonly targetId: string;
+		readonly endpoint: string;
+		readonly certificateSha256?: string;
+		readonly certificatePem?: string;
+	};
 	/** Trusted native configuration service, never supplied through browser RPC. */
 	readonly modelConfiguration?: ProductModelSource;
 	/** Trusted fixed frontend override. Omitted uses the artifact bundled with this product. */
 	readonly frontend?: WebUiArtifactSource;
+	/** Set by the local launcher to publish per-boot CLI pairing control. */
+	readonly pairOwnerFile?: string;
+	/** Trusted launcher lifecycle hooks for the private loopback control listener. */
+	readonly onLocalStop?: () => void | Promise<void>;
+	readonly isLocalReady?: () => boolean;
+	/** Captured by the trusted launcher before Runtime opens; never a live selection read. */
+	readonly runningRelease?: GuiRunningRelease | null;
 	readonly owner: string;
 	readonly initial?: readonly { readonly name: string; readonly profile: string }[];
 	readonly profiles?: readonly string[];
@@ -59,14 +85,15 @@ export interface PocketProductOptions {
 		| "credentials"
 		| "modelConfiguration"
 		| "webuiServices"
+		| "localPairing"
+		| "hostManagement"
 		| "notifications"
 		| "assets"
 		| "workers"
 		| "extensions"
 	>;
 }
-/** Trusted composition entry. initialOwner is delivered to the local caller only, never an unauthenticated HTTP response. */
-export async function startPocket(options: PocketProductOptions) {
+export function productBootstrap(options: PocketProductOptions) {
 	const initial = options.initial ?? [],
 		profiles = [...(options.profiles ?? ["default"])];
 	if (
@@ -81,6 +108,45 @@ export async function startPocket(options: PocketProductOptions) {
 		initial.some((row) => !profiles.includes(row.profile))
 	)
 		throw new Error("Invalid approved WebUI product configuration");
+	const fingerprint = createHash("sha256")
+		.update(JSON.stringify({ owner: options.owner, initial, profiles }))
+		.digest("hex");
+	return {
+		initial,
+		profiles,
+		fingerprint,
+		ownerId(data: JsonObject, conversationIds: readonly string[]) {
+			if (
+				Object.keys(data).sort().join(",") !== "fingerprint,initial,ownerId,phase,schema" ||
+				data.schema !== 2 ||
+				typeof data.ownerId !== "string" ||
+				!/^[a-zA-Z0-9][-a-zA-Z0-9._:]{0,127}$/.test(data.ownerId) ||
+				data.phase !== "ready" ||
+				data.fingerprint !== fingerprint ||
+				!Array.isArray(data.initial) ||
+				data.initial.length !== initial.length ||
+				data.initial.some((id) => typeof id !== "string" || !conversationIds.includes(id))
+			)
+				throw new Error(
+					"WebUI initialization unavailable or configuration conflict; explicit reconciliation required",
+				);
+			return data.ownerId;
+		},
+	};
+}
+export async function childRuntimeOptions(
+	cwd: string,
+	cwdRoots: readonly string[] | undefined,
+	roots: readonly string[],
+) {
+	if (cwdRoots && (await resolveDirectory(cwd, cwdRoots)) !== cwd)
+		throw Error("Fixed Session directory changed");
+	return { cwd, cwdRoots: cwdRoots ?? (await childDirectoryRoots(cwd, roots)) };
+}
+/** Trusted composition entry. initialOwner is delivered to the local caller only, never an unauthenticated HTTP response. */
+export async function startPocket(options: PocketProductOptions) {
+	const bootstrap = productBootstrap(options),
+		{ initial, profiles, fingerprint } = bootstrap;
 	const frontend = await loadWebUiAssets(options.frontend ?? defaultWebUiArtifact());
 	if (frontend.manifest.entry !== "/")
 		throw new Error("The product requires a declared frontend HTML entry at /");
@@ -154,24 +220,51 @@ export async function startPocket(options: PocketProductOptions) {
 		if (failed) throw Error("WebUI service shutdown unconfirmed");
 	}
 	try {
+		let issueLocalDevice: ((ownerId: string) => Promise<PocketSession>) | undefined;
+		if (
+			options.hostManagement &&
+			options.loginAuthority &&
+			options.loginAuthority !== options.hostManagement.authority
+		)
+			throw new Error("Host management must share the login authority");
 		const people = await createPocketPeople({
-				runtime,
-				namespace: "pocket.people",
-				resources: () => (sessions?.runtimes() ?? [runtime]).flatMap((value) => value.view().conversations),
-			}),
-			collaboration = await createPocketCollaboration({
+			loginAuthority: options.hostManagement?.authority ?? options.loginAuthority,
+			bindLocalDeviceIssuer: options.pairOwnerFile
+				? (issue) => {
+						issueLocalDevice = issue;
+					}
+				: undefined,
+			runtime,
+			namespace: "pocket.people",
+			resources: () => (sessions?.runtimes() ?? [runtime]).flatMap((value) => value.view().conversations),
+		});
+		const store = runtime.store({ namespace: "pocket.bootstrap", maxBytes: 65536 });
+		const [collaboration, loadedCredentials, saved] = await Promise.all([
+			createPocketCollaboration({
 				runtime,
 				runtimeFor,
 				people,
 				namespace: "pocket.collaboration",
-			});
+			}),
+			createPocketCredentials({
+				runtime,
+				people,
+				namespace: "pocket.credentials",
+				bootstrap: bootstrapCredential,
+			}),
+			store.snapshot(),
+		]);
+		credentials = loadedCredentials;
 		const personDefaults = createPersonModelDefaults({ runtime, people });
+		const selectionRoots = (ceiling: readonly string[] = profiles) =>
+			runtime.directorySelectionRoots(ceiling);
 		const workspaceFor = (runtime: Runtime) =>
 			createPocketWorkspace({
 				runtime,
 				people,
 				catalog: { namespace: "pocket.workspace", maxPending: 32 },
 				profileCeiling: () => profiles,
+				directoryRoots: selectionRoots,
 				creationDefaults: async (actor, input) => {
 					if (input.profile !== "default" || input.configuration?.model !== undefined) return undefined;
 					const value = await personDefaults.read(actor);
@@ -180,7 +273,7 @@ export async function startPocket(options: PocketProductOptions) {
 						...(value.model
 							? { model: `${encodeURIComponent(value.model.provider)}/${value.model.id}` }
 							: {}),
-						...(value.thinkingLevel !== null ? { thinkingLevel: value.thinkingLevel } : {}),
+						...(value.thinkingLevel === null ? {} : { thinkingLevel: value.thinkingLevel }),
 					};
 				},
 				beforeInput: (actor, ref) => collaboration.checkInput(actor, ref),
@@ -189,17 +282,6 @@ export async function startPocket(options: PocketProductOptions) {
 			});
 		const rootWorkspace = workspaceFor(runtime);
 		let workspace = rootWorkspace;
-		credentials = await createPocketCredentials({
-			runtime,
-			people,
-			namespace: "pocket.credentials",
-			bootstrap: bootstrapCredential,
-		});
-		const store = runtime.store({ namespace: "pocket.bootstrap", maxBytes: 65536 }),
-			saved = await store.snapshot();
-		const fingerprint = createHash("sha256")
-			.update(JSON.stringify({ owner: options.owner, initial, profiles }))
-			.digest("hex");
 		let initialOwner: PocketSession | null = null;
 		let ownerId: string;
 		const ready = () => {
@@ -215,7 +297,7 @@ export async function startPocket(options: PocketProductOptions) {
 				client = workspace.bind(actor),
 				ids: string[] = [];
 			for (let index = 0; index < initial.length; index++) {
-				const ref = await client.create({ requestId: "initial." + index, ...initial[index]! });
+				const ref = await client.create({ requestId: `initial.${index}`, ...initial[index]! });
 				ids.push(ref.conversationId);
 			}
 			const current = await store.snapshot();
@@ -226,24 +308,10 @@ export async function startPocket(options: PocketProductOptions) {
 			);
 		} else {
 			const data: JsonObject = saved.data;
-			if (
-				Object.keys(data).sort().join(",") !== "fingerprint,initial,ownerId,phase,schema" ||
-				data.schema !== 2 ||
-				typeof data.ownerId !== "string" ||
-				!/^[a-zA-Z0-9][-a-zA-Z0-9._:]{0,127}$/.test(data.ownerId) ||
-				data.phase !== "ready" ||
-				data.fingerprint !== fingerprint ||
-				!Array.isArray(data.initial) ||
-				data.initial.length !== initial.length ||
-				data.initial.some(
-					(id) =>
-						typeof id !== "string" || !runtime.view().conversations.some((ref) => ref.conversationId === id),
-				)
-			)
-				throw new Error(
-					"WebUI initialization unavailable or configuration conflict; explicit reconciliation required",
-				);
-			ownerId = data.ownerId;
+			ownerId = bootstrap.ownerId(
+				data,
+				runtime.view().conversations.map((ref) => ref.conversationId),
+			);
 		}
 		sessions = await createManagedSessions({
 			runtime,
@@ -261,13 +329,12 @@ export async function startPocket(options: PocketProductOptions) {
 					},
 					query,
 				),
-			open: async ({ id, cwd, reopen }) => {
+			open: async ({ id, cwd, cwdRoots, reopen }) => {
 				const child = await createRuntime({
 					...options.runtime,
 					observation: options.runtime.observation ?? "lazy",
 					dataDir: options.runtime.dataDir,
-					cwd,
-					cwdRoots: runtime.directoryRoots(profiles),
+					...(await childRuntimeOptions(cwd, cwdRoots, runtime.directoryRoots(profiles))),
 					reservedSessionId: id,
 					reopenSessionFile: reopen
 						? join(options.runtime.dataDir, "sessions", id, "main.sqlite")
@@ -299,12 +366,18 @@ export async function startPocket(options: PocketProductOptions) {
 			people,
 			namespace: "pocket.notifications",
 		});
-		for (const source of sessions.runtimes())
-			monitors.set(source.view().sessionId, await observeNotifications(source, notifications));
+		const monitorResults = await Promise.allSettled(
+			sessions.runtimes().map(async (source) => {
+				const monitor = await observeNotifications(source, notifications!);
+				monitors.set(source.view().sessionId, monitor);
+			}),
+		);
+		const monitorFailure = monitorResults.find((result) => result.status === "rejected");
+		if (monitorFailure?.status === "rejected") throw monitorFailure.reason;
 		services =
 			typeof options.extensionServices === "function"
 				? await options.extensionServices(
-						Object.freeze({ runtime, people, workspace, notifications, ownerId }),
+						Object.freeze({ runtime, runtimeFor, people, workspace, notifications, ownerId }),
 					)
 				: options.extensionServices;
 		ready();
@@ -314,26 +387,55 @@ export async function startPocket(options: PocketProductOptions) {
 				workspace.registerResources(service.conversations);
 			}
 		}
-		extensions = await createExtensionHost({
-			runtime,
-			runtimeFor,
-			people,
-			workspace,
-			sources: options.extensions ?? [],
-			services,
-		});
-		webuiServices = await createWebUiServices({
-			runtime,
-			people,
-			workspace,
-			collaboration,
-			notifications,
-			sessions,
-			models: options.modelConfiguration,
-			defaults: personDefaults,
-		});
+		const [extResult, svcResult] = await Promise.allSettled([
+			createExtensionHost({
+				runtime,
+				runtimeFor,
+				people,
+				workspace,
+				sources: options.extensions ?? [],
+				captureInference: options.modelConfiguration?.captureInference,
+				services,
+			}).then((value) => (extensions = value)),
+			createWebUiServices({
+				runtime,
+				people,
+				workspace,
+				collaboration,
+				notifications,
+				sessions,
+				models: options.modelConfiguration,
+				defaults: personDefaults,
+			}).then((value) => (webuiServices = value)),
+		]);
+		if (extResult.status === "rejected") throw extResult.reason;
+		if (svcResult.status === "rejected") throw svcResult.reason;
+		const resolvedExtensions = extResult.value;
+		const resolvedWebUiServices = svcResult.value;
+		extensions = resolvedExtensions;
+		webuiServices = resolvedWebUiServices;
 		http = await createPocketHttp({
 			...options.transport,
+			hostManagement: options.hostManagement && {
+				targetId: options.hostManagement.targetId,
+				endpoint: options.hostManagement.endpoint,
+				certificateSha256: options.hostManagement.certificateSha256,
+				certificatePem: options.hostManagement.certificatePem,
+				issue: (loginId, personId) => options.hostManagement!.authority.issue(loginId, personId),
+			},
+			dataDir: options.runtime.dataDir,
+			localPairing:
+				options.pairOwnerFile && issueLocalDevice
+					? {
+							dataDir: options.runtime.dataDir,
+							ownerFile: options.pairOwnerFile,
+							redeem: () => issueLocalDevice!(ownerId),
+							stop: options.onLocalStop,
+							ready: options.isLocalReady,
+							runningRelease: options.runningRelease,
+						}
+					: undefined,
+			ownerId,
 			runtime,
 			people,
 			workspace,
@@ -342,9 +444,9 @@ export async function startPocket(options: PocketProductOptions) {
 			collaboration,
 			credentials,
 			modelConfiguration: options.modelConfiguration,
-			webuiServices,
+			webuiServices: resolvedWebUiServices,
 			notifications,
-			extensions,
+			extensions: resolvedExtensions,
 			assets,
 			inlineStyleHashes: frontend.manifest.inlineStyleHashes,
 			workers: frontend.manifest.workers,
@@ -356,31 +458,55 @@ export async function startPocket(options: PocketProductOptions) {
 			workspace,
 			sessions,
 			collaboration,
-			extensions,
+			extensions: resolvedExtensions,
 			http,
 			initialOwner,
 			close: async () => {
 				if (closed) return;
 				closed = true;
-				try {
-					await http!.close();
-				} finally {
-					try {
-						await releaseServices();
-					} finally {
-						await runtime.close();
+				let failure: unknown;
+				let failed = false;
+				const recordFailure = (error: unknown) => {
+					if (!failed) {
+						failed = true;
+						failure = error;
 					}
+				};
+				try {
+					await http?.close({ deferControl: true });
+				} catch (error) {
+					recordFailure(error);
 				}
+				try {
+					await releaseServices();
+				} catch (error) {
+					recordFailure(error);
+				}
+				try {
+					await runtime.close();
+				} catch (error) {
+					recordFailure(error);
+				}
+				try {
+					await http?.closeControl?.({ preserveRecord: failed });
+				} catch (error) {
+					recordFailure(error);
+				}
+				if (failed) throw failure;
 			},
 		});
 	} catch (error) {
 		try {
-			await http?.close();
+			await http?.close({ deferControl: true });
 		} finally {
 			try {
 				await releaseServices();
 			} finally {
-				await runtime.close();
+				try {
+					await runtime.close();
+				} finally {
+					await http?.closeControl?.({ preserveRecord: true });
+				}
 			}
 		}
 		throw error;

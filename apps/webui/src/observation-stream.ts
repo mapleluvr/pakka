@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { setTimeout as delay } from "node:timers/promises";
+
 import type { ServerResponse } from "node:http";
 import type { ConversationRef } from "@pakka/agent";
 import type {
@@ -82,8 +82,48 @@ export async function streamPocketObservation(options: PocketObservationStreamOp
 		sequence = current;
 		return current;
 	};
+	const stop = new AbortController();
+	const leases: ReturnType<PocketPeople["lease"]>[] = [];
+	let pending = false;
+	let notify: (() => void) | undefined;
+	const wake = () => {
+		pending = true;
+		notify?.();
+	};
+	const wait = async () => {
+		if (!pending && !signal.aborted && !stop.signal.aborted) {
+			await new Promise<void>((resolve) => {
+				const timer = setTimeout(resolve, options.pollMs);
+				notify = () => {
+					clearTimeout(timer);
+					resolve();
+				};
+			});
+			notify = undefined;
+		}
+		pending = false;
+	};
 	try {
 		check();
+		// Coalesce live hints; authoritative snapshots and patches remain the wire protocol.
+		for (const state of states) {
+			const lease = people.lease(actor, "read", { resourceId: people.resourceId(state.ref), ttlMs: 600000 });
+			leases.push(lease);
+			const events = client.observe(state.ref, AbortSignal.any([signal, stop.signal, lease.signal]));
+			void (async () => {
+				try {
+					for await (const event of events) {
+						if (event.kind === "resyncRequired") state.revision = undefined;
+						wake();
+					}
+				} catch {
+					/* A lost subscription must resubscribe under fresh authority. */
+				} finally {
+					stop.abort();
+					wake();
+				}
+			})();
+		}
 		res.writeHead(200, {
 			"Content-Type": "text/event-stream; charset=utf-8",
 			Connection: "keep-alive",
@@ -91,7 +131,7 @@ export async function streamPocketObservation(options: PocketObservationStreamOp
 		});
 		res.flushHeaders();
 		if (options.reconnected) await emit({ kind: "resnapshot" });
-		while (!signal.aborted) {
+		while (!signal.aborted && !stop.signal.aborted) {
 			check();
 			for (const state of states) {
 				const revision = client.observationRevision(state.ref);
@@ -132,7 +172,7 @@ export async function streamPocketObservation(options: PocketObservationStreamOp
 				}
 			}
 			if (Date.now() - lastSent >= 15000) await write(": heartbeat\n\n");
-			await delay(options.pollMs, undefined, { signal });
+			await wait();
 		}
 	} catch {
 		// No payload is published after invalidated authority. A slow queue is discarded, not accumulated.
@@ -145,6 +185,8 @@ export async function streamPocketObservation(options: PocketObservationStreamOp
 			}
 		}
 	} finally {
+		stop.abort();
+		for (const lease of leases) lease.close();
 		for (const state of states) {
 			state.previous = undefined;
 			state.human = "";

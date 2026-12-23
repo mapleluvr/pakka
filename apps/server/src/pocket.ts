@@ -106,7 +106,10 @@ export {
 	recoverPocketOwner,
 	revokeRestoredPocketAccess,
 } from "./pocket-people.js";
-export type { PocketOwnerRecovery } from "./pocket-people.js";
+export { createHostManagementHandler } from "./host-management.js";
+export type { HostManagementOptions, HostManagementAction } from "./host-management.js";
+export { HostLoginAuthority } from "./host-login-authority.js";
+export type { PocketOwnerRecovery, PocketLoginAuthority, PocketLoginSnapshot } from "./pocket-people.js";
 export type {
 	PocketPeople,
 	PocketPeopleOptions,
@@ -126,13 +129,20 @@ export type {
 	PocketCredentialWrite,
 	PocketCredentialClient,
 } from "./pocket-credentials.js";
-export { resolveDirectory, listDirectories } from "./pocket-directories.js";
-export type { PocketDirectories } from "./pocket-directories.js";
+export {
+	resolveDirectory,
+	listDirectories,
+	createDirectory,
+	DirectoryCreationRefused,
+	directoryWithin,
+} from "./pocket-directories.js";
+export type { PocketDirectories, DirectoryCreation } from "./pocket-directories.js";
 export {
 	createPocketWorkspace,
 	PocketMetadataConflict,
 	PocketInputLookupUnsupported,
 	PocketConfigurationRefused,
+	PocketModelNotAllowedError,
 } from "./pocket-workspace.js";
 export { scopeContentReference, scopeConversationEntries } from "./pocket-history.js";
 export type {

@@ -144,7 +144,7 @@ export class PiAdapter {
 			modelKeys.add(model.key);
 		}
 		for (const policy of options.inference?.policies ?? [])
-			if (policy.modelKeys.some((key) => !modelKeys.has(key)))
+			if (policy.modelKeys === null || policy.modelKeys.some((key) => !modelKeys.has(key)))
 				throw new Error("Inference model policy is not allowlisted");
 		await mkdir(options.dataDir, { recursive: true });
 		const settingsManager = SettingsManager.inMemory(
@@ -243,15 +243,14 @@ export class PiAdapter {
 				parameters: structuredClone(t.parameters) as ToolDefinition["parameters"],
 				execute: async (_id, args, signal) => {
 					if (!adapter || !adapter.#runScope) throw new Error("Tool has no run invocation scope");
-					return control.invoke(adapter.#runScope, async (scope) => ({
-						content: [
-							{
-								type: "text" as const,
-								text: await t.execute(clean<Record<string, unknown>>(args), signal, scope),
-							},
-						],
-						details: {},
-					}));
+					return control.invoke(adapter.#runScope, async (scope) => {
+						const out = await t.execute(clean<Record<string, unknown>>(args), signal, scope);
+						const text = typeof out === "string" ? out : typeof out.content === "string" ? out.content : JSON.stringify(out.content ?? "");
+						return {
+							content: [{ type: "text" as const, text }],
+							details: typeof out === "string" ? {} : (out.details ?? {}),
+						};
+					});
 				},
 			})),
 		});
@@ -371,6 +370,12 @@ export class PiAdapter {
 				available: true,
 			})),
 		);
+	}
+	captureInference() {
+		return (key: string) => {
+			const model = this.#inferenceModels.get(key);
+			return model && { maxOutputTokens: model.model.maxTokens, infer: this.infer.bind(this) };
+		};
 	}
 	async infer(
 		request: InferenceRequest,

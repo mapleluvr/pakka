@@ -78,6 +78,6 @@ Runtime 默认使用 `RuntimeOptions.execution`。profile 可声明自己的 `ex
 - [多 Conversation、配置与恢复](../../packages/agent/test/execution-runtime.test.ts)
 - [句柄、取消与清理](../../packages/agent/test/execution-lifecycle.test.ts)、[未完成操作与关闭](../../packages/agent/test/execution-disposal.test.ts)
 - [配置/未知效果门禁](../../packages/agent/test/execution-guards.test.ts)、[reader 错误](../../packages/agent/test/execution-reader-failure.test.ts)、[原生工具跨重开撤销](../../packages/agent/test/execution-native-revocation.test.ts)
-- [独立安装消费者](../../scripts/consumer-execution.mjs)：复制到安装了打包产物的独立目录，以 `node execution.mjs` 运行；脚本自己启动 loopback 确定性 provider，验证真实文件、命令与重开。`npm run smoke:package` 也包含该消费者。
+- [独立安装消费者](../../consumer/execution.mjs)：复制到安装了打包产物的独立目录，以 `node execution.mjs` 运行；脚本自己启动 loopback 确定性 provider，验证真实文件、命令与重开。`npm run smoke:package` 也包含该消费者。
 
 当前关系见[执行环境声明](../state/execution-environment.md)；固定版本的检查结果保存在对应变更记录，而不是作为 API 定义。

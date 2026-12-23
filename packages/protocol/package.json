@@ -8,6 +8,10 @@
 			"types": "./dist/index.d.ts",
 			"import": "./dist/index.js"
 		},
+		"./gui": {
+			"types": "./dist/gui.d.ts",
+			"import": "./dist/gui.js"
+		},
 		"./pocket": {
 			"types": "./dist/pocket.d.ts",
 			"import": "./dist/pocket.js"

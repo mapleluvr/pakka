@@ -1,6 +1,6 @@
 import type { RuntimeOptions, CatalogOptions } from "@pakka/agent";
 import type { RelayEnvelope } from "@pakka/mas";
-import { validateMasProfileTelegraph, type MasProfilePacksOptions } from "@pakka/mas-devpack/agent";
+import { validateRuntimeContributions, type RuntimeContributionSpec } from "./runtime-contributions.ts";
 export type WorkerCommand =
 	| "init"
 	| "view"
@@ -29,8 +29,8 @@ export interface WorkerResponse {
 export interface WorkerConfiguration {
 	readonly runtime: RuntimeOptions & { readonly reservedSessionId: string };
 	readonly catalog: CatalogOptions;
-	/** Trusted named contributions; no function bodies, endpoints or arbitrary code cross IPC. */
-	readonly devpack?: MasProfilePacksOptions;
+	/** Trusted host module selection and finite configuration over the private manager IPC. */
+	readonly contributions?: readonly RuntimeContributionSpec[];
 }
 export function object(value: unknown): value is Record<string, unknown> {
 	return !!value && typeof value === "object" && !Array.isArray(value);
@@ -68,7 +68,7 @@ function keys(value: Record<string, unknown>, allowed: readonly string[]): void 
 export function configuration(value: unknown): asserts value is WorkerConfiguration {
 	if (!object(value) || !object(value.runtime) || !object(value.catalog))
 		throw new Error("Invalid worker configuration");
-	keys(value, ["runtime", "catalog", "devpack"]);
+	keys(value, ["runtime", "catalog", "contributions"]);
 	const runtime = value.runtime,
 		catalog = value.catalog;
 	keys(runtime, [
@@ -120,49 +120,7 @@ export function configuration(value: unknown): asserts value is WorkerConfigurat
 			))
 	)
 		throw new Error("Unsupported worker profiles");
-	if (value.devpack !== undefined) {
-		const pack = value.devpack;
-		if (!object(pack) || !object(pack.profiles) || !Object.keys(pack.profiles).length)
-			throw new Error("Invalid worker DevPack preset");
-		keys(pack, ["profiles", "operationTimeoutMs", "telegraphByProfile"]);
-		const profiles = new Set([
-			"default",
-			...(Array.isArray(runtime.profiles)
-				? runtime.profiles.filter(object).map((profile) => profile.id)
-				: []),
-		]);
-		const grants = [
-			"discover",
-			"send",
-			"reply",
-			"observe",
-			"spawn",
-			"steer",
-			"abort",
-			"retire",
-			"configure",
-			"fork",
-		];
-		for (const [id, list] of Object.entries(pack.profiles))
-			if (
-				!identity(id) ||
-				!profiles.has(id) ||
-				!Array.isArray(list) ||
-				list.length > grants.length ||
-				new Set(list).size !== list.length ||
-				list.some((grant) => typeof grant !== "string" || !grants.includes(grant))
-			)
-				throw new Error("Unapproved worker DevPack profile/grant");
-		validateMasProfileTelegraph(pack.telegraphByProfile, pack.profiles);
-		if (
-			pack.operationTimeoutMs !== undefined &&
-			(!Number.isSafeInteger(pack.operationTimeoutMs) ||
-				typeof pack.operationTimeoutMs !== "number" ||
-				pack.operationTimeoutMs < 1 ||
-				pack.operationTimeoutMs > 120000)
-		)
-			throw new Error("Invalid worker DevPack deadline");
-	}
+	validateRuntimeContributions(value.contributions);
 	keys(catalog, ["namespace", "maxDeliveries", "maxPending"]);
 	if (
 		!identity(catalog.namespace) ||
@@ -197,7 +155,6 @@ export function envelope(value: unknown): asserts value is RelayEnvelope {
 		!identity(value.input.requestId) ||
 		typeof value.input.text !== "string" ||
 		!value.input.text.trim() ||
-		value.input.text.length > 65536 ||
 		!["prompt", "steer", "followUp"].includes(String(value.input.mode ?? "prompt"))
 	)
 		throw new Error("Invalid worker delivery envelope");

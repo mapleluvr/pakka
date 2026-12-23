@@ -62,6 +62,6 @@ OpenSpec strict、改动文件格式、内部文档链接与 `git diff --check` 
 | `@pakka/rsi`        | `93161a4e8470176b012efb3b0cbf485e4732420e50284a88b3fb969ab5837ea8` |
 | Node `@pakka/webui` | `7a5f45f28ababfcd040f1cbba235d48dba0c145242bb915a1c0cd58dfc8a35ed` |
 
-前端固定前两项归档；RSI 构建固定纯 UI SDK 的身份见 [integrations/webui](../../integrations/webui/README.md)。格式整理前的完整安装版证据与最终归档对照都在本地包中；SDK/服务协议/资产格式和 hash 分别核对。
+前端固定前两项归档；RSI 构建固定纯 UI SDK 的身份见 [integrations/webui](../../product/README.md)。格式整理前的完整安装版证据与最终归档对照都在本地包中；SDK/服务协议/资产格式和 hash 分别核对。
 
 本地证据包：`pakka-webui-phase-2-evidence.zip`，18,401,331 字节，整体 SHA-256 为 `69fed4b9144ebe6f8d3b12e3367e341ab94e3ecd194f07860a260a37d8e85b67`。保全目录为工作区 `.backups/webui-phase-2-469f2ebb-2b96-4318-a438-bda676392421/`，762 个归档成员已逐项读取并核对 hash。原始证据及归档不提交 Git、不上传 GitHub；数据和凭据另保留在隔离目录，云端存储由用户管理。

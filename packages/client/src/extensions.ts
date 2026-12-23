@@ -1,3 +1,8 @@
+import {
+	deviceTransport,
+	remoteTransportMode,
+	validateTransportOptions,
+} from "./device-transport.ts";
 import { PocketRemoteError } from "./pocket.ts";
 import { identity } from "@pakka/protocol";
 import type { PocketClientOptions, PocketRequestOptions } from "./pocket.ts";
@@ -155,6 +160,7 @@ export function createExtensionClient(
 		readonly serverId?: () => string | null;
 	},
 ): ExtensionClient {
+	validateTransportOptions(options);
 	let endpoint: URL;
 	try {
 		endpoint = new URL(options.endpoint);
@@ -168,14 +174,17 @@ export function createExtensionClient(
 		endpoint.password ||
 		endpoint.search ||
 		endpoint.hash ||
-		(typeof globalThis.location !== "undefined" && globalThis.location.origin !== endpoint.origin)
+		(!remoteTransportMode(options) &&
+			typeof globalThis.location !== "undefined" &&
+			globalThis.location.origin !== endpoint.origin)
 	)
 		throw new Error("Explicit same-origin extension endpoint required");
 	const timeoutMs = options.timeoutMs ?? 10000;
 	if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60000)
 		throw new Error("Invalid finite extension deadline");
 	const url = endpoint.href;
-	const independent = endpoint.pathname === "/pakka-webui/extensions/rpc";
+	const independent =
+		remoteTransportMode(options) || endpoint.pathname === "/pakka-webui/extensions/rpc";
 	let serverId: string | undefined;
 	const declarations = new Map<string, ExtensionRegistration>();
 	async function request(
@@ -193,18 +202,16 @@ export function createExtensionClient(
 		input.signal?.addEventListener("abort", abort, { once: true });
 		const timer = setTimeout(abort, timeoutMs);
 		try {
-			const csrf = options.csrf?.() ?? null;
-			if (csrf !== null && !/^[a-zA-Z0-9_-]{43}$/.test(csrf))
-				throw new Error("Invalid extension CSRF binding");
-			const response = await fetch(url, {
+			const transport = deviceTransport(options);
+			const response = await (options.fetch ?? fetch)(url, {
 				method: "POST",
 				headers: {
 					"Content-Type": "application/json",
-					...(csrf ? { "X-Pakka-CSRF": csrf } : {}),
+					...transport.headers,
 					...(independent ? { "X-Pakka-Person": personId!, "X-Pakka-Server": expectedServer! } : {}),
 				},
 				body: JSON.stringify(encoded),
-				credentials: "same-origin",
+				credentials: transport.credentials,
 				cache: "no-store",
 				redirect: "error",
 				signal: controller.signal,

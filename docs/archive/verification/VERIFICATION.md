@@ -150,7 +150,7 @@ full C2 recovery and Dynamite integration are not newly claimed by these fixes.
 The first implementation slice is on `feat/monorepo-mas-migration`, based on documentation
 commit `84bffb141bc610ed0c322e081c192a0e39508c4b` (production code unchanged from `6c77632`).
 The executable gate is `npm run test:dynamite`; pins and limits are in
-[integrations/dynamite](../../../integrations/dynamite/README.md). This is not M0 completion or MAS acceptance.
+[integrations/dynamite](../../../docs/archive/integrations/README.md). This is not M0 completion or MAS acceptance.
 
 | Gate                                                             | Initial result                                                                                                   |
 | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |

@@ -22,6 +22,14 @@ test(
 			});
 			assert.equal(ok.status, 200);
 			controller.abort();
+			const remote = await fetch(m.http.origin + "/pakka-webui/events?" + query, {
+				headers: {
+					Origin: "https://gui.example",
+					Authorization: "Bearer " + /pakka_pocket=([^;]+)/.exec(m.admin.cookies)![1],
+				},
+			});
+			assert.equal(remote.status, 200);
+			await remote.body!.cancel();
 			const foreign = new URLSearchParams(query);
 			foreign.set("expectedPersonId", "another-person");
 			const denied = await fetch(m.http.origin + "/pocket/events?" + foreign, {

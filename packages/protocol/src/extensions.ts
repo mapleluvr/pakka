@@ -39,10 +39,32 @@ export interface ExtensionCommand {
 export interface ExtensionInterface {
 	readonly id: string;
 	readonly title: string;
-	readonly slot: "page" | "sheet" | "panel" | "settings";
+	readonly slot: "page" | "sheet" | "panel" | "settings" | "custom";
 	readonly scope: "app" | "conversation";
 	readonly export: string;
 	readonly navigation: boolean;
+}
+export interface ExtensionMetadata {
+	readonly description: string;
+	readonly publisher: string;
+	readonly source: string;
+	readonly interaction: string;
+	readonly capabilities: string;
+}
+export interface ExtensionUiEntry {
+	readonly id: string;
+	readonly title: string;
+	readonly location: "conversation" | "workbench" | "settings";
+	readonly scope: "app" | "conversation";
+	readonly interface?: string;
+	/** Named UI action receiving the same explicit UI context and service binding as a view. */
+	readonly export?: string;
+}
+export interface ExtensionResident {
+	readonly id: string;
+	readonly title: string;
+	readonly scope: "app" | "conversation";
+	readonly export: string;
 }
 export type ExtensionFacet = "agent" | "backend" | "webui" | "client";
 export interface ExtensionManifest {
@@ -63,6 +85,9 @@ export interface ExtensionManifest {
 			readonly styles?: readonly string[];
 		};
 	};
+	readonly metadata?: ExtensionMetadata;
+	readonly entries?: readonly ExtensionUiEntry[];
+	readonly residents?: readonly ExtensionResident[];
 	readonly services?: readonly string[];
 	readonly jobs?: readonly string[];
 	readonly actions: readonly ExtensionAction[];
@@ -306,7 +331,7 @@ export function decodeManifest(value: unknown): ExtensionManifest {
 	shape(
 		value,
 		["api", "id", "version", "title", "facets", "actions", "commands", "interfaces"],
-		["services", "jobs"],
+		["services", "jobs", "metadata", "entries", "residents"],
 	);
 	if (
 		value.api !== 1 ||
@@ -362,6 +387,36 @@ export function decodeManifest(value: unknown): ExtensionManifest {
 	ids(value.commands, "id");
 	ids(value.commands, "slash");
 	ids(value.interfaces, "id");
+	const uiV2 = isRecord(value.facets.webui) && value.facets.webui.api === 2;
+	if (uiV2 || value.metadata !== undefined) {
+		shape(value.metadata, ["description", "publisher", "source", "interaction", "capabilities"]);
+		for (const item of Object.values(value.metadata))
+			if (typeof item !== "string" || !item.trim() || item.length > 2048 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(item))
+				throw new Error("Invalid extension metadata");
+	}
+	if (value.entries !== undefined || value.residents !== undefined) {
+		if (!uiV2) throw new Error("UI entries and residents require UI API 2");
+		for (const name of ["entries", "residents"] as const) {
+			const rows = value[name] ?? [];
+			list(rows, 64);
+			ids(rows, "id");
+			for (const row of rows) {
+				if (name === "entries") shape(row, ["id", "title", "scope", "location"], ["interface", "export"]);
+				else shape(row, ["id", "title", "scope", "export"]);
+				if (!extensionId(row.id) || !title(row.title) || !["app", "conversation"].includes(String(row.scope)))
+					throw new Error("Invalid UI contribution");
+				if (name === "entries") {
+					if (!["conversation", "workbench", "settings"].includes(String(row.location)) ||
+						(row.location === "conversation") !== (row.scope === "conversation") ||
+						(typeof row.interface === "string") === (typeof row.export === "string"))
+						throw new Error("Invalid UI entry target");
+					if (row.interface !== undefined && !value.interfaces.some((view) => isRecord(view) && view.id === row.interface && view.scope === row.scope))
+						throw new Error("Unknown UI entry interface");
+				}
+				if (row.export !== undefined && !key(row.export)) throw new Error("Invalid UI export");
+			}
+		}
+	}
 	for (const row of value.actions) {
 		shape(row, ["id", "version", "scope", "permission", "effect", "timeoutMs", "input", "output"]);
 		if (
@@ -401,7 +456,7 @@ export function decodeManifest(value: unknown): ExtensionManifest {
 			!extensionId(row.id) ||
 			!title(row.title) ||
 			typeof row.slot !== "string" ||
-			!["page", "sheet", "panel", "settings"].includes(row.slot) ||
+			!["page", "sheet", "panel", "settings", ...(uiV2 ? ["custom"] : [])].includes(row.slot) ||
 			typeof row.scope !== "string" ||
 			!["app", "conversation"].includes(row.scope) ||
 			!key(row.export) ||

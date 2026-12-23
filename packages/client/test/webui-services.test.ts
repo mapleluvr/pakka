@@ -474,3 +474,55 @@ test("WebUI people client: correlates actor, request and exact permission intent
 		});
 	}
 });
+
+test("Model reference client: only publishes the requested query, provider, offset and revision", async () => {
+	const query = { query: "local", provider: "test", offset: 1, revision: "fixed" };
+	let override: Partial<typeof query> = {},
+		calls = 0;
+	const server = createServer(async (request, response) => {
+		const parts: Buffer[] = [];
+		for await (const part of request) parts.push(part);
+		const envelope = decodeWebUiRequest(JSON.parse(Buffer.concat(parts).toString("utf8")));
+		calls++;
+		response.setHeader("Content-Type", "application/json");
+		response.end(
+			JSON.stringify({
+				api: WEBUI_SERVICE_API,
+				requestId: envelope.requestId,
+				serverId: "server",
+				result: {
+					kind: "model-reference",
+					page: {
+						...query,
+						...override,
+						status: "ready",
+						piVersion: "1.7.0",
+						fetchedAt: 1,
+						total: 1,
+						providers: ["test"],
+						models: [],
+						nextOffset: null,
+					},
+				},
+			}),
+		);
+	});
+	const listening = await listenHttp(server, { host: "127.0.0.1" });
+	try {
+		const client = createWebUiServiceClient({
+			endpoint: `http://127.0.0.1:${listening.port}/pakka-webui/services`,
+			personId: () => "person",
+			serverId: () => "server",
+		});
+		const read = () => client.request({ op: "model-reference.read", query });
+		assert.equal((await read()).page.revision, "fixed");
+		for (override of [{ query: "other" }, { provider: "elsewhere" }, { offset: 0 }, { revision: "other" }])
+			await assert.rejects(read(), { code: "UNKNOWN", outcome: "unknown" });
+		assert.equal(calls, 5);
+	} finally {
+		await new Promise<void>((resolve, reject) => {
+			server.close((error) => (error ? reject(error) : resolve()));
+			server.closeAllConnections();
+		});
+	}
+});

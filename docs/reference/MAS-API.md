@@ -60,13 +60,13 @@ const mas = await createMas({ runtime, namespace: "crew", maxPending: 4, informC
 
 `mas.revoke(principal)` 撤销该服务实例已发行 client closure；重新授予由宿主显式 `connect`。service instance 是 authority issuer，不能把另一个独立实例当作同一 issuer 的撤权通道。Session 关闭或 scope 结束时旧 closure 失效；重开不恢复旧权限。
 
-工具调用通过 `client.forInvocation(scope)` 绑定实际 native invocation，scope 来自 gate 配置的 tool executor。复制、foreign Conversation 和过期 scope 无效。可选 [DevPack](MAS-DEVPack-API.md) 将批准的通信与管理能力提供为模型工具。`authorize(action)` 仅检查既有 grant；`withAuthority(check)` 只能收窄 lease，后续 `forInvocation` 和再组合继续保留原 check 链。`inbox()` 在 reply grant 下仅返回自己的 incoming receipt metadata，不返回 payload 或 peer transcript。
+工具调用通过 `client.forInvocation(scope)` 绑定实际 native invocation，scope 来自 gate 配置的 tool executor。复制、foreign Conversation 和过期 scope 无效。可选 [DevPack](../state/domain-repositories.md) 将批准的通信与管理能力提供为模型工具。`authorize(action)` 仅检查既有 grant；`withAuthority(check)` 只能收窄 lease，后续 `forInvocation` 和再组合继续保留原 check 链。`inbox()` 在 reply grant 下仅返回自己的 incoming receipt metadata，不返回 payload 或 peer transcript。
 
 ## A2A 与回执
 
 `send()` 是原生请求路径：发送者请求对方形成具体新产物或决定，继续使用原 `prompt | steer | followUp` 投递行为。`inform(target, { requestId, text })` 是无需回答的被动贡献，要求 `inform` grant，受目标 profile、活跃状态、recipient admission、身份/内容冲突和有限持久容量约束；相同来源身份和 requestId 重试复用原记录，冲突拒绝。它只写受控 RuntimeRecords，不创建原生 input、GenerationTask、provider request 或确认回执。既有 recipient admission hook 收到的被动 inform 会带 `intent: "inform"`；原生 send/request/reply callback 对象不带此字段，保持原有形状。
 
-使用 inform 时，宿主同时将 `createMasInformContext({ namespace, profiles, maxInforms?, maxContextMessages?, maxContextCharacters? })` 返回的 `source` 显式加入 `createRuntime` 的 `contextSources`，并将该 context 对象传给 `createMas`。记录只在精确目标的后续自然请求中作为不可信、来源标注的有界上下文出现；默认累计容量 256 条、默认从最新记录开始最多投影 32 条和 65,536 UTF-16 code units。`maxContextCharacters` 默认 65,536，可显式设为 512 到 65,536 之间的更小预算；首尾 framing 标记计入预算，renderer 输出不超过配置值。Runtime 对所有 sources 的 text 合计还有一个 65,536 code units 的共享上限，没有独立的 per-source 字符上限。上下文不写回 transcript。receipt 为 `pending`：公开 RuntimeContextSource 没有绑定确切 GenerationTask 的完成 callback，不能证明这段贡献被理解或消费。成功、失败、取消、超时及 unknown 都不自动清除或改变 pending 状态，即 at-least-once 投影。
+使用 inform 时，宿主同时将 `createMasInformContext({ namespace, profiles, maxInforms?, maxContextMessages?, maxContextCharacters? })` 返回的 `source` 显式加入 `createRuntime` 的 `contextSources`，并将该 context 对象传给 `createMas`。记录只在精确目标的后续自然请求中作为不可信、来源标注的有界上下文出现；默认累计容量 256 条、默认从最新记录开始最多投影 32 条和 65,536 UTF-16 code units。`maxContextCharacters` 默认 65,536，可显式设为 512 到 65,536 之间的更小预算；首尾 framing 标记计入预算，renderer 输出不超过配置值。现行 `@pakka/agent@0.7.0` 的 Runtime 对所有 sources 的 text 合计还有一个 65,536 code units 的共享上限（已采用演进目标将在后续批次移除该 Runtime 全局共享硬上限，同时保留 MAS `inform` 自身预算，详见 [MAS 状态](../state/mas.md) 与 `openspec/changes/evolve-agent-runtime-contracts/`）。上下文不写回 transcript。receipt 为 `pending`：公开 RuntimeContextSource 没有绑定确切 GenerationTask 的完成 callback，不能证明这段贡献被理解或消费。成功、失败、取消、超时及 unknown 都不自动清除或改变 pending 状态，即 at-least-once 投影。
 
 `reply(receiptId, input)` 验证实际 incoming 根请求及 source/target 后，只允许一个可接受的 response。首次目标非 active/not-ready 时不创建 reservation。recipient admission 首次明确拒绝时，服务通过同一个 ready Runtime session-bound RuntimeRecords 对 root ID、reservation fingerprint 与 ledger versions 做 CAS 清理 provisional reservation；即使等待期间撤销发起 client，也释放该次 active capacity，但随后仍重验 client grant 并拒绝原调用，不恢复其 authority 或 dispatch。admission 抛错/unknown、明确通过后撤权、reservation commit unknown 或 native delivery unknown 均保留原 identity/payload 绑定；已批准/unknown 的响应在后续重试被拒绝也不能释放。相同 identity/payload 重试重新校验 recipient admission 并复用原 native request；同一 root 的不同 identity/payload 拒绝，response 不能作为新的 reply root。MAS namespace 下同时处于 admission/已批准状态的 response reservation 最多 256 条。`mas_ask` 仍等待 generation receipt，不是应用级回答。
 
@@ -88,7 +88,7 @@ Catalog v2 使用轻量接纳索引及独立投递文档。v1 存储可被只读
 
 `Mas.history(query?, check?, accepts?)` 向受信任宿主返回最近优先的有界 delivery 页；每页最多 64 条，游标是原持久回执 ID。正文、实际发起者、时间与显式 `replyTo` 属于独立 observation；`DeliveryReceipt.status` 保持原生含义。原请求核对继续匹配原生输入身份及有效载荷，复用同一 admission 并保留首次提交的实际发起记录；新记录的显式回复关联也须一致。成员的 `creation` 保存真实创建来源和可选 fork 历史来源。旧记录缺少的信息保持缺失。
 
-此接口位于宿主 `Mas` 服务。业务 `MasClient` 的 grants 与既有 own-inbox 范围保持原边界；人类 Board 由受控服务先执行双端 read 过滤，再分页与搜索，完成异步读取后重新验权。操作方式见 [MAS Board](../guides/MAS-BOARD.md)。
+此接口位于宿主 `Mas` 服务。业务 `MasClient` 的 grants 与既有 own-inbox 范围保持原边界；人类 Board 由受控服务先执行双端 read 过滤，再分页与搜索，完成异步读取后重新验权。操作方式见 [MAS Board](../state/domain-repositories.md)。
 
 ## 生命周期、配置与失败
 
@@ -104,4 +104,4 @@ configure 只选择 runtime 批准的 profile，要求 idle active 成员，发�
 
 retire 先停止 admission，再 native abort/drain，最后保存 retired tombstone；原始 transcript、delivery 与花费记录保留。未知 persistence 封闭整个对应 Session，MAS view 报 unknown；未确认 commit 不自动重建。可归因的 Conversation 故障封闭该成员；共享存储故障封闭所属 Session。
 
-同 Session 之外的进程内多 Session、独立 worker 和 outbox/reconciliation 由 [Broker API](BROKER-API.md) 装配；模型工具见 [DevPack API](MAS-DEVPack-API.md)，远端 client/CLI 装配见[应用指南](../guides/MAS-APPLICATION-API.md)。应用脚本可组合这些端口编写协作流程，见[协作流程指南](../guides/MAS-WORKFLOWS.md)。
+同 Session 之外的进程内多 Session、独立 worker 和 outbox/reconciliation 由 [Broker API](BROKER-API.md) 装配；模型工具见 [DevPack API](../state/domain-repositories.md)，远端 client/CLI 装配见[应用指南](../guides/MAS-APPLICATION-API.md)。应用脚本可组合这些端口编写协作流程，见[协作流程指南](../state/domain-repositories.md)。

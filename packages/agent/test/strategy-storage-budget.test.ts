@@ -304,20 +304,30 @@ test("a job checks each explicit fallback with the same source and preserves zer
 	}
 });
 
-test("public inference policy rejects non-finite or missing budgets at bootstrap", async () => {
-	for (const bad of [0, -1, Infinity, NaN]) {
+test("public inference policy rejects invalid budgets and accepts an unlimited lifetime with bounded jobs", async () => {
+	for (const bad of [-1, Infinity, NaN, undefined]) {
 		const f = await fixture();
 		try {
 			const config = inferencePolicy(f.endpoint);
 			config.inference = {
 				...config.inference!,
-				policies: [{ ...config.inference!.policies[0], maxCalls: bad }],
+				// Exercise malformed JavaScript configuration, including a missing required budget.
+				policies: [{ ...config.inference!.policies[0], maxCalls: bad as number }],
 			};
 			await assert.rejects(f.start(config), /finite|budget|policy/);
 			assert.equal(f.requests.length, 0);
 		} finally {
 			await f.close();
 		}
+	}
+	const f = await fixture();
+	try {
+		const config = inferencePolicy(f.endpoint);
+		config.inference = { ...config.inference!, policies: [{ ...config.inference!.policies[0], maxCalls: 0 }] };
+		await f.start(config);
+		assert.equal(f.requests.length, 0);
+	} finally {
+		await f.close();
 	}
 });
 

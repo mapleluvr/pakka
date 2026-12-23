@@ -18,6 +18,10 @@ export interface StorageMaintenanceWork {
 }
 /** Trusted offline access. Does not construct a Harness, scheduler, model or tool. */
 export interface StorageMaintenanceOptions {
+	/** Test the candidate writer on a temporary consistent copy. Commit is disabled, backup preserves the original. */
+	readonly inspection?: "isolated-snapshot";
+	/** Reject an in-place writer if opening it would upgrade the source schema. */
+	readonly preserveSchema?: boolean;
 	readonly storageDir: string;
 	readonly expectedSessionId?: string;
 	readonly stores: readonly RuntimeStoreOptions[];
@@ -50,6 +54,92 @@ export interface WriterRecoveryReceipt {
 	readonly storageFile: string;
 	readonly pid: number;
 	readonly nonce: string;
+}
+export interface CodemodeOptions {
+	readonly enabled: boolean;
+	readonly inlineBudget?: number;
+}
+export interface FacetAdmissionOptions {
+	readonly facetId: string;
+	readonly admitted: boolean;
+}
+export type ToolReplayMode = "safe" | "unsafe";
+export type ToolCaller = "model" | "tools";
+export interface ToolOutputLimits {
+	readonly textMaxUtf16: number;
+	readonly textMaxUtf8Bytes: number;
+	readonly mediaBlockMaxBytes: number;
+	readonly mediaTotalMaxBytes: number;
+	readonly structuredOutputMaxUtf8Bytes: number;
+	readonly structuredOutputMaxDepth: number;
+	readonly detailsMaxUtf8Bytes: number;
+	readonly detailsMaxDepth: number;
+}
+export interface ToolTextBlock {
+	readonly type: "text";
+	readonly text: string;
+}
+export interface ToolMediaBlock {
+	readonly type: "image";
+	readonly mimeType: string;
+	readonly data: string;
+}
+export type ToolContentBlock = ToolTextBlock | ToolMediaBlock;
+export interface ToolResultEnvelope {
+	readonly content?: string | readonly ToolContentBlock[];
+	readonly structuredOutput?: JsonValue;
+	readonly details?: JsonValue;
+	readonly isError?: boolean;
+}
+export type ToolReturnValue = string | ToolResultEnvelope;
+export interface FrozenToolInvocation {
+	readonly target: ConversationRef;
+	readonly sessionId: string;
+	readonly conversationId: string;
+	readonly callId: string;
+}
+export interface RuntimeProfileChange {
+	readonly profile: string;
+	readonly kind: "added" | "changed" | "removed";
+	readonly previous: string | null;
+	readonly next: string | null;
+	readonly inUse: boolean;
+	/** True when upgrading a legacy single-hash managed database whose prior structured fields are unprovable. */
+	readonly legacyUnprovable?: boolean;
+}
+export interface BlockedConversationModelRebind {
+	readonly key: string;
+	readonly conversationId: string;
+	readonly profile: string;
+	readonly currentModel: string;
+}
+export interface RuntimeProfileMigrationOptions {
+	readonly storageDir: string;
+	readonly expectedSessionId: string;
+	readonly runtime: RuntimeOptions;
+	/** Omit for read-only zero-write preview. When set, must match the computed plan digest. */
+	readonly confirmDigest?: string;
+	/** Permit migration while pending tasks, queued inputs, or record work remain (default false). */
+	readonly allowPendingWork?: boolean;
+}
+export interface RuntimeProfileMigrationResult {
+	/** Activation decision independent of whether a stored declaration differs. */
+	readonly reopen: "compatible" | "approval-required" | "blocked";
+	/** Trusted offline comparison. Legacy hashes do not prove the previous structured approval. */
+	readonly currentApproval: import("./internal/approval-descriptor.ts").ProfileApprovalDescriptor | null;
+	readonly targetApproval: import("./internal/approval-descriptor.ts").ProfileApprovalDescriptor;
+	readonly status: "unchanged" | "preview" | "migrated";
+	readonly sessionId: string;
+	readonly storageDir: string;
+	readonly digest: string;
+	readonly current: Readonly<Record<string, string>>;
+	readonly target: Readonly<Record<string, string>>;
+	readonly changes: readonly RuntimeProfileChange[];
+	readonly legacyUnprovable: boolean;
+	readonly blockedConversations: readonly BlockedConversationModelRebind[];
+	readonly pendingTasks: number;
+	readonly queuedInputs: number;
+	readonly pendingRecords: number;
 }
 export type InputMode = "prompt" | "steer" | "followUp";
 export type ReceiptState =
@@ -154,6 +244,8 @@ export interface ProjectedEntryDTO {
 	readonly sourceEntryId: string;
 	readonly messages: readonly MessageDTO[];
 	readonly boundary: "system" | "host-summary" | null;
+	/** Only an unedited mid-conversation pi.system may be crossed by a replacement. */
+	readonly systemDelta?: boolean;
 	readonly excluded: boolean;
 	/** SHA-256 of exact source, effective messages and relevant edit identities. Not a capability. */
 	readonly fingerprint: string;
@@ -184,7 +276,31 @@ export interface ArtifactSnapshot {
 	readonly version: number;
 	readonly records: readonly JsonValue[];
 }
+export interface ContextSlot {
+	readonly sourceId: string;
+	readonly placement: "durable-prefix" | "ephemeral-tail";
+	readonly refresh: "per-request" | "explicit";
+	readonly utf16Length: number;
+	readonly fingerprint: string;
+}
+export interface ContextRefreshOptions {
+	readonly check: () => void;
+	readonly scope?: ToolInvocationScope;
+	readonly sourceIds?: readonly string[];
+	readonly eager?: boolean;
+	readonly signal?: AbortSignal;
+}
+export type ContextRefreshResult =
+	| {
+			readonly status: "refreshed";
+			readonly sourceIds: readonly string[];
+			readonly slots: readonly ContextSlot[];
+	  }
+	| { readonly status: "failed"; readonly reason: "unavailable" };
+
 export interface ContextFrame {
+	/** Mounted request contributions. Absent outside request projection. */
+	readonly contextSlots?: readonly ContextSlot[];
 	readonly durableSessionId?: string;
 	readonly conversationId?: string;
 	readonly providerSessionId?: string;
@@ -230,12 +346,42 @@ export interface SummaryRangeReplacement {
 	/** Include when this summary was produced by a source-authorized job. Checked on every application. */
 	readonly jobScope?: JobScope;
 }
+export interface PrimaryCapacity {
+	readonly hardInputTokens?: number;
+	readonly encoding?: "o200k_base" | "cl100k_base";
+}
+export interface PrimaryRoute {
+	readonly provider: string;
+	readonly model: string;
+	readonly api: string;
+	readonly baseUrl: string;
+}
+export interface ProjectionPreview {
+	readonly requestId: string;
+	readonly workId: string;
+	readonly protectedEntryIds: readonly string[];
+	readonly managed: boolean;
+	readonly api: string;
+	readonly hardInputTokens: number | null;
+	readonly inputTokens: number | null;
+	readonly lowerBound: number | null;
+	readonly outputTokens: number | null;
+	readonly trusted: boolean;
+	readonly protocolComplete: boolean;
+	readonly fingerprint: string;
+	readonly cutTarget: number | null;
+}
+export type ProjectionPreviewer = (plan: ProjectionPlan) => Promise<ProjectionPreview>;
 export type ProjectionPlan =
 	| { readonly status: "disabled"; readonly basis: FrameBasis }
 	| { readonly status: "blocked"; readonly basis: FrameBasis; readonly reason: string }
 	| {
 			readonly status: "apply";
 			readonly basis: FrameBasis;
+			/** Same-request digest obtained from the host preview. */
+			readonly fingerprint?: string;
+			readonly projectionReason?: string;
+			readonly adoption?: { readonly transactionId: string; readonly records: readonly JsonValue[] };
 			readonly patches?: readonly EntryMessagePatch[];
 			readonly renderPatches?: readonly BashExecutionRenderPatch[];
 			readonly replacements?: readonly SummaryRangeReplacement[];
@@ -243,6 +389,7 @@ export type ProjectionPlan =
 export type Projector = (
 	frame: ContextFrame,
 	signal?: AbortSignal,
+	preview?: ProjectionPreviewer,
 ) => ProjectionPlan | Promise<ProjectionPlan>;
 export type ArtifactReceipt =
 	| {
@@ -435,8 +582,9 @@ export interface InferenceModelDefinition {
 }
 export interface InferencePolicy {
 	readonly strategyId: string;
-	readonly modelKeys: readonly string[];
-	/** Durable lifetime limit per strategy+Session, including failed/unknown sent calls. Managed multi-Conversation runtimes enforce this through the Session aggregate; legacy Host has one Conversation. */
+	/** null accepts configured models; an array is an explicit administrator restriction. */
+	readonly modelKeys: readonly string[] | null;
+	/** Durable lifetime limit per strategy+Session; zero leaves this dimension unlimited. */
 	readonly maxCalls: number;
 	readonly maxJobCalls: number;
 	readonly maxOutputTokens: number;
@@ -492,6 +640,7 @@ export interface ConversationProfile {
 	readonly model?: string;
 	readonly thinkingLevel?: ModelThinkingLevel;
 	readonly systemPrompt?: string;
+	readonly codemode?: CodemodeOptions;
 	readonly tools?: HostOptions["tools"];
 }
 export interface RuntimeContextValue {
@@ -505,10 +654,38 @@ export interface RuntimeContextSource {
 	readonly version: number;
 	/** Explicit approved profile selection; no implicit activation by a WebUI facet. */
 	readonly profiles: readonly string[];
+	readonly placement?: "durable-prefix" | "ephemeral-tail";
+	readonly refresh?: "per-request" | "explicit";
 	render(
 		/** Current approved native Conversation cwd, including later directory changes. */
-		input: Readonly<{ target: ConversationRef; cwd: string; signal: AbortSignal | undefined }>,
+		input: Readonly<{
+			target: ConversationRef;
+			cwd: string;
+			signal: AbortSignal | undefined;
+			skills?: readonly string[] | null;
+		}>,
 	): RuntimeContextValue | Promise<RuntimeContextValue>;
+	/** Discover selectable, data-only Skill identities in the same scope as render. */
+	skillIds?(cwd: string): Promise<readonly string[]>;
+}
+export interface ConversationExecutionProfile {
+	readonly model: string;
+	readonly thinkingLevel: ModelThinkingLevel | null;
+	readonly cwd: string | null;
+	readonly instructions: string;
+	readonly plugins: readonly string[] | null;
+	readonly skills: readonly string[] | null;
+}
+export interface ConversationProfileWrite {
+	readonly values: ConversationExecutionProfile;
+	/** Durable consumer metadata, committed with the native configuration and original receipt. */
+	readonly metadata: JsonObject;
+}
+export interface ConversationProfileSnapshot {
+	readonly saved: ConversationProfileWrite | null;
+	readonly effective: ConversationExecutionProfile;
+	readonly plugins: readonly { readonly id: string; readonly available: boolean }[];
+	readonly skills: readonly string[];
 }
 export interface ConversationConfiguration {
 	readonly model: string;
@@ -521,6 +698,12 @@ export type ConversationConfigurationChange = {
 	readonly thinkingLevel?: ModelThinkingLevel;
 };
 export interface RuntimeOptions extends HostOptions {
+	/** Trusted composition before a new/reopened/configured Conversation is returned.
+	 * Use the supplied Host; do not recursively request the same Conversation.
+	 * The callback must undo partial installation when it throws. Cleanup runs on identity rotation and close. */
+	readonly setupConversation?: (
+		context: Readonly<{ runtime: Runtime; target: ConversationRef; host: Host }>,
+	) => void | (() => void | Promise<void>) | Promise<void | (() => void | Promise<void>)>;
 	/** Fixed, trusted Agent contributions; each explicitly selects its allowed profiles and starts disabled. */
 	readonly agentFacets?: readonly import("./agent-facet.ts").AgentFacet[];
 	/** Product cold browsing is opt-in; independent SDK hosts keep the existing eager frame behavior. */
@@ -631,6 +814,8 @@ export interface ConversationContentChunk {
 	readonly complete: boolean;
 }
 export interface TranscriptMessage {
+	/** Committed provider-attempt metadata; absent on live previews and older transports. */
+	readonly call?: import("./model-call-metadata.ts").ModelCallMetadata;
 	readonly role: "user" | "assistant" | "toolResult";
 	readonly content:
 		| string
@@ -648,6 +833,23 @@ export interface ConversationReadOptions {
 	readonly limit?: number;
 	/** Exclusive committed entry boundary within this exact Conversation reference. */
 	readonly beforeEntryId?: string;
+}
+export type ObservationEvent =
+	| { readonly kind: "text" | "thinking"; readonly index: number; readonly delta: string }
+	| {
+			readonly kind: "tool";
+			readonly callId: string;
+			readonly name: string;
+			readonly status: string;
+			readonly parentCallId?: string;
+			readonly outputPreview?: string;
+	  }
+	| { readonly kind: "changed" }
+	| { readonly kind: "resyncRequired"; readonly observationRevision: number };
+export interface ObservationOptions {
+	readonly check: () => void;
+	readonly signal: AbortSignal;
+	readonly capacity?: number;
 }
 export interface ConversationSnapshot {
 	readonly ref: ConversationRef;
@@ -747,6 +949,9 @@ export interface CatalogOptions {
 	readonly maxDeliveries?: number;
 	/** Maximum queued/placed deliveries per recipient, independent of retained history. */
 	readonly maxPending: number;
+	/** Trusted host admission may select any accessible cwd; caller checks still authorize each mutation.
+	 * Accepted directories are retained with the Conversation and survive reopening. Default: runtime roots. */
+	readonly directoryScope?: "host";
 }
 export type MemberLifetime = "persistent" | "temporary" | "task-bound" | "background";
 export interface ConversationCreation {
@@ -774,6 +979,8 @@ export interface CatalogSnapshot {
 	readonly members: readonly CatalogMember[];
 }
 export interface CatalogEnroll extends ConversationSpec {
+	/** Optional precondition on the effective explicit, inherited or profile directory of this member. */
+	readonly expectedCwd?: string;
 	/** Initial model/cwd, committed with the new Conversation; does not replace the base preset. */
 	readonly configuration?: ConversationConfigurationChange;
 	/** Inherit model/cwd only, without changing the approved base profile's tools or instructions. */
@@ -824,7 +1031,8 @@ export interface DeliveryReceipt {
 }
 export type CatalogConfigurationSelection =
 	| { readonly kind: "agent"; readonly change: ConversationConfigurationChange }
-	| { readonly kind: "profile"; readonly profile: string };
+	| { readonly kind: "profile"; readonly profile: string }
+	| { readonly kind: "composed-profile"; readonly change: ConversationProfileWrite };
 export interface CatalogConfigurationIdentity {
 	readonly requestId: string;
 	readonly principal: string;
@@ -867,12 +1075,22 @@ export interface RuntimeCatalog {
 		profile: string,
 		check: () => void,
 		request?: CatalogConfigurationIdentity,
+		expectedCwd?: string,
 	): Promise<CatalogMember>;
 	configureAgent(
 		ref: ConversationRef,
 		change: ConversationConfigurationChange,
 		check: () => void,
 		request?: CatalogConfigurationIdentity,
+		/** Canonical directory approved by the caller, independent of original request identity. */
+		expectedCwd?: string,
+	): Promise<CatalogMember>;
+	configureProfile(
+		ref: ConversationRef,
+		change: ConversationProfileWrite,
+		check: () => void,
+		request: CatalogConfigurationIdentity,
+		expectedCwd?: string,
 	): Promise<CatalogMember>;
 	/** Exact original read; accepts its historical binding and never applies a configuration. */
 	configurationReceipt(
@@ -991,7 +1209,115 @@ export interface HistoricalEntryContent {
 	readonly offset: number;
 	readonly nextOffset: number | null;
 }
-export interface Runtime {
+/** Generic model catalog readiness state; never exposes configuration paths, fragments, or credentials. */
+export type ModelCatalogReadiness = "preparing" | "ready" | "unavailable";
+export interface PrimaryAttempt {
+	readonly projectionReason?: string;
+	readonly attemptId: string;
+	readonly requestId: string;
+	readonly taskId: string;
+	readonly model: string;
+	readonly provider: string;
+	readonly api: string;
+	readonly reserved: boolean;
+	readonly status:
+		| "preparing"
+		| "local-refusal"
+		| "possible-send"
+		| "response"
+		| "provider-refusal"
+		| "unknown";
+	readonly reason:
+		| "projection"
+		| "budget"
+		| "authority"
+		| "source"
+		| "capacity"
+		| "protocol"
+		| "unavailable"
+		| "input-limit"
+		| "joint-limit"
+		| "inconsistent"
+		| "transport"
+		| null;
+	readonly fingerprint: string | null;
+	readonly inputTokens: number | null;
+	readonly lowerBound: number | null;
+	readonly hardInputTokens: number | null;
+	readonly outputTokens: number | null;
+	readonly providerInputTokens: number | null;
+	readonly providerLimit: number | null;
+	readonly artifactVersion: number | null;
+	readonly adoptionId: string | null;
+	readonly continuationId: string | null;
+	readonly retryOf: string | null;
+}
+export interface PrimaryWork {
+	readonly workId: string;
+	readonly revision: string;
+	readonly inputs: readonly {
+		readonly entryId: string;
+		readonly submissionId: string;
+		readonly receiptId: string | null;
+	}[];
+	readonly toolGroups: readonly {
+		readonly entryId: string;
+		readonly resultEntryIds: readonly string[];
+		readonly complete: boolean;
+	}[];
+	readonly attempts: readonly PrimaryAttempt[];
+	readonly continuations: readonly {
+		readonly continuationId: string;
+		readonly cut: boolean;
+		readonly status: "placed" | "done" | "unanswered" | "unknown";
+	}[];
+	readonly unresolved: boolean;
+	readonly eligibility: {
+		readonly status: "continue" | "cut" | "denied";
+		readonly reason:
+			| "local-refusal"
+			| "input-limit"
+			| "route-changed"
+			| "unresolved"
+			| "queue"
+			| "active"
+			| "stale"
+			| "incomplete"
+			| "settled"
+			| "unavailable";
+	};
+}
+export interface PrimaryWorkQuery {
+	readonly workId?: string;
+	readonly continuationId?: string;
+	readonly receiptId?: string;
+}
+export interface PrimaryContinuation {
+	readonly workId: string;
+	readonly revision: string;
+	readonly continuationId: string;
+	readonly principal: string;
+	readonly cut?: true;
+}
+export interface PrimaryWorkPort {
+	primaryWork(
+		target: ConversationRef,
+		query: PrimaryWorkQuery,
+		check: () => void,
+	): Promise<PrimaryWork | null>;
+	continuePrimary(
+		target: ConversationRef,
+		input: PrimaryContinuation,
+		check: () => void,
+	): Promise<PrimaryWork>;
+}
+
+export interface Runtime extends PrimaryWorkPort {
+	observeConversation(
+		ref: ConversationRef,
+		options: ObservationOptions,
+	): AsyncIterableIterator<ObservationEvent>;
+	refreshContextSources(ref: ConversationRef, options: ContextRefreshOptions): Promise<ContextRefreshResult>;
 	root(): Host;
 	/** Exact archived messages, independent of current projection. Unrecoverable effective versions are refused. */
 	readHistoricalEntry(
@@ -1016,10 +1342,18 @@ export interface Runtime {
 	profileChoices(): readonly { readonly id: string; readonly model: string; readonly cwd: string }[];
 	/** Detached native catalog; never credentials, endpoints or mutable Models. */
 	modelChoices(): Promise<readonly ModelDTO[]>;
+	/** Current model catalog readiness without triggering preparation or disclosing private sources. */
+	modelCatalogReadiness(): ModelCatalogReadiness;
+	/** Complete deferred model catalog preparation before checking current model catalog eligibility.
+	 * Returns "ready" (including a healthy empty catalog) or "unavailable" without disclosing raw errors. */
+	prepareModels(): Promise<"ready" | "unavailable">;
 	/** Current catalog membership only; this does not grant access or resolve credentials. */
 	modelAllowed(selection: string): boolean;
 	configuration(ref: ConversationRef): Promise<ConversationConfiguration>;
+	composedProfile(ref: ConversationRef, check: () => void): Promise<ConversationProfileSnapshot>;
 	directoryRoots(profiles?: readonly string[]): readonly string[];
+	/** Native canonical selection roots fixed at startup, independent of legacy bootstrap spelling. */
+	directorySelectionRoots(profiles?: readonly string[]): readonly string[];
 	createConversation(spec: ConversationSpec): Promise<ConversationRef>;
 	catalog(options: CatalogOptions): RuntimeCatalog;
 	store(options: RuntimeStoreOptions): RuntimeStore;
@@ -1033,6 +1367,8 @@ export interface Runtime {
 	): Promise<ConversationSnapshot>;
 	/** Cheap process-local change marker; never a durable entry version or an authorization. */
 	observationRevision(ref: ConversationRef, check: () => void): number;
+	/** Read the full historical frame on demand, without preparing model access or starting work. */
+	prepareHistory(ref: ConversationRef, check: () => void): Promise<void>;
 	/** Materialize a read-only complete execution frame when explicitly needed; never resumes tasks by itself. */
 	prepareExecution(ref: ConversationRef, check: () => void): Promise<void>;
 	/** Bounded passive display projection, independent of the execution frame and complete archive. */
@@ -1051,10 +1387,17 @@ export interface Runtime {
 	/** Durable display-only record, never a model input; retries require an identical actor/request/payload. */
 	writeDisplay(ref: ConversationRef, input: DisplayWrite, check: () => void): Promise<DisplayReceipt>;
 	conversation(ref: ConversationRef): Promise<Host>;
+	admitFacet(
+		ref: ConversationRef,
+		options: FacetAdmissionOptions,
+		check: () => void,
+	): Promise<ConversationRef>;
 	waitForIdle(): Promise<void>;
 	close(): Promise<void>;
 }
 export interface HostOptions {
+	/** Trusted, synchronous route policy; omission leaves input capacity to the provider. */
+	primaryCapacity?: (route: PrimaryRoute) => PrimaryCapacity | undefined;
 	/** Explicit environment ownership and native tool selection; omitted means no ambient execution fallback. */
 	execution?: import("./execution-types.ts").ExecutionConfiguration;
 	backend?: "durable";
@@ -1062,6 +1405,15 @@ export interface HostOptions {
 	dataDir: string;
 	/** Trusted native Models/configuration source. Read again for each use, as in Durable. */
 	models?: Models | (() => Models);
+	/** Optional asynchronous model catalog preparation hook invoked before model-dependent operations.
+	 * Returning "unavailable" (or rejecting) marks the catalog unavailable rather than healthy-empty. */
+	prepareModels?: () => Promise<void | "ready" | "unavailable">;
+	/** Optional synchronous probe of current model catalog readiness ("preparing" | "ready" | "unavailable"). */
+	modelCatalogReadiness?: () => ModelCatalogReadiness;
+	/** Trusted synchronous generation of the configured auxiliary catalog and provider credentials.
+	 * Return undefined during a transition. Change the token before changing access in place,
+	 * even if the same registry, provider and model are restored. Never return a credential. */
+	configuredInferenceRevision?: (provider: string) => string | undefined;
 	/** Legacy compatibility only; not required when native Models are supplied. */
 	endpoint?: string;
 	/** Native provider/model key, or an empty string for an unselected native model. */
@@ -1077,20 +1429,32 @@ export interface HostOptions {
 	inference?: {
 		readonly models: readonly InferenceModelDefinition[];
 		readonly policies: readonly InferencePolicy[];
+		/** Trusted current model access and policies, independent of historical profile identity.
+		 * Like primary Models, this source is resolved again at request time. */
+		readonly configured?: {
+			readonly models: Models | (() => Models);
+			readonly policies: readonly InferencePolicy[];
+		};
 		/** Explicit shared Compresser container; source jobs retain all inference authority/budgets. */
 		readonly compresserSession?: CompresserSession;
 	};
 	prepareInput?: (
 		input: Readonly<{ principal: string; text: string; mode: InputMode }>,
 	) => Promise<{ action: "handled" } | { action: "text"; text: string }>;
+	codemode?: CodemodeOptions;
 	tools?: readonly {
 		name: string;
 		description: string;
 		parameters: Record<string, unknown>;
+		replay?: ToolReplayMode;
+		callers?: readonly ToolCaller[];
+		deferred?: boolean;
+		structuredOutputSchema?: Record<string, unknown>;
+		outputLimits?: Partial<ToolOutputLimits>;
 		execute(
 			args: Record<string, unknown>,
 			signal: AbortSignal | undefined,
 			scope: ToolInvocationScope,
-		): Promise<string>;
+		): Promise<ToolReturnValue>;
 	}[];
 }

@@ -11,6 +11,10 @@ import {
 import {
 	WEBUI_SERVICE_API,
 	decodeWebUiResponse,
+	resolveProfileConflict,
+	setConversationProfileMode,
+	type ConversationProfileState,
+	type ProfileChange,
 	type WebUiCommand,
 	type WebUiResult,
 } from "@pakka/protocol/webui";
@@ -148,6 +152,70 @@ function result<K extends WebUiResult["kind"]>(
 	// SAFETY: the production decoder checked the entire result and its discriminator is asserted above.
 	return reply.value.result as Extract<WebUiResult, { kind: K }>;
 }
+
+test("WebUI model references: management authority, query correlation and zero inference over HTTP", async () => {
+	const nativeFetch = globalThis.fetch;
+	const manifest = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+	const pinned = manifest.dependencies["@earendil-works/pi-coding-agent"];
+	const requests: string[] = [];
+	globalThis.fetch = async (url, init) => {
+		if (String(url).startsWith("https://pi.dev/api/models?")) {
+			requests.push(String(url));
+			return Response.json({
+				upstream: {
+					reference: {
+						id: "reference",
+						provider: "upstream",
+						api: "openai-responses",
+						name: "Reference",
+						reasoning: true,
+						input: ["text"],
+						contextWindow: 200000,
+						maxTokens: 32000,
+						cost: { input: 2, output: 8 },
+						headers: { Authorization: "remote-private" },
+						baseUrl: "https://private.invalid",
+					},
+				},
+			});
+		}
+		return nativeFetch(url, init);
+	};
+	let p: Awaited<ReturnType<typeof product>> | undefined;
+	try {
+		p = await product();
+		const caps = result(await p.owner.service({ op: "capabilities" }), "capabilities");
+		assert.ok(caps.capabilities.features.includes("model-reference"));
+		const before = await readFile(p.modelsPath, "utf8");
+		const page = result(
+			await p.owner.service({ op: "model-reference.read", query: { query: "reference" } }),
+			"model-reference",
+		).page;
+		assert.deepEqual(requests, ["https://pi.dev/api/models?pi-version=" + pinned]);
+		assert.equal(page.piVersion, pinned);
+		assert.equal(page.total, 1);
+		assert.equal(page.query, "reference");
+		assert.doesNotMatch(JSON.stringify(page), /remote-private|baseUrl|headers|synthetic-kept/);
+		const invite = await p.app.people.invite(p.owner.actor, {
+			requestId: "reference-viewer",
+			role: "viewer",
+			resources: "*",
+			ttlMs: 60000,
+		});
+		const guest = await p.app.people.redeem(invite.token!, "Reference viewer");
+		const viewer = await p.login(guest.token);
+		const denied = await viewer.service({ op: "model-reference.read", query: {} });
+		assert.ok("error" in denied.value);
+		assert.equal(requests.length, 1);
+		const invalid = await p.owner.service({ op: "model-reference.read", query: { revision: "wrong" } });
+		assert.ok("error" in invalid.value && invalid.value.error.code === "CONFLICT");
+		assert.equal(await readFile(p.modelsPath, "utf8"), before);
+		assert.equal(p.f.requests.length, 0);
+	} finally {
+		await p?.close();
+		globalThis.fetch = nativeFetch;
+	}
+});
 
 // Necessary new boundary: removing admission binding, redaction or original-operation lookup
 // must fail against the real HTTP service, native models.json and durable records, not UI layout.
@@ -716,6 +784,141 @@ test("WebUI services: Conversation configuration receipts survive later changes 
 });
 
 // Invitation recovery must be an authorized observation, never a second mint or secret replay.
+test("Profile service applies compatible source revisions and preserves local choices through Fork and promotion", async () => {
+	const p = await product();
+	try {
+		const service = p.owner.service;
+		const [target] = await p.app.workspace.bind(p.owner.actor).list();
+		assert.ok(target);
+		const currentRef = async () => {
+			const ref = (await p.app.workspace.bind(p.owner.actor).list()).find(({ key }) => key === target.key);
+			assert.ok(ref);
+			return ref;
+		};
+		const read = async () =>
+			result(
+				await service({ op: "conversation-profile.read", target: await currentRef() }),
+				"conversation-profile",
+			).view;
+		const initial = await read();
+		const values = { ...initial.profile.desired, instructions: "Standard instructions" };
+		const preset = { id: "release", name: "Release", description: "", values };
+		const first = { requestId: "create-release", edits: [{ kind: "create" as const, ...preset }] };
+		result(await service({ op: "agent-presets.write", change: first }), "agent-presets-receipt");
+		assert.equal(
+			result(await service({ op: "agent-presets.lookup", original: first }), "agent-presets-operation")
+				.committed,
+			true,
+		);
+		const source = { id: preset.id, revision: 1, values };
+		const applied: ConversationProfileState = {
+			mode: "append",
+			source,
+			desired: { ...values, instructions: "Local instructions", plugins: ["missing-facet"] },
+			conflicts: [],
+		};
+		const apply: ProfileChange = { target, requestId: "apply-release", profile: applied };
+		const saved = result(
+			await service({ op: "conversation-profile.write", change: apply }),
+			"conversation-profile-receipt",
+		).receipt;
+		const update = async (
+			expectedRevision: number,
+			instructions: string,
+			thinkingLevel: "low" | "medium",
+		) => {
+			const change = {
+				requestId: `source-edit-${expectedRevision}`,
+				edits: [
+					{
+						kind: "update" as const,
+						...preset,
+						expectedRevision,
+						values: { ...values, instructions, thinkingLevel },
+					},
+				],
+			};
+			result(await service({ op: "agent-presets.write", change }), "agent-presets-receipt");
+		};
+		await update(1, "New source instructions", "low");
+		const snapshot = await p.app.runtime.composedProfile(await currentRef(), () => {});
+		assert.equal(snapshot.effective.thinkingLevel, "low");
+		const inherited = await read();
+		assert.equal(inherited.profile.source.revision, 2);
+		assert.equal(inherited.profile.desired.instructions, "Local instructions");
+		assert.equal(inherited.effective.thinkingLevel, "low");
+		assert.deepEqual(inherited.profile.conflicts, [{ field: "instructions", fromRevision: 1 }]);
+		assert.deepEqual(inherited.effective.plugins, []);
+		assert.ok(inherited.issues.some((issue) => issue.code === "unavailable-plugin" && !issue.blocking));
+		assert.deepEqual(
+			result(
+				await service({ op: "conversation-profile.lookup", original: apply }),
+				"conversation-profile-operation",
+			).receipt,
+			saved,
+		);
+		const reviewed = resolveProfileConflict(inherited.profile, "instructions", "local");
+		const fork = setConversationProfileMode(reviewed, "fork", inherited.profile.source);
+		const forked = result(
+			await service({
+				op: "conversation-profile.write",
+				change: { target: inherited.target, requestId: "fork-release", profile: fork },
+			}),
+			"conversation-profile-receipt",
+		).receipt;
+		await update(2, "Revised source instructions", "medium");
+		const independent = await read();
+		assert.equal(independent.profile.source.revision, 2);
+		assert.equal(independent.latestSource?.revision, 3);
+		assert.equal(independent.effective.thinkingLevel, "low");
+		const promotion = {
+			requestId: "promote-release",
+			edits: [
+				{
+					kind: "promote" as const,
+					id: "fork-copy",
+					name: "Local Release",
+					description: "",
+					target: forked.ref,
+				},
+			],
+		};
+		result(await service({ op: "agent-presets.write", change: promotion }), "agent-presets-receipt");
+		const catalog = result(await service({ op: "agent-presets.read" }), "agent-presets").catalog;
+		assert.deepEqual(catalog.presets.find((row) => row.id === "fork-copy")?.values, fork.desired);
+		assert.ok(independent.latestSource);
+		const restored = setConversationProfileMode(independent.profile, "append", independent.latestSource);
+		assert.deepEqual(restored.desired, independent.profile.desired);
+		const appendChange = { target: independent.target, requestId: "append-release", profile: restored };
+		const appended = result(
+			await service({ op: "conversation-profile.write", change: appendChange }),
+			"conversation-profile-receipt",
+		).receipt;
+		const blocked = await service({
+			op: "conversation-profile.write",
+			change: {
+				target: appended.ref,
+				requestId: "invalid-model",
+				profile: { ...restored, desired: { ...restored.desired, model: "unavailable/model" } },
+			},
+		});
+		assert.equal(blocked.status, 400);
+		assert.equal((await read()).effective.model, restored.desired.model);
+		const deletion = {
+			requestId: "delete-release",
+			edits: [{ kind: "delete" as const, id: preset.id, expectedRevision: 3 }],
+		};
+		result(await service({ op: "agent-presets.write", change: deletion }), "agent-presets-receipt");
+		const detached = await read();
+		assert.equal(detached.profile.mode, "fork");
+		assert.equal(detached.sourceDeleted, true);
+		assert.deepEqual(detached.profile.desired, restored.desired);
+		assert.equal(p.f.requests.length, 0);
+	} finally {
+		await p.close();
+	}
+});
+
 test("WebUI services: original invitation lookup is issuer-bound, read-only and secret-free", async () => {
 	const p = await product();
 	try {

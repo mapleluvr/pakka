@@ -8,7 +8,7 @@ pakka-webui 是独立维护、构建和发布的前端。前端宿主拥有共�
 
 服务契约、UI SDK/renderer 和资产身份分别声明兼容性；不兼容在相应安装、加载或功能启用前明确呈现。职责、源码位置与公开接口见[架构说明](../development/WEBUI-ARCHITECTURE.md)。
 
-完整前端静态归档及受支持组合固定于 [integrations/webui](../../integrations/webui/README.md)，UI SDK 归档独立供插件构建消费。部署方从获准记录取得归档与 manifest 摘要并在解包前核对归档；可信 Node 装配在 Session 打开前核对 manifest、资产格式、服务版本、HTML 入口与文件字节。切换前端保持原 Session 的正常停止和显式重开语义；前端回退不还原数据库、不取消工作、不抹去 unknown。
+完整前端静态归档及受支持组合固定于 [产品装配](../../product/README.md)，UI SDK 归档独立供插件构建消费。部署方从获准记录取得归档与 manifest 摘要并在解包前核对归档；可信 Node 装配在 Session 打开前核对 manifest、资产格式、服务版本、HTML 入口与文件字节。切换前端保持原 Session 的正常停止和显式重开语义；前端回退不还原数据库、不取消工作、不抹去 unknown。
 
 RSI、MAS、Memo 的可视化、业务控制及管线由各自插件按[开发契约](../development/WEBUI-DEVELOPMENT.md)实现，不进入 WebUI 核心领域模型。宿主负责通用页面/容器、资源导航、连接、受控命令/操作观察和插件生命周期；所属服务保留对象、授权及持久效果。插件系统按公开能力满足这些需求，真正的通用缺口须先由消费路径证明，不为某个领域新增私有核心接缝。
 
@@ -20,11 +20,23 @@ RSI、MAS、Memo 的可视化、业务控制及管线由各自插件按[开发�
 
 初始 owner 登录链接只写入新私密文件并用于登录 fragment，不打印密钥。正常停止关闭 owned 资源后释放 writer；关闭网页不停止工作。`--no-open` 不调用 OS 浏览器。未确认启动要求显式 `--recover` 或同一 reopenSessionFile；恢复核对原定位，不猜测缺失状态、不清 writer 锁、不创建替代库或重放输入。启动和重开不提交模型工作。
 
+本机启动器通过 `pakka pair` 签发一次性设备配对码。独立的回环监听端口和每次启动随机生成的控制凭据位于 `<dataDir>/pair-control/active.json`，读取时校验文件及目录的私有权限。指定 `--owner-file` 时还会校验该私密文件及其与节点的关联。浏览器兑换初始登录链接后，该链接失效，本机仍可签发配对码。
+
+可信本机宿主通过同一私密监听器调用 `GET /pakka-webui/local-status` 和 `POST /pakka-webui/local-stop`，全部控制路由使用 `X-Pakka-Pair-Control`。监听器只绑定 `127.0.0.1` 的临时端口，核对精确 Host、43 字符随机凭据及恒时比较；浏览器、Cookie、Authorization、代理转发或 Fetch 元数据头均以 403 拒绝。控制凭据只在本机私密文件保存，正常关闭时移除该文件。
+
+状态响应包含进程、节点、启动、监听器、端点和原 Session 身份；owner 文件、ready 启动记录、启动来源与维护定位全部落盘前返回 `503 {"error":"OPENING"}`。停止操作只有可信宿主注入回调时启用，接受空正文或最多 64 字节的空 JSON 对象；先完成 `pakka.local.stopping` 响应，再幂等请求正常关闭。该响应确认接纳停止请求，实际进程退出及 writer 释放仍须分别观察。状态请求拒绝非空正文，控制路由拒绝查询参数；未启用的停止入口返回 404。相关采用与场景见[本机宿主控制](../changes/local-host-control.md)。
+
+设备使用 Bearer 访问 Pocket RPC、扩展 RPC、服务、清单、资产和 SSE 时，`X-Pakka-Person` 与 `X-Pakka-Server` 必须匹配当前 Person 和监听实例。Pocket `hello` 可省略这两项以取得绑定。SSE 也接受 `expectedPersonId` 和 `expectedServerId` 查询参数，同时提供的绑定必须一致。
+
+`GET /pakka-webui/modpack` 中可读取的 WebUI 资产提供 `url`、`sha256` 和字节数。带正确 `?sha256=<digest>` 的 URL 允许私有不可变缓存。相同版本的无摘要 URL 使用强 ETag 并要求重新验证。服务只返回当前已发布快照的字节。
+
 ## 人类身份与资源
 
 pakka-webui 的人类身份与权限由服务端绑定，浏览器请求按该绑定解释。邀请消费、登录 session/role、资源 scope 与当前 driver 分别约束读取和相应效果；整组 Agent profile ceiling 约束工具/指令预设。单独选择模型共用 Conversation 配置权限，完整模型目录来自可信宿主注入的 Pi Models；原生 provider/modelId、真实能力和可用认证状态不以 Agent profile 数量或伪造的统一元数据代替。
 
 模型契约由 pi-ai 提供；产品通过公开 pi-coding-agent ModelRuntime 接入原生配置、目录和认证状态。pi-coding-agent 的模型/Thinking 选择器提供交互参考，pi-tui 提供界面基础设施；Conversation 配置经 Pakka 提交到 pi-durable。没有选定模型或配置暂不可用时，工作台仍可打开；目录采用有限查询与后台更新，完整可选范围可访问。
+
+模型设置可按 `provider-models.list` 能力向节点请求指定提供商的在线模型 ID。节点核对配置管理权限和已加载的连接配置，使用主机凭据读取模型列表并处理分页。读取列表与保存模型定义是两个独立操作。
 
 当前模型/Thinking 归当前 Conversation，沿用其配置权限。人类显式保存的默认归 Person，在后端持久化以便跨设备，用于其新建 Conversation 的缺省选择；已有 Conversation 和 MAS/工作流显式选择保持自身配置。提供商、端点和模型定义归 Pakka 实例，由有配置权限者管理；模型使用与连接配置分别授权。
 
@@ -44,6 +56,10 @@ pakka-webui 的人类身份与权限由服务端绑定，浏览器请求按该�
 
 个人模式跳过人类 driver 领取、续期与接管，并在模式切换后使旧 driver 租约失效；原生输入队列、Steering/Follow-up、并发版本检查与原请求恢复继续生效。个人模式不装配人类聊天、提及、reaction、在场或 driver 管理，不发布其能力和事件；仅可核对历史原请求。协作模式恢复独立聊天入口以及原服务保存的聊天记录和聊天置顶。
 
+个人模式下本人可在新建 Session、创建或修改 Conversation 时选择主机上任意现存可访问目录；服务规范化 realpath 并在提交时检查当前身份和模式。选定 cwd 持久化，原 Session 重开继续生效。协作模式沿宿主 roots 范围选择。文件访问与执行隔离由 opt-in EI 独立承担；选择 cwd 不自动装配 EI 或扩大 Files 插件授权。
+
+cwd 选择器可通过 `creation.directory.create` 或 `directory.create` 在目标主机的当前获准父目录创建单个子目录，沿用创建或目标 Conversation 配置权限。创建立即生效，选择及保存 cwd 各自显式完成；同名路径拒绝覆盖，结果未知时刷新核对且不自动重试。完整边界见[目录创建契约](../../openspec/changes/add-cwd-directory-creation/design.md)。
+
 ## Session 管理与个人导航
 
 一个 WebUI 身份可管理多个真实 Durable Session；每项各有独立 storage、writer、Runtime 和原生预算，服务按完整 Session/Conversation 地址路由。New Session 复用现有创建权限，稳定原请求登记与 native ready 确认分别核对；unknown 不自动初始化、解锁或重放。已有单 Session 的资源 grant 不向另一个 Session 的同号 Conversation 扩权。
@@ -55,6 +71,12 @@ pakka-webui 的人类身份与权限由服务端绑定，浏览器请求按该�
 插件可持有稳定资源引用、注册所属资源视图并请求通用导航。已知、宿主可解析且获准访问的另一 Session 的原 Conversation 可进入并浏览真实过程；持久身份与当前运行绑定由所属服务解析，引用本身不提供权限。已加载/未加载、不可得、无权、身份不符分别呈现；宿主负责容器、focus、返回与状态，插件拥有业务资源的解释。
 
 浏览与执行分别操作。已加载历史通过原 owner 的公开服务读取；未加载的已知来源由受权后端通过原生只读 reader 读取。后端核对原 Session/Conversation 身份和当前权限，读取后重验并输出 DTO。导航保持 writer/Runtime 所有权和恢复停机状态；原 Session 的进入不提交模型工作、重派任务、清锁或以替代对象冒充原身份。保存的执行状态与当前 live 绑定分别表达。
+
+## 插件自主交互
+
+WebUI API 2 的 manifest 包含必填用途、发布方、声明来源、交互说明和能力/数据用途；entries 与 residents 均为可选声明，可不提供任何 view。Conversation 菜单与工作台按插件登记呈现，设置页由宿主统一生成元信息与能力控制。声明的 app/conversation 作用域保持原语义；API 2 实例级发现保留对话 UI 描述，打开与服务调用再按目标重新授权。API 1 保留可读与控制，缺失元信息标为待完善。
+
+独立 WebUI SDK 提供驻留生命周期、当前阅读上下文和 custom 浮层。领域交互、订阅与数据解释由所属插件维护；宿主按 publication 和身份释放实例。公开协议只声明通用能力，Memo/Patchouli 等业务对象不进入宿主。具体接口见独立 WebUI 的 UI-SDK 文档；采用记录见[插件自主交互](../changes/plugin-ui.md)。
 
 ## 服务与可选 facets
 
@@ -79,6 +101,14 @@ Agent 贡献由可信启动明确批准 profiles，以 pi-durable 的公开 Regi
 
 页面结构、菜单位置和视觉交互见[前端声明](frontend.md)。服务 schema、请求身份、期限与权限由[WebUI 开发契约](../development/WEBUI-DEVELOPMENT.md)及公开 exports 维护；独立前端/插件契约见[独立 WebUI 场景](../../openspec/changes/plan-independent-webui/specs/independent-webui/spec.md)，采用来路与实施安排见[分仓规划](../changes/independent-webui.md)。
 
+## Agent Presets 与 Conversation Profile
+
+`agent-presets` 管理节点级版本化模板。全局目录写入要求节点管理权限，从 Fork 提升还要求管理源 Conversation。单次批量变更使用预期版本并原子发布，原请求可查询提交结果。Portable JSON schema 为 `pakka.agent-preset.v1`，可省略 cwd。
+
+`conversation-profile` 在 Workspace 身份和当前管理权限下保存模型、Thinking、目录、指令、Agent facets 与 Skills。Runtime 校验模型、目录和能力，通过同一事务保存期望配置、修改当前 Conversation 并记录回执。配置生成新的 Conversation incarnation，原 Session 与 Conversation ID 继续使用。可选插件或 Skill 不可用时保留期望选择，执行使用可用部分。模型、Thinking 或目录不兼容时保留原执行配置。
+
+追加模式具有来源版本和本地覆盖。节点保存新版本后尝试同步已加载的空闲对话，尚未同步的对话在获准读取 Profile 时再尝试。无重叠字段继承新值，重叠字段保留对话值并等待审阅。删除模板时保留对话快照并转为 Fork。Fork 冻结来源版本，切回追加时保留当前期望值并以来源最新版本计算覆盖。旧节点继续公布既有对话配置能力。
+
 ## 领域场景
 
 | 主题                                                                                 | 维护位置                                                                                                                          |
@@ -93,3 +123,5 @@ Agent 贡献由可信启动明确批准 profiles，以 pi-durable 的公开 Regi
 顶部「我的输入」「笔记与置顶」为独立 SVG 图标按钮，有名称、提示与至少 44×44px 命中区。笔记与置顶分两页：宽屏（≥1280px）与阅读区并排，小桌面可移动，手机与搜索、输入记录共享单活动面板。关闭保留该 Conversation 的本地草稿；保存是显式操作。
 
 Note 拥有独立 ID、版本、正文、来源及归属信息；Pin 是可排序、按规范目标去重的关系。保存笔记不向 Agent 发送输入。置顶不复制目标正文；打开原消息或结果时以所读 Session/Conversation 的权限重新解析固定 Entry 与内容位置。笔记摘录是独立正文，已保存来源不可读并不禁止编辑本笔记。并发修改同一笔记保留本机草稿、原版与服务版，删除笔记同时移除它的 Pin。未确认提交只核对该对象原请求。
+
+目录授权按实际操作绑定 Runtime 采用的 canonical cwd；MAS 通过原所有者服务传递同一条件。管理子 Session 的原请求与初始目录、roots 分别保存。新登记的重开不跟随旧别名；旧登记的身份核验、可转换范围及资料不足的边界见[开发规范](../development/WEBUI-DEVELOPMENT.md#目录提交与子-session-重开)。

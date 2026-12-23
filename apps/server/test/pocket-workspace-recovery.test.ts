@@ -80,6 +80,32 @@ test("WebUI workspace: shared resource does not share message authority or allow
 	}
 });
 
+test("WebUI workspace: submit and input.lookup accept and recover inputs longer than 65536 characters", async () => {
+	const m = await runtimeFixture();
+	try {
+		const people = await createPocketPeople({ runtime: m.runtime, namespace: "people" });
+		const actor = await people.authenticate((await people.initializeOwner("Owner")).token);
+		const client = createPocketWorkspace({
+				runtime: m.runtime,
+				people,
+				catalog,
+				profileCeiling: ceiling,
+			}).bind(actor),
+			ref = await client.create({ requestId: "long-work", name: "LongWork", profile: "default" });
+		const longInput = {
+			requestId: "long-input-1",
+			text: "LONG-WEBUI-" + "B".repeat(70000),
+			mode: "prompt" as const,
+		};
+		const admitted = await client.submit(ref, longInput);
+		await client.wait(admitted.id);
+		assert.equal((await client.inputReceipt(ref, longInput))?.id, admitted.id);
+		assert.equal(m.f.requests.length, 1);
+	} finally {
+		await m.close();
+	}
+});
+
 // Re-bootstrap must reuse the committed resource, original message and spent primary quota.
 test("WebUI workspace: normal reopen reattaches original creation/admission without allocating or dispatching again", async () => {
 	const m = await runtimeFixture();

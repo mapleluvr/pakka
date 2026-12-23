@@ -6,15 +6,15 @@
 
 ## 完整形成记录
 
-- [change 目录](../../openspec/changes/add-rsi-ticket-layer/)
-- [proposal](../../openspec/changes/add-rsi-ticket-layer/proposal.md)
-- [design](../../openspec/changes/add-rsi-ticket-layer/design.md)
-- [tasks](../../openspec/changes/add-rsi-ticket-layer/tasks.md)
-- 全部 delta：[rsi-tickets](../../openspec/changes/add-rsi-ticket-layer/specs/rsi-tickets/spec.md)
+- [change 目录](../../openspec/changes/archive/2026-12-01-add-rsi-ticket-layer/)
+- [proposal](../../openspec/changes/archive/2026-12-01-add-rsi-ticket-layer/proposal.md)
+- [design](../../openspec/changes/archive/2026-12-01-add-rsi-ticket-layer/design.md)
+- [tasks](../../openspec/changes/archive/2026-12-01-add-rsi-ticket-layer/tasks.md)
+- 全部 delta：[rsi-tickets](../../openspec/changes/archive/2026-12-01-add-rsi-ticket-layer/specs/rsi-tickets/spec.md)
 - 新增 capability 暂无同名主 spec，尚未归档；相关既有主规格：[conversation-runtime](../../openspec/specs/conversation-runtime/spec.md)、[same-session-mas](../../openspec/specs/same-session-mas/spec.md)。
 
 ## 当前声明与验证
 
-预期入口为 [RSI state](../state/rsi.md)，细则为 [RSI API](../reference/RSI-API.md)，实际使用见 [package README](../../packages/rsi/README.md)。原 PR #5 的固定候选为 `cb6eea9dbe284b78c302476f435e4b4663d631da`；本轮重新交付和验证由 [长期持久化](rsi-persistence.md)承接，原始证据不重复提交。
+预期入口为 [RSI state](../state/domain-repositories.md)，细则为 [RSI API](../state/domain-repositories.md)，实际使用见 [package README](../state/domain-repositories.md)。原 PR #5 的固定候选为 `cb6eea9dbe284b78c302476f435e4b4663d631da`；本轮重新交付和验证由 [长期持久化](rsi-persistence.md)承接，原始证据不重复提交。
 
 选择真实 Runtime/SQLite、确定性 provider、native tools、MAS、实际浏览器、公开类型与仓库外安装检查。原 #5 交付当时遵循操作者不使用 subagent review 的要求，由主会话完成核对；未选择独立子代理 GUI/对抗复审或付费模型试跑。这些确定性检查证明服务边界，不证明模型研究或构建能力。

@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
+import { DatabaseSync } from "node:sqlite";
 import { createRuntime } from "../src/index.ts";
 import { runtimeFixture } from "./runtime-fixture.ts";
-import { blockSqliteWrites } from "./native-storage.ts";
 
 const check = () => {};
 function records(runtime: Awaited<ReturnType<typeof createRuntime>>) {
@@ -137,29 +137,42 @@ test("records: a rejected second record or revoked commit cannot partially mutat
 	}
 });
 
-test("records: a real SQLite write fault never publishes a successful receipt", async () => {
+test("records: failed SQLite insert seals the Session without persisting a head or receipt", async () => {
 	const m = await runtimeFixture();
+	let reopened: Awaited<ReturnType<typeof createRuntime>> | undefined;
 	try {
 		const store = records(m.runtime);
-		const lock = blockSqliteWrites(m.runtime.view().sessionFile);
+		const file = m.runtime.view().sessionFile;
+		// runtime-safety covers busy writers. Fail this transaction at the actual record insert.
+		const db = new DatabaseSync(file);
 		try {
+			db.exec(`CREATE TRIGGER fail_record BEFORE INSERT ON document_revisions
+				WHEN instr(NEW.content, 'fault-probe') > 0
+				BEGIN SELECT RAISE(ABORT, 'controlled record failure'); END`);
 			await assert.rejects(
 				store.commit(
 					{
-						requestId: "locked",
+						requestId: "fault-probe",
 						reads: [{ key: "a", version: 0 }],
-						writes: [{ key: "a", data: { value: 1 } }],
+						writes: [{ key: "a", data: { value: "fault-probe" } }],
 						append: [],
 					},
 					check,
 				),
 			);
+			assert.equal(m.runtime.view().phase, "failed");
 		} finally {
-			lock();
+			db.exec("DROP TRIGGER IF EXISTS fail_record");
+			db.close();
 		}
-		assert.equal(m.runtime.view().phase, "failed");
+		await m.runtime.close();
+		reopened = await createRuntime({ ...m.config, reopenSessionFile: file });
+		const after = records(reopened);
+		assert.equal(await after.receipt("fault-probe", check), null);
+		assert.equal((await after.get("a", check)).data, null);
 		assert.equal(m.f.requests.length, 0);
 	} finally {
+		await reopened?.close();
 		await m.close();
 	}
 });

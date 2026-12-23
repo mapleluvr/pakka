@@ -61,17 +61,26 @@ async function setup() {
 			child,
 			done,
 			async ready() {
-				for (let n = 0; n < 1000; n++) {
+				for (let n = 0; n < 3000; n++) {
 					const line = stdout.split("\n").find((v) => v.startsWith("{"));
-					if (line) return JSON.parse(line) as { origin: string; sessionFile: string; loginFile?: string };
+					if (line) {
+						const ready = JSON.parse(line) as { origin: string; sessionFile: string; loginFile?: string };
+						clearTimeout(timer);
+						return ready;
+					}
 					if (child.exitCode !== null) throw new Error("Launcher exited before readiness: " + stderr);
 					await new Promise((r) => setTimeout(r, 20));
 				}
 				throw new Error("No launcher readiness: " + stderr);
 			},
 			async stop() {
-				child.stdin.end("stop\n");
-				return done;
+				const shutdownDeadline = setTimeout(() => child.kill(), 60000);
+				try {
+					child.stdin.end("stop\n");
+					return await done;
+				} finally {
+					clearTimeout(shutdownDeadline);
+				}
 			},
 		};
 	};
@@ -115,6 +124,56 @@ async function childScript(f: Awaited<ReturnType<typeof setup>>, script: string)
 	});
 	return { code, stdout, stderr };
 }
+test("candidate preflight reads the saved product while live; health binds it to the registered Session", async () => {
+	const f = await setup();
+	try {
+		const run = async (...args: string[]) => f.launch(["recover", ...args]).done;
+		const child = await childSession(f);
+		const preview = await run("profiles");
+		assert.equal(preview.code, 0, preview.stderr);
+		const summary = JSON.parse(preview.stdout);
+		assert.equal(summary.status, "compatible");
+		assert.deepEqual(
+			summary.sessions.map((row: { sessionId: string }) => row.sessionId),
+			[f.sessionId, child],
+		);
+		await f.running.stop();
+		const original = await readFile(f.ready.sessionFile);
+		const health = await run("check", "--confirm", f.sessionId);
+		assert.equal(health.code, 0, health.stderr);
+		const checked = JSON.parse(health.stdout);
+		assert.equal(checked.reopenProtocol, 1);
+		assert.equal(checked.domains, 2);
+		assert.equal(checked.profiles.binding, summary.binding);
+		const childFile = join(f.home, "data", "sessions", child, "main.sqlite");
+		await rename(childFile, childFile + ".hold");
+		const incomplete = await run("profiles");
+		assert.notEqual(incomplete.code, 0, "an absent child must not be replaced");
+		await assert.rejects(access(childFile));
+		await rename(childFile + ".hold", childFile);
+		const marker = join(f.home, "module-ran");
+		const path = join(f.home, "danger.mjs");
+		await writeFile(
+			path,
+			"import {writeFileSync} from 'node:fs';writeFileSync(" + JSON.stringify(marker) + ",'effect')",
+		);
+		await writeFile(
+			join(f.home, "launch.json"),
+			JSON.stringify({ version: 1, config: { kind: "module", path } }),
+		);
+		for (const args of [["profiles"], ["check", "--confirm", f.sessionId]]) {
+			const refused = await run(...args);
+			assert.notEqual(refused.code, 0);
+			assert.match(refused.stderr, /module|模块/i);
+		}
+		await assert.rejects(access(marker));
+		await assert.rejects(access(join(dirname(f.ready.sessionFile), "pakka-writer.json")));
+		assert.deepEqual(await readFile(f.ready.sessionFile), original);
+	} finally {
+		if (f.running.child.exitCode === null) await f.running.stop();
+	}
+});
+
 test("pakka recover login checks writer/identity then recovers the original owner through a private file", async () => {
 	const f = await setup();
 	let app: ReturnType<typeof f.launch> | undefined;
@@ -176,14 +235,78 @@ test("recovery releases only an exited original writer before the original produ
 	const f = await setup();
 	let app: ReturnType<typeof f.launch> | undefined;
 	try {
+		const child = await childSession(f);
 		f.running.child.kill("SIGKILL");
 		await f.running.done;
+		const childPath = join(f.home, "data", "sessions", child, "pakka-writer.json");
+		const childClaim = await readFile(childPath, "utf8");
 		const claim = await readFile(join(dirname(f.ready.sessionFile), "pakka-writer.json"), "utf8");
 		assert.match(claim, /nonce/);
+		const blocked = await f.launch(["--no-open", "--control-stdin"]).done;
+		assert.match(blocked.stderr, /PAKKA_WRITER_EXITED/);
+		assert.match(blocked.stderr, /pakka recover writer/);
+		assert.ok(!blocked.stderr.includes(JSON.parse(claim).nonce));
 		const preview = await f.launch(["recover", "writer"]).done;
 		assert.equal(preview.code, 0, preview.stderr);
-		const recovered = await f.launch(["recover", "writer", "--confirm", f.sessionId]).done;
+		const { writerState, confirmDigest, relatedSessions } = JSON.parse(preview.stdout);
+		assert.deepEqual(relatedSessions, [child]);
+		assert.equal(await readFile(childPath, "utf8"), childClaim);
+		assert.equal(writerState, "exited");
+		assert.match(confirmDigest, /^[a-f0-9]{64}$/);
+		const release = () =>
+			f.launch(["recover", "writer", "--confirm", f.sessionId, "--expect-claim", confirmDigest]).done;
+		const path = join(dirname(f.ready.sessionFile), "pakka-writer.json");
+		// A live number can belong to an unrelated process, here the test runner.
+		const reused = JSON.stringify({ ...JSON.parse(claim), pid: process.pid });
+		await writeFile(path, reused);
+		const occupied = await f.launch(["--no-open", "--control-stdin"]).done;
+		assert.equal(occupied.code, 1);
+		assert.match(occupied.stderr, /PAKKA_WRITER_ACTIVE.*复用/);
+		assert.doesNotMatch(occupied.stderr, /--confirm/);
+		const active = await f.launch(["recover", "writer", "--confirm", f.sessionId]).done;
+		assert.equal(active.code, 1);
+		assert.match(active.stderr, /复用.*退出.*核对/);
+		assert.equal(await readFile(path, "utf8"), reused);
+		const other = JSON.stringify({ ...JSON.parse(claim), nonce: randomUUID() });
+		await writeFile(path, other);
+		const changed = await release();
+		assert.equal(changed.code, 1);
+		assert.match(changed.stderr, /已变化.*recover writer/);
+		assert.equal(await readFile(path, "utf8"), other);
+		await writeFile(path, '{"bad":"private-claim"}');
+		const broken = await f.launch(["recover", "writer"]).done;
+		assert.equal(broken.code, 1);
+		assert.match(broken.stderr, /占用记录.*保留/);
+		assert.doesNotMatch(broken.stderr, /private-claim/);
+		await writeFile(path, claim);
+		await rename(f.ready.sessionFile, f.ready.sessionFile + ".held");
+		const missing = await f.launch(["--no-open", "--control-stdin"]).done;
+		assert.match(missing.stderr, /PAKKA_STORAGE_MISSING/);
+		const refused = await release();
+		assert.equal(refused.code, 1);
+		assert.match(refused.stderr, /原.*(数据库|存储).*保留/);
+		assert.equal(await readFile(path, "utf8"), claim);
+		await rename(f.ready.sessionFile + ".held", f.ready.sessionFile);
+		const recovered = await release();
 		assert.equal(recovered.code, 0, recovered.stderr);
+		assert.equal(await readFile(JSON.parse(recovered.stdout).preservedClaim, "utf8"), claim);
+		assert.equal(await readFile(childPath, "utf8"), childClaim);
+		const previewChild = await f.launch(["recover", "writer", "--session", child]).done;
+		const approved = JSON.parse(previewChild.stdout);
+		assert.equal(approved.sessionId, child);
+		assert.notEqual(approved.confirmDigest, confirmDigest);
+		const releaseChild = await f.launch([
+			"recover",
+			"writer",
+			"--session",
+			child,
+			"--confirm",
+			child,
+			"--expect-claim",
+			approved.confirmDigest,
+		]).done;
+		assert.equal(releaseChild.code, 0, releaseChild.stderr);
+		assert.equal(await readFile(JSON.parse(releaseChild.stdout).preservedClaim, "utf8"), childClaim);
 		app = f.launch(["--recover", "--no-open", "--control-stdin"]);
 		assert.equal((await app.ready()).sessionFile, f.ready.sessionFile);
 	} finally {
@@ -316,6 +439,7 @@ test("restore preserves current data first, revokes old access, and stays offlin
 		app = f.launch(["--no-open", "--control-stdin"]);
 		const ready = await app.ready();
 		assert.equal(ready.sessionFile, f.ready.sessionFile);
+		assert.equal((await fetch(ready.origin + "/pakka-webui/ping")).status, 200);
 		const exchange = (token: string) =>
 			fetch(ready.origin + "/pocket/exchange", {
 				method: "POST",
@@ -341,7 +465,7 @@ test("upgrade accepts only a pinned local release and rejects archive tampering 
 		const folder = join(f.root, "release");
 		await mkdir(folder);
 		const packages = [];
-		for (const name of ["agent", "mas", "mas-devpack", "protocol", "client", "cli", "server", "webui"]) {
+		for (const name of ["agent", "mas", "protocol", "client", "cli", "server", "webui"]) {
 			const file = "pakka-" + name + ".tgz",
 				content = "synthetic-rejected-archive-" + name;
 			await writeFile(join(folder, file), content);

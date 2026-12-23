@@ -22,6 +22,8 @@ import type {
 /** Trusted product-service binding, isolated from executable/router and browser imports. */
 export interface PocketServiceContext {
 	readonly runtime: Runtime;
+	/** Trusted composition lookup for an already-open original Session. */
+	readonly runtimeFor?: (target: ConversationRef) => Runtime;
 	readonly people: PocketPeople;
 	readonly workspace: PocketWorkspace;
 	/** Trusted event producer only; frontend handlers receive no publication or recipient-selection port. */
@@ -97,6 +99,10 @@ export interface ExtensionIngressRoute {
 	handle(request: Omit<ExtensionIngressRequest, "check">): Promise<ExtensionIngressResponse>;
 }
 export interface ExtensionHost {
+	readonly extensionCount: number;
+	modpack(
+		actor: import("@pakka/server/pocket").PocketAuthority,
+	): readonly import("@pakka/protocol/gui").GuiModpackEntry[];
 	/** Trusted HTTP adapter only. Neither Cookie RPC nor browser clients expose this port. */
 	ingress(extension: string, service: string): ExtensionIngressRoute;
 	list(
@@ -125,6 +131,12 @@ export interface ExtensionHost {
 	): Promise<ExtensionControlReceipt | null>;
 	/** Revoke publication guards on product close; resource owners dispose their own services. */
 	close(): Promise<void>;
+	versionedAsset(
+		actor: import("@pakka/server/pocket").PocketAuthority,
+		id: string,
+		version: string,
+		path: string,
+	): { type: string; body: Uint8Array; hash: string } | undefined;
 	asset(
 		actor: import("@pakka/server/pocket").PocketAuthority,
 		id: string,

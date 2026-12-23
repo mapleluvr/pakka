@@ -54,8 +54,15 @@ for (const code of ["unknown", "foreign"] as const)
 			const host = await f.start();
 			await host.connect("operator", ["input.submit"]).submit({ key: "reader", text: "Read once" });
 			await host.waitForIdle();
-			assert.equal(host.view().phase, "failed");
-			assert.equal(f.requests.length, 1);
+			if (code === "unknown") {
+				// Pure read-only reader failure returns structured ok:false and keeps Host ready.
+				assert.equal(host.view().phase, "ready");
+				assert.equal(f.requests.length, 2);
+			} else {
+				// Out-of-contract foreign error codes violate result integrity and still fail closed.
+				assert.equal(host.view().phase, "failed");
+				assert.equal(f.requests.length, 1);
+			}
 		} finally {
 			await f.close();
 		}

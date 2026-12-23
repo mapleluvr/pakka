@@ -6,11 +6,11 @@ PR #6 的实际 diff 审计发现，263,283 行新增中有 244,626 行是验证
 
 ## 采用与任务
 
-- [完整 change](../../openspec/changes/adopt-local-verification-evidence/)
-- [proposal](../../openspec/changes/adopt-local-verification-evidence/proposal.md)
-- [design](../../openspec/changes/adopt-local-verification-evidence/design.md)
-- [tasks](../../openspec/changes/adopt-local-verification-evidence/tasks.md)
-- [product-documentation delta](../../openspec/changes/adopt-local-verification-evidence/specs/product-documentation/spec.md)
+- [完整 change](../../openspec/changes/archive/2026-12-01-adopt-local-verification-evidence/)
+- [proposal](../../openspec/changes/archive/2026-12-01-adopt-local-verification-evidence/proposal.md)
+- [design](../../openspec/changes/archive/2026-12-01-adopt-local-verification-evidence/design.md)
+- [tasks](../../openspec/changes/archive/2026-12-01-adopt-local-verification-evidence/tasks.md)
+- [product-documentation delta](../../openspec/changes/archive/2026-12-01-adopt-local-verification-evidence/specs/product-documentation/spec.md)
 - [相关主 spec](../../openspec/specs/product-documentation/spec.md)：由正常 OpenSpec archive 生命周期接续，本次未归档。
 
 [交付 state](../state/delivery.md)、[Git 工作流](../development/GIT-WORKFLOW.md#提交与-pr-产物检查)与[验证方法](../development/VERIFICATION.md#验证记录与本地证据包)维护当前契约；贡献、Agent/OpenSpec 入口和 PR 模板引用同一要求。工作区 GitRules/AGENTS 同步此决定。现有 PR、历史证据与固定 hash 未清理或改写；产品必需的 vendor、源码补丁、构建锁和测试仍按各自契约维护。

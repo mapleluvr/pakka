@@ -3,7 +3,13 @@ import { copy, json, type ArtifactIntent } from "./artifact-journal.ts";
 import type { ArtifactReceipt, ArtifactSnapshot, JsonValue } from "./types.ts";
 import type { SourceWorkMutation, StoredSourceWork } from "./source-work.ts";
 
+export type ProjectionCommit = {
+	readonly workId: string;
+	readonly attemptId: string;
+	readonly fingerprint: string;
+};
 export interface JournalMutation {
+	readonly primary?: ProjectionCommit;
 	readonly key: string;
 	readonly expectedVersion: number;
 	readonly records: readonly JsonValue[];
@@ -59,6 +65,7 @@ export class NativeJournal {
 		records: readonly JsonValue[],
 		options: {
 			readonly attemptIds?: readonly string[];
+			readonly primary?: ProjectionCommit;
 			readonly transactionId?: string;
 			readonly check?: () => void;
 			readonly work?: readonly SourceWorkMutation[];
@@ -88,6 +95,7 @@ export class NativeJournal {
 				records: copy(records),
 				transactionId,
 				work: copy(options.work ?? []),
+				...(options.primary ? { primary: copy(options.primary) } : {}),
 			},
 		];
 		for (const companion of options.companions ?? []) {

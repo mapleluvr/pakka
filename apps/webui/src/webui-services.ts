@@ -17,12 +17,14 @@ import {
 import type { ManagedSessions } from "./sessions.ts";
 import type { ProductModelSource } from "./product-models.ts";
 import { createModelConnections } from "./model-connections.ts";
+import { createModelReference } from "./model-reference.ts";
 import { createPersonModelDefaults, type PersonModelDefaults } from "./model-defaults.ts";
 import { WebUiServiceRefusal } from "./service-refusal.ts";
 import { createResourceHistory } from "./resource-history.ts";
 import { executeSessionBudget } from "./session-budget.ts";
 import { executePeople } from "./people-service.ts";
 import { executeConversationConfiguration } from "./conversation-configuration.ts";
+import { createPresetService } from "./agent-presets.ts";
 import { createConversationNotebook } from "./conversation-notebook.ts";
 import { executeCollaboration } from "./collaboration-service.ts";
 import { EXTENSION_VERSION } from "@pakka/protocol/extension-rpc";
@@ -49,6 +51,13 @@ export async function createWebUiServices(options: {
 	const models = options.models
 		? await createModelConnections({ runtime, people, source: options.models })
 		: undefined;
+	const presets = createPresetService({
+		runtime,
+		people,
+		workspace: options.workspace,
+		runtimeFor: (ref) => (ref.sessionId === runtime.view().sessionId ? runtime : sessions!.runtimeFor(ref)),
+	});
+	const reference = createModelReference();
 	const history = createResourceHistory({ runtime, people, sessions });
 	const notebook =
 		options.collaboration &&
@@ -125,6 +134,14 @@ export async function createWebUiServices(options: {
 						{ people, actor, collaboration: options.collaboration, signal, check: () => current(actor) },
 						command,
 					);
+					break;
+				case "agent-presets.read":
+				case "agent-presets.write":
+				case "agent-presets.lookup":
+				case "conversation-profile.read":
+				case "conversation-profile.write":
+				case "conversation-profile.lookup":
+					result = await presets(actor, command, signal);
 					break;
 				case "conversation-configuration.read":
 				case "conversation-configuration.write":
@@ -203,7 +220,10 @@ export async function createWebUiServices(options: {
 								...(options.collaboration && !people.mode().personal ? ["collaboration"] : []),
 								...(notebook ? ["notebook"] : []),
 								...(options.notifications ? ["notification.lookup"] : []),
+								"host-management.enrollment",
 								"conversation-configuration",
+								"agent-presets",
+								"conversation-profile",
 								"people.invite.lookup",
 								"people.operations",
 								"session-budget",
@@ -213,7 +233,15 @@ export async function createWebUiServices(options: {
 								"resource.history",
 								"resource.content",
 								"model-defaults",
-								...(models ? ["model-connections", "model-catalog"] : []),
+								...(models
+									? [
+											"model-connections",
+											"model-catalog",
+											"model-reference",
+											"provider-accounts",
+											"provider-models.list",
+										]
+									: []),
 							],
 						},
 					};
@@ -255,6 +283,23 @@ export async function createWebUiServices(options: {
 				case "model-connections.reload":
 					result = { kind: "model-reload", load: await modelService().reload(actor) };
 					break;
+				case "model-reference.read": {
+					modelService();
+					const check = () => {
+						current(actor);
+						people.check(actor, "extensions.install");
+					};
+					result = { kind: "model-reference", page: await reference.read(command.query, check, signal) };
+					break;
+				}
+				case "provider-models.list":
+					result = {
+						kind: "provider-models",
+						provider: command.provider,
+						ids: await modelService().listProviderModels(actor, command.provider, signal),
+					};
+					people.check(actor, "extensions.install");
+					break;
 				case "model-catalog.read":
 					result = { kind: "model-catalog", page: await modelService().catalog(actor, command.query) };
 					break;
@@ -288,6 +333,9 @@ export async function createWebUiServices(options: {
 						"notebook.write",
 						"collaboration.write",
 						"conversation-configuration.write",
+						"conversation-profile.read",
+						"conversation-profile.write",
+						"agent-presets.write",
 						"people.write",
 						"session-budget.write",
 						"model-connections.write",
@@ -303,6 +351,7 @@ export async function createWebUiServices(options: {
 		close: async () => {
 			if (closed) return;
 			closed = true;
+			reference.close();
 			await history.close();
 			await models?.close();
 		},

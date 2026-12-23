@@ -1,6 +1,6 @@
 # 悬浮输入前端配对
 
-2026-11-28，Windows / Node 24.15。后端基线 `40b0b5b`，服务契约保持 services 6 / workbench 3 / extensions 3；选用[固定前端](../../integrations/webui/pairings/app-2460c6b80f2f1126.json)。本轮后端仅更新产物选择与交付记录。
+2026-11-28，Windows / Node 24.15。后端基线 `40b0b5b`，服务契约保持 services 6 / workbench 3 / extensions 3；选用[固定前端](../../docs/archive/integrations/webui/pairings/app-2460c6b80f2f1126.json)。本轮后端仅更新产物选择与交付记录。
 
 `@pakka/webui` 构建核验归档与 715 项资产通过。新空目录解包候选后，由隔离服务与本地确定性 provider 验证普通输入、Steering／Follow-up、停止和回执丢失后原请求查询；最终候选 3 次模型请求，丢响应输入仅产生 1 次请求。前端类型检查、构建与桌面／390px／320px 场景通过；真实录音未纳入本轮。
 

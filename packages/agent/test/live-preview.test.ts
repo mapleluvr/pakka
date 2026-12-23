@@ -1,3 +1,7 @@
+import { createServer } from "node:http";
+import { once } from "node:events";
+import { setTimeout as delay } from "node:timers/promises";
+import { deferred } from "./fixture.ts";
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -7,6 +11,81 @@ import { createRuntime } from "../src/index.ts";
 import { runtimeFixture } from "./runtime-fixture.ts";
 
 const allow = () => {};
+test(
+	"Live preview: deferred streaming progress advances revisions and invalidates cached pages",
+	{ timeout: 15000 },
+	async () => {
+		const connected = deferred();
+		let send!: (text: string) => void;
+		let finish!: () => void;
+		const server = createServer(async (req, res) => {
+			for await (const _chunk of req) {
+				/* Consume the local request. */
+			}
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			const chunk = (delta: object, reason: string | null = null) =>
+				res.write(
+					"data: " +
+						JSON.stringify({
+							id: "stream",
+							object: "chat.completion.chunk",
+							created: 1,
+							model: "local-model",
+							choices: [{ index: 0, delta, finish_reason: reason }],
+						}) +
+						"\n\n",
+				);
+			send = (text) => {
+				chunk({ content: text });
+			};
+			finish = () => {
+				if (!res.writableEnded) {
+					chunk({}, "stop");
+					res.end("data: [DONE]\n\n");
+				}
+			};
+			chunk({ role: "assistant" });
+			connected.resolve();
+		});
+		server.listen(0, "127.0.0.1");
+		await once(server, "listening");
+		const address = server.address();
+		assert.ok(address && typeof address === "object");
+		const m = await runtimeFixture({ observation: "lazy", endpoint: `http://127.0.0.1:${address.port}/v1` });
+		const ref = m.runtime.view().conversations[0]!;
+		try {
+			await m.runtime.root().connect("operator", ["input.submit"]).submit({ key: "stream", text: "STREAM" });
+			await connected.promise;
+			const untilVisible = async (text: string) => {
+				for (let attempt = 0; attempt < 200; attempt++) {
+					const page = await m.runtime.readConversation(ref, allow);
+					if (JSON.stringify(page.live.message)?.includes(text)) return;
+					await delay(5);
+				}
+				assert.fail("stream did not publish " + text);
+			};
+			send("FIRST");
+			await untilVisible("FIRST");
+			const before = m.runtime.observationRevision(ref, allow);
+			assert.match(JSON.stringify((await m.runtime.previewConversation(ref, allow)).live), /FIRST/);
+			send("-SECOND");
+			await untilVisible("FIRST-SECOND");
+			assert.ok(
+				m.runtime.observationRevision(ref, allow) > before,
+				"deferred progress must refresh observers before storage flush",
+			);
+			assert.match(JSON.stringify((await m.runtime.previewConversation(ref, allow)).live), /FIRST-SECOND/);
+			finish();
+			await m.runtime.waitForIdle();
+		} finally {
+			finish?.();
+			await m.close();
+			server.closeAllConnections();
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		}
+	},
+);
+
 const usage = {
 	input: 0,
 	output: 0,
@@ -165,6 +244,29 @@ test("Live preview: provider errors have bounded first/last text", async () => {
 		assert.ok(snapshot.live.message?.errorMessage?.startsWith("ERROR-FIRST"));
 		assert.ok(snapshot.live.message?.errorMessage?.includes("ERROR-LAST"));
 		assert.equal(snapshot.live.message?.stopReason, "error");
+	} finally {
+		await f.close();
+	}
+});
+
+test("Live preview: parked tools remain in progress without executing during observation", async () => {
+	const f = await liveFixture({
+		tools: [
+			{ callId: "sleeping-call", name: "sleeping-tool", status: "sleeping", output: "WAITING-TIMER" },
+			{ callId: "waiting-call", name: "waiting-tool", status: "waiting", output: "WAITING-SIGNAL" },
+		],
+	});
+	try {
+		const snapshot = await f.runtime.previewConversation(f.ref, allow);
+		assert.deepEqual(
+			snapshot.live.tools.map(({ callId, status, output }) => ({ callId, status, output })),
+			[
+				{ callId: "sleeping-call", status: "running", output: "WAITING-TIMER" },
+				{ callId: "waiting-call", status: "running", output: "WAITING-SIGNAL" },
+			],
+		);
+		assert.equal(f.runtime.root().view().historyLoaded, false);
+		assert.equal(f.m.f.requests.length, 0);
 	} finally {
 		await f.close();
 	}

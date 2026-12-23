@@ -4,6 +4,33 @@
 
 `PAKKA_HOME` 选择原产品定位，默认 `~/.pakka`。命令先预览；只有传入原 Session ID 的 `--confirm` 才执行变更。定位不完整时可以明确 `--data-dir <原目录>`，不能以猜测的新目录代替。可信宿主模块不会因维护命令被执行。
 
+## 目标主机管理接入
+
+由目标 OS 管理者在原 HOME 登记；先正常停止 Runtime，使用支持 host-management 的可信 CLI。准备私密 `host-enrollment.json`：
+
+```json
+{
+  "cli": "D:/trusted/pakka/node_modules/@pakka/cli/dist/main.js",
+  "endpoint": "https://host.example:9443/host-management",
+  "listenHost": "0.0.0.0",
+  "cert": "D:/private/host-leaf.pem",
+  "key": "D:/private/host-key.pem",
+  "releases": ["D:/approved/release.json"]
+}
+```
+
+证书须为有效叶证书，SAN 匹配管理地址，私钥由目标 OS 保护。发行清单与全部归档先经独立来源/哈希核对；管理客户端只选择这里批准的发行身份。登记采用原 HOME 的维护目标与原 Session：
+
+```powershell
+$env:PAKKA_HOME = 'D:/original/pakka-home'
+pakka host-management enroll D:/private/host-enrollment.json --confirm <原Session>
+pakka host-management serve
+```
+
+`serve` 是前台独立管理进程；由运维者安排其保活。随后正常启动原 Runtime 并在 GUI 登录/配对，从 Fleet「版本与运行」接入管理，核对 OS 确认中的地址、Session 与证书。业务 Runtime 停止后仍通过此通道核对原操作、启动与更新。登录撤销/过期后需重新取得有效登录；其他独立有效登录继续可用。
+
+网络响应中断时保留原 request ID 并查询。已接纳更新可在管理进程退出后继续；管理进程重开后据原维护 journal 收口。未知或检查失败时保持原门禁，勿删除 authority、journal 或换 ID 重做。`host-management/` 位于业务备份之外，恢复旧业务备份须保留其当前撤销记录。
+
 ## 恢复登录
 
 PowerShell 示例：
@@ -15,6 +42,8 @@ pakka --login-file $issued.file
 ```
 
 启动器为实际监听地址生成私密浏览器链接并打开浏览器；加 `--no-open` 可只交付文件。令牌不通过终端、shell 参数或通用日志交付。文件与备份需要按凭据资料保护。
+
+已接入主机管理时，离线恢复同时撤销旧 owner 登录的派生维护权；新登录只在业务提交成功后发布。restore/rollback 同时撤销独立 authority 中当前登录（含备份之后签发者），保留原 Session 与当前撤销记录。中断后核对原 recovery ID；若业务回执存在但 authority 发布未完成，凭据保持拒绝，由 OS 操作者明确核对后另行发行，不能通过重建 authority 修复。
 
 凭据 10 分钟有效、只能兑换一次。发行撤销原 owner 的旧登录，但不变更其余人员角色或业务历史。过期后明确新发行；同 recovery ID 只核对原结果，不续期。
 
@@ -29,15 +58,40 @@ pakka recover login --confirm $target.sessionId --recovery-id $id
 
 预备凭据、认证回执与发布文件分阶段核对；未确认结果时不要直接换 ID 重做。
 
+## 启动中断时，先确认哪一步没有完成
+
+在「本机实例托管」刷新目标实例。日志可能包含多次启动，以当前状态和最近一次启动为准。已在运行时选择「连接并接管」；仅登录失效时重新授权，无需停机。停止结果未知时先核对原终端和实例状态。
+
+| 最近一次启动的提示 | 下一步 |
+| --- | --- |
+| 端口被占用 | 核对原实例是否仍在运行；若是其他程序占用，正常停止占用方或调整配置中的 `transport.port`。 |
+| 配置文件缺失、格式无效 | 恢复原配置或修正指出的配置；文件移动后用 `pakka --config <新路径>` 指定。 |
+| 工作区或运行配置与原批准不符 | 恢复上次可用的工作目录、配置与发行；有意改变批准范围时先备份并核对离线迁移。 |
+| 原数据库缺失、目录不可读 | 核对磁盘挂载、数据路径和原系统用户权限。保留现有文件，必要时从已验证的原备份恢复。 |
+| 维护或恢复待核对 | 沿原操作 ID 继续核对维护或恢复停机。 |
+| 原进程已退出，仍有写入占用 | 按下节核对这一份 Session；其他故障无需执行释放。 |
+
 ## 异常退出后的占用
 
-```text
-pakka recover writer
-pakka recover writer --confirm <原控制 Session ID>
-pakka --recover
+writer 是某份 Session 数据库的独占写入者。在原系统账户、原 `PAKKA_HOME` 使用同一发行。PowerShell 先只读预览：
+
+```powershell
+$w = pakka recover writer | ConvertFrom-Json
+$w | Select-Object sessionId, storageDir, pid, writerState, relatedSessions, relatedIncomplete
 ```
 
-writer 是某份 Session 数据库的独占写入者，不是 Agent 角色。`--session <子 Session ID>` 选择已登记/声明的目标；以实际预览结果为准。确认只处理该原 claim，其他已退出域可分别核对。活跃进程、无法确认进程或身份变化都会拒绝。
+核对目标目录和 Session ID。若 `writerState` 为 `active`，进程号仍在用，可能已被其他程序复用。刷新「本机实例托管」：原实例运行中就连接；已停止时可用 `Get-Process -Id $w.pid` 查看同号程序，等它正常退出后重新预览。请勿按号结束程序或手动删除占用文件。
+
+状态为 `unknown` 时核对账户和权限。旧版预览缺少状态或摘要时停止此流程，须独立确认原进程已退出并原样保全占用文件。
+
+确认是本次中断的原记录、`writerState` 为 `exited` 且决定释放后，单独执行：
+
+```powershell
+if ($w.writerState -ne 'exited' -or !$w.confirmDigest) { throw '请重新核对原占用' }
+pakka recover writer --session $w.sessionId --confirm $w.sessionId --expect-claim $w.confirmDigest
+```
+
+成功返回 `released` 和原记录私密副本 `preservedClaim`。若状态有变或输出中断，重新预览，勿直接重放确认。对 `relatedSessions` 中要恢复的每份会话，用 `$w = pakka recover writer --session <ID> | ConvertFrom-Json` 单独预览、核对、确认；相同进程号不证明属于同一次中断。`relatedIncomplete` 为真时另行检查其余会话。完成后在 GUI 选择「启动并连接」或运行 `pakka`，核对原会话和中断任务的实际结果。
 
 `pakka --recover` 只重开原存储，不能替代上述占用核对，也不重放未确认的工作。
 
@@ -98,16 +152,33 @@ pakka --login-file <刚发行的私密 credential.json>
 
 ## 固定版本升级与回退
 
-可信构建方先完成标准构建，再运行 `npm run pack:release -- <新的发行目录>` 生成 8 个 Pakka 包及 `release.json`；发行清单固定各包版本、长度、哈希和维护协议。操作者须独立确认来源，不能仅因哈希匹配就信任陌生程序。
+可信构建方先完成标准构建，再运行 `npm run pack:release -- <新的发行目录>` 生成 7 个 Pakka 核心包及 `release.json`；发行清单固定各包版本、长度、哈希和维护协议。操作者须独立确认来源，不能仅因哈希匹配就信任陌生程序。
 
 ```text
 pakka upgrade --to <本地 release.json>
-pakka upgrade --to <同一 release.json> --confirm <原 Session ID>
+pakka upgrade --preflight <同一 release.json> --release-id <上一步 releaseId>
 ```
 
-升级校验归档、在独立版本目录按标准 npm 安装且禁用安装脚本，保留安装锁文件；依赖可从正常配置的 registry/cache 获取。不会接受 `latest` 或更新当前依赖树。
+先保留可单独调用的升级前 CLI 和原安装，记下原 Session ID 与 `PAKKA_HOME`。核对可信来源、七个核心包和可选归档的身份。首条命令只验清单和字节；若返回中没有 `reopenProtocol: 1`，先准备带有该能力的独立 CLI，沿用原 `PAKKA_HOME` 运行以上命令。不要用旧升级器直接确认。第二条命令按固定 ID 在独立目录执行标准 npm 安装（禁用安装脚本、保留锁文件），由候选读取原配置与所有登记的 Session。此时可以保持主机运行。单独运行 `pakka recover profiles` 只检查当前程序的装配。
 
-在冷备份和候选离线健康检查通过后，`PAKKA_HOME/active-release.json` 选择固定入口；之后原 `pakka` 命令转交给该入口。升级失败不等于数据已回滚，按原 release ID 核对操作记录。离线检查不运行模型、工具、任务或可信宿主模块；它不保证任意旧格式的迁移兼容。
+检查 `profiles.sessions` 中每个原 Session 的工作目录、Profile 变化和未完成工作，再按 `profiles.status` 选择操作：
+
+- `compatible`：可按原批准重开。正常停止主机，执行下方第一条命令。
+- `approval-required`：逐项核对 `previous` 与 `proposed` 中的目录、模型来源、工具、Facet、上下文来源和执行策略。旧库标记 `legacyUnprovable` 时，原摘要无法证明原有授权；按整份新权限核对。端点只显示 origin 和摘要，核对完整目标与辅助推理策略须查本机受信配置。确认接受后正常停止主机，**只执行第二条**，使用本次返回的 `profiles.binding`。无法确认时保留原版本。
+- `blocked` 或预检报错：在原程序处理未完成工作或不再可用的模型绑定，检查原目录、登记和配置；模块配置交回原宿主核对。修正后重新预检。
+
+```text
+pakka upgrade --to <同一 release.json> --release-id <releaseId> --confirm <原 Session ID>
+pakka upgrade --to <同一 release.json> --release-id <releaseId> --confirm <原 Session ID> --approve-profiles <profiles.binding>
+```
+
+返回 `not-activated`（退出码 2）时本次未切换，按新预检结果核对；不要重放旧批准。进入维护后建立冷备份，在一致副本上检查所有声明的存储域。仅在复核通过后写入需要迁移的批准，再检查一次，成功才发布 `PAKKA_HOME/active-release.json`。离线检查不运行模型、工具、任务或可信宿主模块，不能证明在线账号可用。若结果未知，用 `pakka upgrade --status <releaseId>` 查询；若为 `failed-held`，保持停机，使用与升级前备份兼容的原程序按原 release ID 回退。
+
+### 从 Pi 1.7 升到 1.10 后如何回退
+
+1. 停止新主机，查回原升级的 release ID 和冷备份位置。保留升级后产生的工作；回退会恢复到升级前的数据时间点。
+2. **使用升级前的 CLI**，指向原 `PAKKA_HOME`。Pi 1.10 可以只读浏览旧库；首次实际写入（包括确认批准）可能将 SQLite schema 2 升至 3。旧 CLI 只能接回原格式副本。若提示当前 CLI 将升级备份中的某个 Session，请换回旧入口，保留冷备份和原操作记录。
+3. 先预览，再确认。恢复登录和解除保持也使用同一旧 CLI，按上文的恢复步骤复核待处理工作。
 
 ```text
 pakka upgrade --rollback <原 release ID>

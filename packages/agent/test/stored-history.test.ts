@@ -1,11 +1,13 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { readFile } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createSession, LiveDoc, type ConversationId, type TaskId } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import * as agent from "../src/index.ts";
 import { runtimeFixture } from "./runtime-fixture.ts";
+import { commitNativeBatch } from "./native-storage.ts";
 
 const allow = () => {};
 
@@ -19,31 +21,28 @@ test("Stored history: original bounded content and saved activity remain readabl
 	try {
 		const storage = await openNodeSqliteStorage(sessionFile);
 		const taskId = await storage.mintId<TaskId<null>>();
-		await storage.commit(
-			[
-				{
-					type: "task",
-					value: {
-						id: taskId,
-						conversationId: Number(ref.conversationId) as ConversationId,
-						kind: "test.abandoned-history",
-						version: 1,
-						input: null,
-						background: false,
-						abortRequested: false,
-						restarts: 4,
-						state: { status: "running", checkpoint: null },
-					},
+		await commitNativeBatch(storage, [
+			{
+				type: "task",
+				value: {
+					id: taskId,
+					conversationId: Number(ref.conversationId) as ConversationId,
+					kind: "test.abandoned-history",
+					version: 1,
+					input: null,
+					background: false,
+					abortRequested: false,
+					restarts: 4,
+					state: { status: "running", checkpoint: null },
 				},
-			],
-			BACKGROUND_CONTEXT,
-		);
+			},
+		]);
 		const original = "ORIGINAL-FIRST\n" + '中🙂\\\"\n'.repeat(24000) + "ORIGINAL-LAST\ud800";
 		const session = createSession(storage);
 		const entry = await session.commit(async (tx) => {
 			const id = Number(ref.conversationId) as ConversationId;
 			const live = await tx.doc(LiveDoc, id);
-			live.run = { taskId, inputs: [] };
+			live.run = { taskId, inputs: [], turns: 0 };
 			live.tools = [
 				{ callId: "saved-call", name: "saved-tool", status: "running", taskId, output: "SAVED-PROGRESS" },
 			];
@@ -116,6 +115,32 @@ test("Stored history: original bounded content and saved activity remain readabl
 			before,
 			"reading must not rewrite saved running/restarts or any database content",
 		);
+		// A v2 database may retain the old live revision even after a writer updates its indexes.
+		// Exercise the preview independently of SQLite schema selection and of the LiveDoc migrator.
+		const setLiveVersion = (version: number) => {
+			const db = new DatabaseSync(sessionFile);
+			try {
+				const updated = db
+					.prepare(
+						"UPDATE document_revisions SET version=? WHERE document_id IN (SELECT id FROM documents WHERE kind=?)",
+					)
+					.run(version, LiveDoc.definition.kind);
+				assert.ok(updated.changes > 0);
+			} finally {
+				db.close();
+			}
+		};
+		setLiveVersion(3);
+		const legacy = await readFile(sessionFile);
+		const preview = await agent.readStoredConversation(options, {
+			kind: "page",
+			options: { maxBytes: 16384 },
+		});
+		assert.equal(preview.kind, "page");
+		if (preview.kind === "page") assert.deepEqual(preview.page.saved, result.page.saved);
+		assert.deepEqual(await readFile(sessionFile), legacy);
+		setLiveVersion(99);
+		await assert.rejects(agent.readStoredConversation(options, { kind: "page" }), { reason: "unsupported" });
 		assert.equal(m.f.requests.length, 0);
 	} finally {
 		await m.close();

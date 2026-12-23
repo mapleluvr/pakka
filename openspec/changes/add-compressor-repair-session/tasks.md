@@ -29,7 +29,7 @@
 - [ ] Decide and separately verify optional server/managed-member assembly for the new artifact pair. The historical accepted product pair remains independent; the trial does not activate itself.
 - [ ] Broaden provider/storage and crash-boundary coverage when selected. This trial uses deterministic OpenAI-completions and new JSONL stores; historical SQLite migration and cross-store crash atomicity are not claimed.
 
-[Source-isolated trial evidence](../../../docs/verification/COMPRESSER-SESSION-TRIAL-ISOLATION.md) records the final selected source/package result; the [initial snapshot](../../../docs/verification/COMPRESSER-SESSION-TRIAL.md) preserves earlier failure-first and interrupted-process checks. Per-layer sidecar decay and active retrieval are not implemented or accepted by this session-lifecycle trial. The cohort is owned by [prepare-durable-1-4-0-patch tasks](../prepare-durable-1-4-0-patch/tasks.md).
+[Source-isolated trial evidence](../../../docs/verification/COMPRESSER-SESSION-TRIAL-ISOLATION.md) records the final selected source/package result; the [initial snapshot](../../../docs/verification/COMPRESSER-SESSION-TRIAL.md) preserves earlier failure-first and interrupted-process checks. Per-layer sidecar decay and active retrieval are not implemented or accepted by this session-lifecycle trial. The cohort is owned by [prepare-durable-1-4-0-patch tasks](../archive/2026-12-01-prepare-durable-1-4-0-patch/tasks.md).
 
 ## 5. Correct Conversation isolation and native concurrency
 

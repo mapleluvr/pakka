@@ -3,6 +3,7 @@ import { join, dirname, resolve } from "node:path";
 import { openStorageMaintenance, recoverStorageWriter, type StorageMaintenanceWork } from "@pakka/agent";
 import { createHash } from "node:crypto";
 import { revokeRestoredPocketAccess } from "@pakka/server/pocket";
+import { openMaintenanceAuthority } from "./maintenance-authority.ts";
 import { resumeMaintenanceGate, type MaintenanceTarget } from "./maintenance.ts";
 import {
 	privateDirectory,
@@ -11,7 +12,14 @@ import {
 	replacePrivateJson,
 	assertPlainPath,
 } from "./private-files.ts";
-import { verifyProductBackup, backupFiles, streamCopy, declaredRoots, digest } from "./maintenance-backup.ts";
+import {
+	verifyProductBackup,
+	backupFiles,
+	streamCopy,
+	declaredRoots,
+	digest,
+	type ProductBackup,
+} from "./maintenance-backup.ts";
 import { preserveOriginalBytes } from "./maintenance-preserve.ts";
 
 type RestorePhase = "prepared" | "staged" | "publishing" | "held" | "resuming" | "resumed";
@@ -146,8 +154,11 @@ export async function restoreProduct(
 	source: string,
 	target: MaintenanceTarget,
 	confirm?: string,
+	rollback?: ProductBackup,
 ) {
 	const manifest = await verifyProductBackup(source);
+	if (rollback && JSON.stringify(manifest) !== JSON.stringify(rollback))
+		throw new Error("Rollback backup changed after preflight");
 	if (manifest.control.sessionId !== target.sessionId || manifest.control.dataDir !== target.dataDir)
 		throw new Error("Backup does not belong to original Session/location");
 	if (!confirm)
@@ -220,11 +231,19 @@ export async function restoreProduct(
 			state.id,
 			state.sessionId,
 		);
+		const authority = await openMaintenanceAuthority(home, target);
+		try {
+			authority?.retireForRestore(state.id);
+		} finally {
+			authority?.close();
+		}
 		if (state.phase === "prepared") {
 			for (const root of state.roots) if (!(await exists(root.stage))) await privateDirectory(root.stage);
 			for await (const row of backupFiles(source, manifest)) {
 				const file = join(state.roots[row.root].stage, ...row.path.split("/"));
-				await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+				// Restore the protected ACL boundary alongside the persistent signing key.
+				if (row.root === 0 && row.path === "node-identity/key.json") await privateDirectory(dirname(file));
+				else await mkdir(dirname(file), { recursive: true, mode: 0o700 });
 				if (await exists(file)) {
 					// Interrupted staging never overwrites an unknown file; repeat with this operation's verified copy only.
 					const original = join(source, "roots", String(row.root), ...row.path.split("/"));
@@ -248,6 +267,7 @@ export async function restoreProduct(
 				await recoverStagedClaim(storageDir);
 				const owner = await openStorageMaintenance({
 					storageDir,
+					preserveSchema: !!rollback,
 					expectedSessionId: domain.sessionId,
 					stores: domain.sessionId === target.sessionId ? stores() : [],
 				});
@@ -334,6 +354,7 @@ export async function resumeRestoredProduct(
 		const domains: { sessionId: string; work: StorageMaintenanceWork }[] = [];
 		for (const domain of manifest.domains) {
 			const owner = await openStorageMaintenance({
+				inspection: "isolated-snapshot",
 				storageDir: join(state.roots[domain.root].source, ...domain.path.split("/")),
 				expectedSessionId: domain.sessionId,
 				stores: [],

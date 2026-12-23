@@ -1,11 +1,12 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { ArtifactJournal, copy, freeze, hash, json, type ArtifactIntent } from "./artifact-journal.ts";
-import { NativeJournal, type JournalStorage } from "./native-journal.ts";
+import { NativeJournal, type JournalStorage, type ProjectionCommit } from "./native-journal.ts";
 import { sourceWorkPlan, type StoredSourceWork, type SourceWorkMutation } from "./source-work.ts";
 type Journal = ArtifactJournal | NativeJournal;
 class AwaitingWorkAdoption extends Error {}
 import { applyProjection } from "./strategy-projection.ts";
+import { RequestPreparationBlockedError } from "./internal/context-source.ts";
 import type { AdapterFrame, RunScopeToken, GovernedConversation } from "./durable-adapter.ts";
 import type {
 	ArtifactScope,
@@ -23,6 +24,9 @@ import type {
 	ModelDTO,
 	Projector,
 	ProjectionPlan,
+	ProjectionPreviewer,
+	ProjectionPreview,
+	MessageDTO,
 	SourceJob,
 	SourceJobSpec,
 	SourceWorkSnapshot,
@@ -60,6 +64,12 @@ interface Ports {
 		source: GovernedConversation["source"],
 		request: InferenceRequest,
 	): Promise<InferenceResult>;
+	captureInference(): (key: string) => InferenceTarget | undefined;
+}
+
+/** Internal request binding. The adapter keeps native models and credentials behind these closures. */
+export interface InferenceTarget {
+	readonly maxOutputTokens: number;
 	converse?(
 		input: Omit<GovernedConversation, "reserve">,
 		strategy: { strategyId: string; maxCalls: number },
@@ -74,6 +84,21 @@ interface Ports {
 	): Promise<Omit<InferenceResult, "attemptId">>;
 }
 type Authority = Identity & { strategyId: string; leaseId: string; principal: string };
+export interface RequestEncoding {
+	readonly requestId: string;
+	measure(messages: readonly MessageDTO[]): Promise<ProjectionPreview>;
+}
+export type ProjectedRequest = { check(): void } & (
+	| { block: string; artifactVersion?: number }
+	| {
+			messages: readonly MessageDTO[];
+			artifactVersion?: number;
+			fingerprint?: string;
+			projectionReason?: string;
+			adoptionId?: string;
+			adopt?: (check: () => void, primary: ProjectionCommit) => Promise<number>;
+	  }
+);
 type BasisRecord = Authority & {
 	fingerprint: string;
 	artifactVersion: number;
@@ -114,6 +139,7 @@ type JobRecord = Authority & {
 	maxCalls: number;
 	calls: number;
 	controller: AbortController;
+	bindInference: ReturnType<Ports["captureInference"]>;
 	policy: InferencePolicy;
 	journal: Journal;
 	auditJournal: Journal;
@@ -148,7 +174,7 @@ export class StrategyControl {
 	#runs = new WeakMap<object, Identity>();
 	#invocations = new WeakMap<object, Identity & { active: boolean }>();
 	#local = new AsyncLocalStorage<object>();
-	#request: { id: string; strategyId: string } | undefined;
+	#request: { id: string; strategyId: string; slots?: ContextFrame["contextSlots"] } | undefined;
 	#permitId: string | undefined;
 	#namespaceVersion: 1 | 2;
 	constructor(root: string, policies: readonly InferencePolicy[], ports: Ports, namespaceVersion: 1 | 2 = 1) {
@@ -161,12 +187,11 @@ export class StrategyControl {
 			if (
 				!p.strategyId ||
 				ids.has(p.strategyId) ||
-				!p.modelKeys.length ||
-				new Set(p.modelKeys).size !== p.modelKeys.length ||
-				[p.maxCalls, p.maxJobCalls, p.maxOutputTokens, p.timeoutMs].some(
-					(n) => !Number.isSafeInteger(n) || n <= 0,
-				) ||
-				p.maxJobCalls > p.maxCalls
+				(p.modelKeys !== null && (!p.modelKeys.length || new Set(p.modelKeys).size !== p.modelKeys.length)) ||
+				!Number.isSafeInteger(p.maxCalls) ||
+				p.maxCalls < 0 ||
+				[p.maxJobCalls, p.maxOutputTokens, p.timeoutMs].some((n) => !Number.isSafeInteger(n) || n <= 0) ||
+				(p.maxCalls > 0 && p.maxJobCalls > p.maxCalls)
 			)
 				throw new Error("Invalid finite inference policy");
 			ids.add(p.strategyId);
@@ -301,6 +326,7 @@ export class StrategyControl {
 			cwd: data.cwd,
 			leafId: data.leafId,
 			requestId: this.#request?.strategyId === strategyId ? this.#request.id : null,
+			...(this.#request?.strategyId === strategyId ? { contextSlots: this.#request.slots ?? [] } : {}),
 			artifacts,
 		});
 		this.#basis.set(basis, {
@@ -772,8 +798,12 @@ export class StrategyControl {
 			}),
 			models: () => {
 				this.#authority(strategyId, principal, leaseId);
-				const keys = this.#policies.find((p) => p.strategyId === strategyId)?.modelKeys ?? [];
-				return copy(this.#ports.models().filter((m) => keys.includes(m.key)));
+				const policy = this.#policies.find((p) => p.strategyId === strategyId);
+				return copy(
+					this.#ports
+						.models()
+						.filter((m) => policy && (policy.modelKeys === null || policy.modelKeys.includes(m.key))),
+				);
 			},
 			createJob: (basis: FrameBasis, spec: SourceJobSpec) => {
 				if (!grants.has("model.infer")) throw new Error("Missing model.infer grant");
@@ -838,13 +868,13 @@ export class StrategyControl {
 			sources.set(id, entry.fingerprint);
 			last = index;
 		}
-		const targetProjection = available.filter((e) => targets.includes(e.sourceEntryId));
+		// Validate exactly the submitted targets; applyProjection retains crossed system deltas.
 		applyProjection(record.frame, {
 			status: "apply",
 			basis: record.frame.basis,
 			replacements: [
 				{
-					sourceEntryIds: targetProjection.map((e) => e.sourceEntryId),
+					sourceEntryIds: targets,
 					summary: "Source job range validation",
 				},
 			],
@@ -867,6 +897,7 @@ export class StrategyControl {
 				maxCalls: spec.maxCalls,
 				calls: 0,
 				controller: new AbortController(),
+				bindInference: this.#ports.captureInference(),
 				policy,
 				journal: this.#journal(record),
 				auditJournal: this.#journal(record, "inference"),
@@ -918,7 +949,7 @@ export class StrategyControl {
 			work.conversationId !== authority.conversationId ||
 			!policy ||
 			work.maxCalls > policy.maxJobCalls ||
-			(work.result && !policy.modelKeys.includes(work.result.modelKey))
+			(work.result && policy.modelKeys !== null && !policy.modelKeys.includes(work.result.modelKey))
 		)
 			throw new Error("Persisted work identity/policy does not match current authority");
 		const scope = Object.freeze({});
@@ -932,6 +963,7 @@ export class StrategyControl {
 			maxCalls: work.maxCalls,
 			calls: work.attemptIds.length,
 			controller: new AbortController(),
+			bindInference: this.#ports.captureInference(),
 			policy,
 			journal,
 			auditJournal,
@@ -1066,12 +1098,14 @@ export class StrategyControl {
 			cancel: (reason = "caller cancellation") => this.#cancelJob(job, reason),
 		});
 	}
-	#prepareInference(job: JobRecord, original: InferenceRequest): { request: InferenceRequest; cap: number } {
+	#prepareInference(job: JobRecord, original: InferenceRequest) {
 		this.#checkJob(job);
-		const request = copy(original),
-			model = this.#ports.models().find((m) => m.key === request.modelKey);
-		if (!job.policy.modelKeys.includes(request.modelKey) || !model)
+		const request = copy(original);
+		if (job.policy.modelKeys !== null && !job.policy.modelKeys.includes(request.modelKey))
 			throw new Error("Model is not allowlisted");
+		// Bind before journal preparation/reservation can yield to a configuration change.
+		const model = job.bindInference(request.modelKey);
+		if (!model) throw new Error("Model is not allowlisted");
 		if (
 			typeof request.prompt !== "string" ||
 			!request.prompt.trim() ||
@@ -1103,7 +1137,7 @@ export class StrategyControl {
 			job.policy.maxOutputTokens,
 			request.maxOutputTokens || job.policy.maxOutputTokens,
 		);
-		return { request, cap };
+		return { request, cap, model };
 	}
 	async #beginInference(job: JobRecord, request: InferenceRequest, cap: number): Promise<string> {
 		this.#checkJob(job);
@@ -1113,7 +1147,7 @@ export class StrategyControl {
 			(r) =>
 				r && typeof r === "object" && !Array.isArray(r) && (r as { kind?: string }).kind === "reservation",
 		).length;
-		if (job.calls >= job.maxCalls || calls >= job.policy.maxCalls)
+		if (job.calls >= job.maxCalls || (job.policy.maxCalls > 0 && calls >= job.policy.maxCalls))
 			throw new Error("Inference call budget exhausted");
 		if (journal instanceof NativeJournal) {
 			const work = journal.work().find((work) => work.jobId === job.id);
@@ -1149,7 +1183,7 @@ export class StrategyControl {
 								(row) => isJsonObject(row) && row.kind === "reservation",
 							);
 							if (
-								reservations.length >= job.policy.maxCalls ||
+								(job.policy.maxCalls > 0 && reservations.length >= job.policy.maxCalls) ||
 								reservations.filter((row) => isJsonObject(row) && row.jobId === job.id).length >= job.maxCalls
 							)
 								throw new Error("Inference call budget exhausted");
@@ -1231,7 +1265,7 @@ export class StrategyControl {
 	async #infer(job: JobRecord, original: InferenceRequest): Promise<InferenceResult> {
 		if (job.conversational)
 			throw new Error("A conversational source job cannot switch to single-call retries");
-		const { request, cap } = this.#prepareInference(job, original);
+		const { request, cap, model } = this.#prepareInference(job, original);
 		await this.#prepareJob(job);
 		const recovered = this.#recoveredResult(job, request, "single");
 		if (recovered) return recovered;
@@ -1239,14 +1273,10 @@ export class StrategyControl {
 		const signal = AbortSignal.any([job.controller.signal, AbortSignal.timeout(job.policy.timeoutMs)]);
 		let output: Omit<InferenceResult, "attemptId">;
 		try {
-			output = await this.#ports.infer(
-				request,
-				cap,
-				signal,
-				job.policy.timeoutMs,
-				() => this.#checkJob(job),
-				{ strategyId: job.strategyId, maxCalls: job.policy.maxCalls },
-			);
+			output = await model.infer(request, cap, signal, job.policy.timeoutMs, () => this.#checkJob(job), {
+				strategyId: job.strategyId,
+				maxCalls: job.policy.maxCalls,
+			});
 		} catch {
 			output = {
 				status: "failed",
@@ -1262,10 +1292,10 @@ export class StrategyControl {
 		original: InferenceRequest,
 		validateCall?: InferenceCallValidator,
 	): Promise<InferenceResult> {
-		const { request, cap } = this.#prepareInference(job, original);
+		const { request, cap, model } = this.#prepareInference(job, original);
 		if (!request.outputTool || (validateCall !== undefined && typeof validateCall !== "function"))
 			throw new Error("Conversational inference requires a declared output tool and optional pure validator");
-		if (!this.#ports.converse) throw new Error("Conversational auxiliary inference unavailable");
+		if (!model.converse) throw new Error("Conversational auxiliary inference unavailable");
 		await this.#prepareJob(job);
 		const work = job.restored;
 		if (
@@ -1302,7 +1332,7 @@ export class StrategyControl {
 		this.#ports.checkCompresser?.(job.id);
 		if (job.calls && !job.conversational) throw new Error("Source job already uses single-call inference");
 		job.conversational = true;
-		const result = await this.#ports.converse(
+		const result = await model.converse(
 			{
 				request,
 				cap,
@@ -1328,6 +1358,7 @@ export class StrategyControl {
 		if (plan.status === "disabled" || plan.status === "blocked") return freeze({ ...plan });
 		return freeze({
 			...plan,
+			...(plan.adoption ? { adoption: copy(plan.adoption) } : {}),
 			...(plan.patches ? { patches: copy(plan.patches) } : {}),
 			...(plan.renderPatches ? { renderPatches: copy(plan.renderPatches) } : {}),
 			...(plan.replacements
@@ -1346,14 +1377,13 @@ export class StrategyControl {
 	}
 	async project(
 		signal?: AbortSignal,
-	): Promise<
-		| { messages: readonly ContextFrame["projection"][number]["messages"][number][]; check(): void }
-		| { block: string; check(): void }
-	> {
+		slots?: ContextFrame["contextSlots"],
+		encoding?: RequestEncoding,
+	): Promise<ProjectedRequest> {
 		this.#ports.ready();
 		const strategyId = this.#ports.owner("real_context.write"),
 			installed = strategyId ? this.#projectors.get(strategyId) : undefined;
-		const requestId = randomUUID();
+		const requestId = encoding?.requestId ?? randomUUID();
 		this.#permitId = requestId;
 		if (!strategyId || !installed) {
 			const data = this.#ports.frame(),
@@ -1375,10 +1405,37 @@ export class StrategyControl {
 			};
 		}
 		const lease = this.#ports.lease(strategyId)!;
-		this.#request = { id: requestId, strategyId };
+		this.#request = { id: requestId, strategyId, slots };
 		try {
 			const frame = this.#readFrame(strategyId, lease.principal, installed.leaseId);
-			const proposed = installed.projector(frame, signal);
+			const previews = new Map<string, { identity: string; proof: ProjectionPreview }>();
+			const preview: ProjectionPreviewer | undefined =
+				encoding &&
+				(async (proposedPlan) => {
+					const candidate = this.#planSnapshot(proposedPlan);
+					const verify = () => {
+						const saved = this.#checkBasis(candidate.basis, lease.principal, strategyId, installed.leaseId);
+						if (
+							saved.requestId !== requestId ||
+							this.#request?.id !== requestId ||
+							this.#projectors.get(strategyId) !== installed ||
+							this.#ports.owner("real_context.write") !== strategyId ||
+							signal?.aborted
+						)
+							throw Error("Inactive projection preview");
+						return saved;
+					};
+					const current = verify();
+					const messages = applyProjection(current.frame, candidate);
+					const result = await encoding.measure(messages);
+					verify();
+					previews.set(result.fingerprint, {
+						identity: hash([current.artifactVersion, messages]),
+						proof: result,
+					});
+					return result;
+				});
+			const proposed = installed.projector(frame, signal, preview);
 			const plan =
 				proposed instanceof Promise ? this.#planSnapshot(await proposed) : this.#planSnapshot(proposed);
 			const basis = this.#checkBasis(plan.basis, lease.principal, strategyId, installed.leaseId);
@@ -1388,8 +1445,18 @@ export class StrategyControl {
 				this.#ports.owner("real_context.write") !== strategyId
 			)
 				throw new Error("Projection request/owner changed");
+			let adoptedVersion: number | undefined;
 			const check = () => {
-				this.#checkBasis(plan.basis, lease.principal, strategyId, installed.leaseId);
+				if (adoptedVersion === undefined)
+					this.#checkBasis(plan.basis, lease.principal, strategyId, installed.leaseId);
+				else {
+					this.#check(basis);
+					if (
+						hash(this.#ports.frame()) !== basis.fingerprint ||
+						this.#journal(basis).read().version !== adoptedVersion
+					)
+						throw Error("Adopted projection scope changed");
+				}
 				if (
 					this.#permitId !== requestId ||
 					this.#projectors.get(strategyId) !== installed ||
@@ -1417,11 +1484,59 @@ export class StrategyControl {
 					Object.keys(plan).some((key) => !["status", "basis", "reason"].includes(key))
 				)
 					throw new Error("Invalid projection block plan");
-				return { block: plan.reason, check };
+				return { block: plan.reason, check, artifactVersion: basis.artifactVersion };
 			}
-			return { messages: applyProjection(basis.frame, plan), check };
+			const messages = applyProjection(basis.frame, plan);
+			const projectionReason = plan.status === "apply" ? plan.projectionReason : undefined;
+			if (
+				projectionReason !== undefined &&
+				(typeof projectionReason !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/.test(projectionReason))
+			)
+				return { block: "Invalid projection diagnostic", check };
+			const result = { messages, check, artifactVersion: basis.artifactVersion, projectionReason };
+			if (plan.status !== "apply") return result;
+			const { fingerprint, adoption } = plan;
+			const previewed = fingerprint ? previews.get(fingerprint) : undefined;
+			if (fingerprint !== undefined && previewed?.identity !== hash([basis.artifactVersion, messages]))
+				return { block: "Unverified projection fingerprint", check };
+			if (!adoption) return { ...result, fingerprint };
+			const journal = this.#journal(basis);
+			const proof = previewed?.proof;
+			if (
+				!fingerprint ||
+				!proof?.trusted ||
+				!proof.protocolComplete ||
+				(plan.replacements ?? []).some((range) =>
+					range.sourceEntryIds.some((id) => proof.protectedEntryIds.includes(id)),
+				) ||
+				!lease.hooks.includes("context_artifacts.write") ||
+				!(journal instanceof NativeJournal) ||
+				!/^[A-Za-z0-9_-]{1,128}$/.test(adoption.transactionId) ||
+				!adoption.records.length
+			)
+				return { block: "Projection adoption unavailable", check };
+			return {
+				...result,
+				fingerprint,
+				adoptionId: adoption.transactionId,
+				adopt: async (guard: () => void, primary: ProjectionCommit) => {
+					guard();
+					const receipt = await journal.append(basis.artifactVersion, adoption.records, {
+						transactionId: adoption.transactionId,
+						check: guard,
+						primary,
+					});
+					if (receipt.status !== "committed" || receipt.version !== basis.artifactVersion + 1)
+						throw Error("Projection adoption unconfirmed");
+					adoptedVersion = receipt.version;
+					return adoptedVersion;
+				},
+			};
 		} catch (error) {
-			if (!(error instanceof LifecycleTransitionRevoked))
+			if (
+				!(error instanceof LifecycleTransitionRevoked) &&
+				!(error instanceof RequestPreparationBlockedError)
+			)
 				this.#ports.fail("Projection control failure: " + String(error));
 			throw error;
 		} finally {

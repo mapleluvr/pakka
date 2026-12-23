@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "frontend": {
+    "schema": 1,
+    "application": {
+      "name": "@pakka/webui-app",
+      "version": "0.1.0"
+    },
+    "archive": {
+      "file": "../app/pakka-webui-app-0.1.0-10cba42562ad9540.tgz",
+      "sha256": "10cba42562ad95400ed356b48dee858f6cbda3702374e7488f520a7533b6dda8",
+      "bytes": 1369936
+    },
+    "manifestSha256": "60d473ac8faa80f9cf3bf83d6492cd28c15525b48a6023c8d442de921d83817f",
+    "assetSchema": 2,
+    "requires": {
+      "services": 7,
+      "workbench": 3,
+      "extensions": 3
+    },
+    "runtime": {
+      "id": "react19-astryx0.7.15",
+      "sdk": "0.1.0",
+      "packages": {
+        "react": "19.3.1",
+        "react-dom": "19.3.1",
+        "@astryxdesign/core": "0.7.15",
+        "@astryxdesign/theme-neutral": "0.7.15",
+        "@stylexjs/stylex": "0.19.2",
+        "lucide-react": "1.73.0"
+      }
+    },
+    "entry": "/",
+    "files": 716,
+    "repository": "https://github.com/mapleluvr/pakka-webui",
+    "sourceBase": "f76c687dc6edd2e1dd94d5390c0a01302e6a9be7",
+    "workingTreeInputsSha256": "93427d2e6095e2973ec64164d4977d01840b15be676c15002868dc9df57622a7"
+  },
+  "backend": {
+    "sourceBase": "d1112f245d507accdb04faa60c57884a00ce5ef6",
+    "source": "Model reference service and client projection; retained Durable 1.7 and personal directory selection",
+    "nodeMajor": 24
+  },
+  "mode": "default-fixed-frontend",
+  "contract": "../../../docs/reference/WEBUI-SERVICES.md"
+}

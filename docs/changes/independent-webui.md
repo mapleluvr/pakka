@@ -80,7 +80,7 @@ Pakka 将历史 read 授权与“执行资源已加载”分开，再核对确�
 
 ## 阶段 3 固定交付
 
-用户在阶段 2 收口后批准推进。独立前端补齐本地应用 pack 命令，SDK 与应用分开交付；Pakka 的 [integrations/webui](../../integrations/webui/README.md)固定完整归档和对应服务/后端包身份。打包采用 npm 标准格式，核对资产与许可；已有目录、篡改资产和元数据同名覆盖均明确拒绝。
+用户在阶段 2 收口后批准推进。独立前端补齐本地应用 pack 命令，SDK 与应用分开交付；Pakka 的 [integrations/webui](../../product/README.md)固定完整归档和对应服务/后端包身份。打包采用 npm 标准格式，核对资产与许可；已有目录、篡改资产和元数据同名覆盖均明确拒绝。
 
 [phase-3](../../openspec/changes/plan-independent-webui/phase-3.md)落实剩余条件；[阶段 3 核对](../verification/INDEPENDENT-WEBUI-PHASE-3.md)记录两个真实前端候选、同一安装版后端 A → B → A、原 Session/Conversation 身份和启动前不兼容拒绝。B 为隔离 GUI-only 变体，不是另一公开发行。阶段 3 已验收；阶段 4–5、默认切换、Provider /login、发布和合并在当时保持各自后续边界。
 
@@ -98,4 +98,4 @@ Pakka 将历史 read 授权与“执行资源已加载”分开，再核对确�
 
 2026-11-28：用户确认首页、四组主题预设和悬浮输入试作后，默认产品采用独立 WebUI 的新固定归档。界面由前端维护：原始明暗 Logo 与对话入口、浏览器配色偏好、运行时原位停止、顶部输入回执浮层及独立正文宽度。Pakka 本轮仅更新默认制品选择与配对，继续使用 services 6 / workbench 3 / extensions 3。
 
-[固定配对](../../integrations/webui/pairings/app-2460c6b80f2f1126.json)定位实际源码输入与归档；[验证](../verification/FLOATING-COMPOSER.md)记录类型、构建、隔离安装、真实控制和丢响应核对，以及原 Session 重开后的资产和历史保全。前序首页与配色的固定结果保留各自候选；临时归档与原始证据留在本地。两仓现有个人模式 PR 同步承接这批后续界面交付。
+[固定配对](../../docs/archive/integrations/webui/pairings/app-2460c6b80f2f1126.json)定位实际源码输入与归档；[验证](../verification/FLOATING-COMPOSER.md)记录类型、构建、隔离安装、真实控制和丢响应核对，以及原 Session 重开后的资产和历史保全。前序首页与配色的固定结果保留各自候选；临时归档与原始证据留在本地。两仓现有个人模式 PR 同步承接这批后续界面交付。

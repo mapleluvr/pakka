@@ -112,6 +112,9 @@ export function createPersonModelDefaults({
 			if (current.version !== input.expectedVersion) throw new WebUiServiceRefusal("CONFLICT");
 			if (input.model) {
 				const key = `${encodeURIComponent(input.model.provider)}/${input.model.id}`;
+				const readiness = await runtime.prepareModels();
+				owner.check();
+				if (readiness !== "ready") throw new WebUiServiceRefusal("UNKNOWN", true);
 				const choices = await runtime.modelChoices();
 				owner.check();
 				const choice = choices.find((model) => model.key === key);

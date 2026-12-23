@@ -24,7 +24,7 @@ The recipient's durable admission ledger atomically records its fingerprint and 
 
 Receipts retain `pending|queued|placed|done|unanswered|unknown` and, when known, the native receipt. Confirmed `done`/`unanswered` outcomes are sticky: worker unavailability and late failed observations cannot downgrade them, including concurrent receipt updates. Provider/tool/filesystem effects are not covered by admission deduplication. Abort, timeout, disconnect or process exit never proves non-delivery. Capacity is finite, non-evicting, whole-lifetime retention: no TTL or unsafe expiration reset. External side effects are not exactly-once.
 
-The relay uses a trusted coordinator outbox and target native admission ledger. Model tools reach it through approved Session services, documented in [DevPack API](MAS-DEVPack-API.md). Cross-Session revocation is checked before dispatch; the recipient commits on its independent commit line.
+The relay uses a trusted coordinator outbox and target native admission ledger. Model tools reach it through approved Session services, documented in [DevPack API](../state/domain-repositories.md). Cross-Session revocation is checked before dispatch; the recipient commits on its independent commit line.
 
 ## Worker app
 

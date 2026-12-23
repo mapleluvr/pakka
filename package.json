@@ -7,10 +7,7 @@
 		"packages/protocol",
 		"packages/agent",
 		"packages/mas",
-		"packages/mas-devpack",
 		"packages/client",
-		"packages/rsi",
-		"packages/memo",
 		"apps/server",
 		"apps/webui",
 		"apps/cli"
@@ -19,42 +16,37 @@
 		"node": ">=24.0.0"
 	},
 	"scripts": {
-		"build": "npm run build --workspaces && npm run build:webui --workspace=@pakka/mas-devpack && npm run build:webui --workspace=@pakka/rsi",
+		"build": "npm run build --workspaces",
 		"build:durable-patch": "node scripts/build-durable-patch.mjs",
-		"check": "node scripts/verify-durable-patch.mjs && tsc --noEmit -p tsconfig.test.json",
+		"check": "node scripts/verify-durable-patch.mjs && tsc --noEmit -p tsconfig.test.json && tsc -p consumer/tsconfig.json && node scripts/check-boundaries.mjs",
+		"check:boundaries": "node scripts/check-boundaries.mjs --require-dist",
 		"test": "node scripts/test.mjs",
 		"test:affected": "node scripts/test.mjs --suite affected",
 		"test:release": "node scripts/test.mjs --suite release",
 		"pack:agent": "npm run build && node scripts/pack-agent.mjs",
 		"pack:release": "npm run build && node scripts/pack-release.mjs",
-		"smoke:package": "npm run build && node scripts/pack-smoke.mjs",
-		"smoke:history": "node scripts/pack-history-smoke.mjs",
-		"smoke:memo": "npm run build --workspace=@pakka/memo && node scripts/pack-memo-smoke.mjs",
-		"test:dynamite": "node integrations/dynamite/run.mjs",
-		"test:dynamite:product": "npm run build && node integrations/dynamite/product-run.mjs",
-		"format:check": "prettier --check packages apps scripts integrations *.json"
+		"smoke:package": "npm run build && node scripts/check-boundaries.mjs --require-dist && node scripts/pack-smoke.mjs",
+		"format:check": "prettier --check packages apps scripts consumer product *.json"
 	},
 	"overrides": {
-		"@earendil-works/chord": "1.4.0",
-		"@earendil-works/pi-agent-core": "1.4.0",
-		"@earendil-works/pi-ai": "1.4.0",
-		"@earendil-works/pi-coding-agent": "1.4.0",
-		"@earendil-works/pi-tui": "1.4.0",
-		"@earendil-works/pi-mcp": "1.4.0",
-		"@earendil-works/pi-codemode": "1.4.0",
-		"@earendil-works/pi-telemetry": "1.4.0"
-	},
-	"dependencies": {
-		"@earendil-works/pi-durable": "file:packages/agent/vendor/earendil-works-pi-durable-1.4.0-pakka.4.tgz"
+		"@earendil-works/chord": "1.10.0",
+		"@earendil-works/pi-agent-core": "1.10.0",
+		"@earendil-works/pi-ai": "1.10.0",
+		"@earendil-works/pi-coding-agent": "1.10.0",
+		"@earendil-works/pi-tui": "1.10.0",
+		"@earendil-works/pi-mcp": "1.10.0",
+		"@earendil-works/pi-codemode": "1.10.0",
+		"@earendil-works/pi-telemetry": "1.10.0"
 	},
 	"devDependencies": {
 		"@astryxdesign/core": "0.7.15",
-		"@pakka/webui-sdk": "file:integrations/webui/sdk/pakka-webui-sdk-3f669b8af0d7af4c.tgz",
+		"@pakka/webui-sdk": "file:product/vendor/pakka-webui-sdk-3f669b8af0d7af4c.tgz",
 		"@types/node": "26.6.4",
 		"@types/react": "19.3.0",
 		"esbuild": "0.28.2",
 		"prettier": "3.6.2",
 		"react": "19.3.1",
-		"typescript": "7.0.2"
+		"typescript": "7.0.2",
+		"typescript-ast": "npm:typescript@5.9.3"
 	}
 }

@@ -1,3 +1,4 @@
+import { modpackEntries } from "./modpack.ts";
 import { randomUUID } from "node:crypto";
 import type { Runtime, JsonObject, ConversationRef } from "@pakka/agent";
 import type { PocketAuthority, PocketPeople, PocketWorkspace } from "@pakka/server/pocket";
@@ -29,10 +30,12 @@ import type {
 import { createFacetLifecycle } from "./extension-lifecycle.ts";
 import { facetKey, hash, refuse } from "./extension-source.ts";
 import type { ExtensionSource } from "./extension-source.ts";
+import type { createInferenceAccess } from "./inference-access.ts";
 export { ExtensionRefusal } from "./extension-source.ts";
 export type { ExtensionSource } from "./extension-source.ts";
 
 export interface ExtensionHostOptions {
+	readonly captureInference?: ReturnType<typeof createInferenceAccess>["capture"];
 	readonly runtime: Runtime;
 	readonly runtimeFor?: (target: Pick<ConversationRef, "sessionId">) => Runtime;
 	readonly people: PocketPeople;
@@ -490,7 +493,10 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 						const headers = Object.freeze(
 							Object.fromEntries(
 								Object.entries(request.headers).filter(
-									([key]) => !["cookie", "x-pakka-csrf", "proxy-authorization"].includes(key),
+									([key]) =>
+										!["cookie", "x-pakka-csrf", "proxy-authorization", "authorization"].includes(
+											key.toLowerCase(),
+										),
 								),
 							),
 						);
@@ -528,6 +534,13 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 				},
 			});
 		},
+		get extensionCount() {
+			return new Set([...accepted.values()].map((entry) => entry.view.manifest.id)).size;
+		},
+		modpack: (actor: PocketAuthority) => {
+			current(actor);
+			return modpackEntries(accepted.values());
+		},
 		list: (actor: PocketAuthority, target?: ConversationRef) => {
 			authorize(actor, "read", target);
 			return frozen(
@@ -547,17 +560,25 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 					const actions = entry.view.facet === "backend" ? manifest.actions.filter(can) : [],
 						interfaces =
 							entry.view.facet === "webui"
-								? manifest.interfaces.filter((row) => row.scope === "app" || target)
+								? manifest.interfaces.filter(
+										(row) => manifest.facets.webui?.api === 2 || row.scope === "app" || target,
+									)
 								: [];
 					return {
 						...entry.view,
 						manifest: {
 							...manifest,
 							actions,
+							...(manifest.entries ? { entries: entry.view.facet === "webui" ? manifest.entries : [] } : {}),
+							...(manifest.residents
+								? { residents: entry.view.facet === "webui" ? manifest.residents : [] }
+								: {}),
 							commands: manifest.commands.filter((command) =>
 								command.action
 									? actions.some((action) => action.id === command.action)
-									: interfaces.some((view) => view.id === command.interface),
+									: interfaces.some(
+											(view) => view.id === command.interface && (view.scope === "app" || target),
+										),
 							),
 							interfaces,
 						},
@@ -600,6 +621,14 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 		control: facets.control,
 		controlByRequest: facets.controlByRequest,
 		close: facets.close,
+		versionedAsset: (actor: PocketAuthority, id: string, version: string, path: string) => {
+			authorize(actor, "read");
+			const entry = accepted.get(facetKey(id, "webui"));
+			if (entry?.view.phase !== "ready" || encodeURIComponent(entry.view.manifest.version) !== version)
+				return undefined;
+			const asset = entry.assets.get(path);
+			return asset && { ...asset, body: new Uint8Array(asset.body) };
+		},
 		asset: async (
 			actor: PocketAuthority,
 			id: string,
@@ -649,6 +678,7 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 				authorize(actor, action.permission, target);
 			};
 			check();
+			const inference = options.captureInference?.();
 			const id = operationId(input.extension, person.id, target, input.requestId),
 				fingerprint = hash(JSON.stringify([entry.view.manifest.version, action, payload, target ?? null]));
 			if (action.effect !== "read") {
@@ -800,7 +830,8 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 			try {
 				const execute = Promise.resolve().then(() => {
 					liveCheck();
-					return entry.actions[action.id]!(context, payload);
+					const invoke = () => entry.actions[action.id]!(context, payload);
+					return inference ? inference(controller.signal, invoke) : invoke();
 				});
 				const timeout = new Promise<never>((_, reject) => {
 					timer = setTimeout(() => {

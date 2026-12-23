@@ -1,4 +1,6 @@
+import { useRef, type RefObject } from "react";
 import { Button } from "@astryxdesign/core/Button";
+import { useInlinePanelFocus } from "../../shared/src/inline-panel-focus.ts";
 import type { Command, Lesson, View } from "./data.ts";
 
 export type Draft = { text: string; version: number; conflict: boolean };
@@ -96,6 +98,7 @@ export function LessonEditor({
 	update,
 	discard,
 	act,
+	fallbackFocusRef,
 }: {
 	id: string;
 	draft: Draft;
@@ -105,11 +108,30 @@ export function LessonEditor({
 	update(draft: Draft): void;
 	discard(): void;
 	act(command: Command): void;
+	fallbackFocusRef: RefObject<HTMLElement | null>;
 }) {
+	const formRef = useRef<HTMLFormElement>(null);
+	const textareaRef = useRef<HTMLTextAreaElement>(null);
+	useInlinePanelFocus({
+		open: true,
+		panelRef: formRef,
+		initialFocusRef: textareaRef,
+		fallbackRef: fallbackFocusRef,
+		targetKey: id,
+	});
 	return (
 		<form
+			ref={formRef}
+			tabIndex={-1}
 			className="memory-card memory-stack"
 			aria-label="编辑记忆"
+			onKeyDown={(event) => {
+				if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing && !blocked) {
+					event.preventDefault();
+					event.stopPropagation();
+					discard();
+				}
+			}}
 			onSubmit={(event) => {
 				event.preventDefault();
 				act({
@@ -122,6 +144,7 @@ export function LessonEditor({
 			<label className="memory-stack memory-tight">
 				<span>记忆草稿</span>
 				<textarea
+					ref={textareaRef}
 					name={`memory-draft-${id}`}
 					aria-label="记忆草稿"
 					value={draft.text}

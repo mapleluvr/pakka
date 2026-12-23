@@ -24,7 +24,7 @@ M1–M6 与后来可选 Dynamite 配对保留各自 headless/产物范围；不�
 
 - [change 目录](../../openspec/changes/archive/2026-10-13-mas-devpack/)、[proposal](../../openspec/changes/archive/2026-10-13-mas-devpack/proposal.md)、[design](../../openspec/changes/archive/2026-10-13-mas-devpack/design.md)、[tasks](../../openspec/changes/archive/2026-10-13-mas-devpack/tasks.md)。
 - 全部 delta：[mas-devpack](../../openspec/changes/archive/2026-10-13-mas-devpack/specs/mas-devpack/spec.md)、[same-session-mas](../../openspec/changes/archive/2026-10-13-mas-devpack/specs/same-session-mas/spec.md)。
-- 相关主 spec：[mas-devpack](../../openspec/specs/mas-devpack/spec.md)、[same-session-mas](../../openspec/specs/same-session-mas/spec.md)。
+- 相关主 spec：[mas-devpack](../../openspec/changes/archive/2026-12-01-retire-downstream-specs/specs/mas-devpack/spec.md)、[same-session-mas](../../openspec/specs/same-session-mas/spec.md)。
 
 ## M5：认证应用
 
@@ -42,6 +42,6 @@ M1–M6 与后来可选 Dynamite 配对保留各自 headless/产物范围；不�
 
 - [change 目录](../../openspec/changes/archive/2026-10-15-optional-dynamite-product/)、[proposal](../../openspec/changes/archive/2026-10-15-optional-dynamite-product/proposal.md)、[design](../../openspec/changes/archive/2026-10-15-optional-dynamite-product/design.md)、[tasks](../../openspec/changes/archive/2026-10-15-optional-dynamite-product/tasks.md)。
 - 全部 delta：[integrated-mas-product](../../openspec/changes/archive/2026-10-15-optional-dynamite-product/specs/integrated-mas-product/spec.md)、[optional-dynamite-product](../../openspec/changes/archive/2026-10-15-optional-dynamite-product/specs/optional-dynamite-product/spec.md)。
-- 相关主 spec：[integrated-mas-product](../../openspec/specs/integrated-mas-product/spec.md)、[optional-dynamite-product](../../openspec/specs/optional-dynamite-product/spec.md)。
+- 相关主 spec：[integrated-mas-product](../../openspec/specs/integrated-mas-product/spec.md)、[optional-dynamite-product](../../openspec/changes/archive/2026-12-01-retire-downstream-specs/specs/optional-dynamite-product/spec.md)。
 
 历史失败 Dynamite 配对仍见[延期与失败记录](../archive/investigations/DEFERRED-DYNAMITE-COMPATIBILITY.md)，后来有界支持见[固定配对验收](../verification/DYNAMITE-PRODUCT-ACCEPTANCE.md)；两者不相互覆盖。

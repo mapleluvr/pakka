@@ -13,4 +13,4 @@
 
 原始日志、清单、固定归档身份及原报告只在本地包保留：`pr4-pr6-verification-evidence.zip`，1,257,613 B，整体 SHA-256 `15a4f9057e658d4c866ede588b3d535be697e0ee37050fdcb1a800863131562b`。包内分别保存原 #4/#6 的实际文件字节，259 个条目全部读取并与来源 SHA-256 核对。未上传 GitHub；云端由用户处理。
 
-契约与后续见[形成记录](../changes/long-lived-deliveries.md)及[任务](../../openspec/changes/retain-long-lived-deliveries/tasks.md)。
+契约与后续见[形成记录](../changes/long-lived-deliveries.md)及[任务](../../openspec/changes/archive/2026-12-01-retain-long-lived-deliveries/tasks.md)。

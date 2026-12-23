@@ -4,7 +4,7 @@
 
 Core M1–M6 remains the accepted headless baseline. The post-core combination is accepted **with notes**, only for explicit, host-approved initial persistent members: `@pakka/agent@0.5.0 × @pakka/dynamite@0.2.1`, private `@pakka/server@0.5.0`, with the existing MAS/DevPack/client/protocol/CLI cohort. Native context is still the default. This is not full Kappa/Pi compatibility, a public release, or a pass for the historical M0 pairing.
 
-The authoritative exact source commit and delivery archive hashes are [the new fixed pairing](../../integrations/dynamite/core-m6-pairing.json). The agent archive is unchanged from M6:
+The authoritative exact source commit and delivery archive hashes are [the new fixed pairing](../../docs/archive/integrations/dynamite/core-m6-pairing.json). The agent archive is unchanged from M6:
 
 ```text
 @pakka/agent@0.5.0

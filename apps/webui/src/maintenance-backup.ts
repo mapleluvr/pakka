@@ -203,6 +203,8 @@ export async function createProductBackup(
 				const folder = dirname(item.path),
 					owner = await openStorageMaintenance({
 						storageDir: folder,
+						inspection: "isolated-snapshot",
+						...(folder === dirname(target.sessionFile) ? { expectedSessionId: target.sessionId } : {}),
 						stores:
 							folder === dirname(target.sessionFile)
 								? [{ namespace: "pocket.sessions", maxBytes: 65536 }]
@@ -229,7 +231,7 @@ export async function createProductBackup(
 		const registry = await control.snapshot("pocket.sessions");
 		if (registry.version) {
 			const value = registry.data;
-			if (value.schema !== 1 || !Array.isArray(value.registrations))
+			if ((value.schema !== 1 && value.schema !== 2) || !Array.isArray(value.registrations))
 				throw new Error("Invalid managed Session registry");
 			for (const raw of value.registrations) {
 				const row = record(raw);

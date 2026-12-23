@@ -10,11 +10,11 @@
 
 ## 完整形成记录
 
-- [Change](../../openspec/changes/add-execution-environment/)
-- [Proposal](../../openspec/changes/add-execution-environment/proposal.md)
-- [Design](../../openspec/changes/add-execution-environment/design.md)
-- [Tasks](../../openspec/changes/add-execution-environment/tasks.md)
-- 全部 delta：[conversation-runtime](../../openspec/changes/add-execution-environment/specs/conversation-runtime/spec.md)
+- [Change](../../openspec/changes/archive/2026-12-01-add-execution-environment/)
+- [Proposal](../../openspec/changes/archive/2026-12-01-add-execution-environment/proposal.md)
+- [Design](../../openspec/changes/archive/2026-12-01-add-execution-environment/design.md)
+- [Tasks](../../openspec/changes/archive/2026-12-01-add-execution-environment/tasks.md)
+- 全部 delta：[conversation-runtime](../../openspec/changes/archive/2026-12-01-add-execution-environment/specs/conversation-runtime/spec.md)
 - 相关主 spec：[conversation-runtime](../../openspec/specs/conversation-runtime/spec.md)
 
 ## 当前产物与证据

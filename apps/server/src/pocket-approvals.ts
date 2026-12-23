@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { ConversationRef, HostOptions, JsonObject, Runtime, ToolInvocationScope } from "@pakka/agent";
+import type { ConversationRef, HostOptions, JsonObject, Runtime, ToolInvocationScope, ToolReturnValue } from "@pakka/agent";
 import type { PocketAuthority, PocketPeople } from "./pocket-people.ts";
 import type { PocketNotifications } from "./pocket-notifications.ts";
 
@@ -29,9 +29,9 @@ export interface PocketApprovals {
 		scope: ToolInvocationScope,
 		tool: string,
 		args: Record<string, unknown>,
-		effect: () => Promise<string>,
+		effect: () => Promise<ToolReturnValue>,
 		signal?: AbortSignal,
-	): Promise<string>;
+	): Promise<ToolReturnValue>;
 }
 export interface PocketApprovalsOptions {
 	readonly runtime: Runtime;
@@ -337,7 +337,8 @@ export async function createPocketApprovals(options: PocketApprovalsOptions): Pr
 				}, effectCheck);
 				effectCheck();
 				const result = await effect();
-				if (typeof result !== "string") throw Error("Unconfirmed native tool result");
+				if (typeof result !== "string" && (!result || typeof result !== "object" || Array.isArray(result)))
+					throw Error("Unconfirmed native tool result");
 				verify();
 				await mutate((rows) => {
 					const completed = rows.find((r) => r.id === key);

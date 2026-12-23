@@ -6,6 +6,7 @@ import type { UiViewProps } from "@pakka/webui-sdk";
 import * as data from "./data.ts";
 import { RunReceipts } from "./RunReceipts.tsx";
 import { ScheduleForm, restored } from "./ScheduleForm.tsx";
+import { useInlinePanelFocus } from "../../shared/src/inline-panel-focus.ts";
 
 const time = (value: number) => new Date(value).toLocaleString();
 export function Schedules({ ui, bindings }: UiViewProps<ExtensionServiceBinding>) {
@@ -17,7 +18,9 @@ export function Schedules({ ui, bindings }: UiViewProps<ExtensionServiceBinding>
 		[ui, bindings, lifetime],
 	);
 	const element = useRef<HTMLElement>(null),
-		locks = useRef(new Set<string>());
+		locks = useRef(new Set<string>()),
+		confirmationRoot = useRef<HTMLElement>(null),
+		listHeading = useRef<HTMLHeadingElement>(null);
 	const [pending, setPending] = useState(() => data.pending(key, target));
 	const [draft, setDraft] = useState(() =>
 		restored(pending === "unreadable" ? undefined : pending.find((row) => row.action === "add")),
@@ -33,6 +36,12 @@ export function Schedules({ ui, bindings }: UiViewProps<ExtensionServiceBinding>
 		[filter, setFilter] = useState("all"),
 		[page, setPage] = useState(0);
 	const [confirmation, setConfirmation] = useState<data.Schedule | null>(null);
+	useInlinePanelFocus({
+		open: Boolean(visible && view?.canWrite && confirmation),
+		panelRef: confirmationRoot,
+		fallbackRef: listHeading,
+		targetKey: confirmation?.id ?? null,
+	});
 	useEffect(() => () => lifetime.abort(), [lifetime]);
 	useEffect(() => data.watch(key, () => setPending(data.pending(key, target))), [key, target]);
 	useEffect(() => {
@@ -226,7 +235,19 @@ export function Schedules({ ui, bindings }: UiViewProps<ExtensionServiceBinding>
 						<ScheduleForm draft={draft} update={setDraft} blocked={blocked("add")} submit={act} />
 					)}
 					{visible && view.canWrite && confirmation && (
-						<section className="schedule-pending schedule-stack" aria-label="确认取消计划">
+						<section
+							ref={confirmationRoot}
+							tabIndex={-1}
+							className="schedule-pending schedule-stack"
+							aria-label="确认取消计划"
+							onKeyDown={(event) => {
+								if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+									event.preventDefault();
+									event.stopPropagation();
+									setConfirmation(null);
+								}
+							}}
+						>
 							<h2>取消后续投递？</h2>
 							<p className="schedule-text">{confirmation.text}</p>
 							<p className="schedule-muted">已提交的输入继续执行。</p>
@@ -242,7 +263,9 @@ export function Schedules({ ui, bindings }: UiViewProps<ExtensionServiceBinding>
 					)}
 					<section className="schedule-stack" aria-label="计划清单">
 						<div className="schedule-heading">
-							<h2>计划清单</h2>
+							<h2 ref={listHeading} tabIndex={-1}>
+								计划清单
+							</h2>
 							<small className="schedule-muted">投递次数不表示模型已答完。</small>
 						</div>
 						<div className="schedule-fields">

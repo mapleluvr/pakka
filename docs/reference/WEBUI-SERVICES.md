@@ -67,6 +67,7 @@ Node 的 `publicOrigin`、trusted proxy 和 TLS 约束保持原实现：带 forw
 | `model-connections.reload`          | 原生配置重载，与保存和在线目录刷新分开                        |
 | `model-catalog.read`                | chat/image/classifier、实际 api 和非秘密参数的有界目录        |
 | `model-catalog.refresh`             | 显式 provider、allowNetwork 的目录刷新，不是推理健康验证      |
+| `model-reference.read`              | 实例管理者读取独立 pi.dev 参考目录，不含本机连接或覆盖值      |
 | `model-defaults.read`               | 当前 Person 的默认值与版本                                    |
 | `model-defaults.write`              | 当前 Person 的持久默认值及原请求回执                          |
 | `model-defaults.lookup`             | 该 Person 原请求的默认值回执                                  |
@@ -84,6 +85,8 @@ Conversation 数量、主要推理尝试和辅助推理尝试是三个独立的 
 通知状态和修改沿工作台 v3 的 `notification.status/subscribe/unsubscribe/preferences`。偏好归调用 Person；登记关联获准 Conversation，设备停用影响其全部已登记资源，本地浏览器订阅独立管理。services 5 的 `notification.lookup` 接收完整原 `NotificationRequest`，返回 `notification-operation` 与可空 status；查询保留完整旧 target/input、匹配原请求和发起人，再核对当前读取权限。旧结果和当前设置分开读取，空值/unknown 不证明操作未生效。
 
 通知 worker 的 wake 只携带 eventId/deviceId；同源 `GET /pakka-webui/notifications/event?eventId=…&deviceId=…` 重新授权后返回内容，点击再次授权。公共地址 `/pakka-webui/service-worker.js` 映射固定应用文件 `notification-worker.js`，HTTP 提供 `Service-Worker-Allowed: /`。原生权限由用户选择；浏览器订阅的端点必须匹配服务 `notifications.endpointOrigins` 中的精确 HTTPS origin。服务发送回执与操作系统实际显示分别验证；`unknown` 不是未送达的证明。
+
+`model-reference` capability 声明独立参考能力：宿主按实际 Pi 版本请求固定 pi.dev 端点并检查最低兼容版本，异步读取后重新授权。请求的 query/provider/offset/revision 与结果绑定；每页最多 40 条，刷新失败标明 stale，缺少缓存为 unavailable。此操作不保存、不重载模型、不推理；公开字段和缓存边界见[模型参考状态](../state/model-reference.md)。
 
 目录支持固定 revision、provider/type/query、offset/limit。认证 configured 只表示 Provider 配置；不证明模型使用权限、远端可达或 tool calling 等能力。刷新失败保留已有目录并返回 unavailable，不把列表改成已验证模型。
 
@@ -119,7 +122,7 @@ extension 原请求链路仍是 `operationByRequest(browserRequestId)` → 外�
 
 完整原文下载使用 `/pakka-webui/resources/content/download`，传入绑定 API 6 身份的 `resource.content` 请求 envelope。服务按稳定已登记资源流式输出已存原文，每段核对原 Session/Conversation、引用版本和当前权限；存档 JSON 字节范围与下载的解码正文大小分别使用，浏览器不据字符数换算存档偏移。
 
-未加载路径经 `@pakka/agent` 的受信任 `readStoredConversation` 接到 Durable .4 的公开 SQLite reader，不创建 Runtime、不取得 writer 或恢复任务。Pakka 先验证已确认登记、原 Session/Conversation、来源与 read grant，返回前再次核对；执行、发送及管理仍要求已加载绑定。Node 定位、原生对象与数据库路径不进入浏览器协议。具体 SDK 边界见[只读 SDK](../../patches/pi-durable/1.4.0-pakka.4/README.md)。
+未加载路径经 `@pakka/agent` 的受信任 `readStoredConversation` 接到 Durable 的公开 SQLite reader（schema 2 / 3），不创建 Runtime、不取得 writer 或恢复任务。Pakka 先验证已确认登记、原 Session/Conversation、来源与 read grant，返回前再次核对；执行、发送及管理仍要求已加载绑定。Node 定位、原生对象与数据库路径不进入浏览器协议。具体 SDK 边界见[只读 SDK](../../patches/pi-durable/1.10.0-pakka.1/README.md)。
 
 客户端遇到身份关联正确但不支持的服务响应版本报告 VERSION_MISMATCH/unknown，不把它当成持久写入未发生的证明，也不自动换版本重提。固定制品声明的服务需求必须与实际服务配对。
 

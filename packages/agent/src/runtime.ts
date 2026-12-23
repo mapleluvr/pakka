@@ -31,6 +31,33 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 	if (options.backend !== undefined && options.backend !== "durable")
 		throw new Error("Unsupported production backend");
 	let port!: ManagedAdapterPort;
+	let runtime!: Runtime;
+	const setups = new Map<
+		string,
+		{ incarnation: string; ready: Promise<void>; dispose?: () => void | Promise<void> }
+	>();
+	async function setup(ref: ConversationRef, host: Host) {
+		if (!options.setupConversation) return;
+		const previous = setups.get(ref.key);
+		if (previous?.incarnation === ref.incarnation) return previous.ready;
+		const entry: { incarnation: string; ready: Promise<void>; dispose?: () => void | Promise<void> } = {
+			incarnation: ref.incarnation,
+			ready: Promise.resolve(),
+		};
+		setups.set(ref.key, entry);
+		entry.ready = (async () => {
+			if (previous) {
+				await previous.ready;
+				await previous.dispose?.();
+				previous.dispose = undefined;
+			}
+			port.validateReference(ref);
+			const dispose = await options.setupConversation!({ runtime, target: Object.freeze({ ...ref }), host });
+			if (dispose) entry.dispose = dispose;
+			port.validateReference(ref);
+		})();
+		return entry.ready;
+	}
 	const hosts = new Map<string, { incarnation: string; host: Host }>();
 	const pending = new Map<string, Promise<Host>>();
 	const root = await createHostWithAdapter(
@@ -49,6 +76,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 		const existing = hosts.get(ref.key);
 		if (existing && existing.host.view().conversationId === ref.conversationId) {
 			hosts.set(ref.key, { incarnation: ref.incarnation, host: existing.host });
+			await setup(ref, existing.host);
 			return existing.host;
 		}
 		const attaching = pending.get(ref.key);
@@ -58,8 +86,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 			(_opts, notify, control) => port.attach(ref, notify, control),
 			2,
 		)
-			.then((host) => {
+			.then(async (host) => {
 				hosts.set(ref.key, { incarnation: ref.incarnation, host });
+				await setup(ref, host);
 				return host;
 			})
 			.finally(() => {
@@ -68,17 +97,13 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 		pending.set(ref.key, operation);
 		return operation;
 	}
-	// Restore every approved authority before any progress-enabling command.
-	try {
-		for (const ref of port.view().conversations) if (ref.key !== "root") await attach(ref);
-	} catch (error) {
-		await root.dispose();
-		await port.close();
-		throw error;
-	}
 	let closing: Promise<void> | undefined;
-	return Object.freeze({
+	runtime = Object.freeze({
 		root: () => root,
+		primaryWork: port.primaryWork,
+		continuePrimary: port.continuePrimary,
+		refreshContextSources: port.refreshContextSources,
+		observeConversation: port.observeConversation,
 		view: () => port.view(),
 		budgetPolicy: (check: () => void) => port.budgetPolicy(check),
 		changeBudget: (input: RuntimeBudgetChange, check: () => void) => port.changeBudget(input, check),
@@ -87,9 +112,13 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 		budgetHistory: (query: RuntimeBudgetQuery, check: () => void) => port.budgetHistory(query, check),
 		profileChoices: () => port.profileChoices(),
 		modelChoices: () => port.modelChoices(),
+		modelCatalogReadiness: () => port.modelCatalogReadiness(),
+		prepareModels: () => port.prepareModels(),
 		modelAllowed: (selection: string) => port.modelAllowed(selection),
 		configuration: (ref: ConversationRef) => port.configuration(ref),
+		composedProfile: (ref: ConversationRef, check: () => void) => port.composedProfile(ref, check),
 		directoryRoots: (profiles?: readonly string[]) => port.directoryRoots(profiles),
+		directorySelectionRoots: (profiles?: readonly string[]) => port.directorySelectionRoots(profiles),
 		conversation: attach,
 		store: (options: RuntimeStoreOptions) => port.store(options),
 		records: (options: RuntimeRecordsOptions) => port.records(options),
@@ -106,6 +135,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 		readConversation: (ref: ConversationRef, check: () => void, options?: ConversationReadOptions) =>
 			port.readConversation(ref, check, options),
 		observationRevision: (ref: ConversationRef, check: () => void) => port.observationRevision(ref, check),
+		prepareHistory: port.prepareHistory,
 		prepareExecution: (ref: ConversationRef, check: () => void) => port.prepareExecution(ref, check),
 		previewConversation: (ref: ConversationRef, check: () => void, options?: ConversationPreviewOptions) =>
 			port.previewConversation(ref, check, options),
@@ -126,13 +156,19 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 			const catalog = port.catalog(options);
 			return Object.freeze({
 				...catalog,
+				configureProfile: async (...args: Parameters<RuntimeCatalog["configureProfile"]>) => {
+					const member = await catalog.configureProfile(...args);
+					await attach(member.ref);
+					return member;
+				},
 				configureAgent: async (
 					ref: ConversationRef,
 					change: ConversationConfigurationChange,
 					check: () => void,
 					request?: CatalogConfigurationIdentity,
+					expectedCwd?: string,
 				) => {
-					const member = await catalog.configureAgent(ref, change, check, request);
+					const member = await catalog.configureAgent(ref, change, check, request, expectedCwd);
 					await attach(member.ref);
 					return member;
 				},
@@ -141,8 +177,9 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 					profile: string,
 					check: () => void,
 					request?: CatalogConfigurationIdentity,
+					expectedCwd?: string,
 				) => {
-					const member = await catalog.configure(ref, profile, check, request);
+					const member = await catalog.configure(ref, profile, check, request, expectedCwd);
 					await attach(member.ref);
 					return member;
 				},
@@ -154,13 +191,26 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 				},
 			});
 		},
+		admitFacet: (ref: ConversationRef, opts: Parameters<Runtime["admitFacet"]>[1], check: () => void) =>
+			port.admitFacet(ref, opts, check),
 		waitForIdle: () => port.waitForIdle(),
 		close: () =>
 			(closing ??= (async () => {
+				port.closeObservations();
+				await Promise.allSettled([...setups.values()].map((entry) => entry.ready));
+				const cleanup = await Promise.allSettled([...setups.values()].map((entry) => entry.dispose?.()));
 				const results = await Promise.allSettled([...hosts.values()].map(({ host }) => host.dispose()));
 				await port.close();
-				const failure = results.find((result) => result.status === "rejected");
+				const failure = [...cleanup, ...results].find((result) => result.status === "rejected");
 				if (failure?.status === "rejected") throw failure.reason;
 			})()),
 	});
+	// Restore every approved authority before returning a progress-enabling facade.
+	try {
+		for (const ref of port.view().conversations) await attach(ref);
+	} catch (error) {
+		await runtime.close();
+		throw error;
+	}
+	return runtime;
 }

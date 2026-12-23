@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -20,7 +20,8 @@ const upstream = process.argv[2];
 if (!upstream) throw new Error("Usage: npm run build:durable-patch -- <upstream-checkout> [patched-version]");
 const npmCli = process.env.npm_execpath;
 if (!npmCli) throw new Error("Run with npm run build:durable-patch");
-const stage = mkdtempSync(join(tmpdir(), "pakka-durable-build-"));
+const stage = realpathSync.native(mkdtempSync(join(tmpdir(), "pakka-durable-build-")));
+console.log(JSON.stringify({ stage, version }));
 function run(command, args, cwd = stage) {
 	const result = spawnSync(command, args, { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
 	if (result.status !== 0) throw new Error(`${command} failed:\n${result.stdout}\n${result.stderr}`);
@@ -46,6 +47,7 @@ run(
 		revision,
 		"packages/durable",
 		"tsconfig.base.json",
+		...(baseline.sqliteTestHelper ? ["packages/chord/test/sqlite/helpers.ts"] : []),
 		...(baseline.sqliteCompanion ? ["packages/chord", "LICENSE"] : []),
 	],
 	resolve(upstream),
@@ -55,6 +57,14 @@ run("tar", ["-xf", archive]);
 run("git", ["init", "--quiet"]);
 run("git", ["apply", "--check", join(patchDir, "source.patch")]);
 run("git", ["apply", join(patchDir, "source.patch")]);
+// The upstream compile counter is test-only. Bind it to the same published Chord as Durable.
+if (baseline.sqliteTestHelper) {
+	const helper = join(stage, "packages/chord/test/sqlite/helpers.ts");
+	const original = readFileSync(helper, "utf8");
+	const source = original.replace('"../../src/sqlite/node.ts"', '"@earendil-works/chord/sqlite/node"');
+	if (original === source) throw new Error("Unexpected upstream SQLite test helper");
+	writeFileSync(helper, source);
+}
 const durableDir = join(stage, "packages", "durable");
 const packagePath = join(durableDir, "package.json");
 const pkg = parseJson(readFileSync(packagePath, "utf8"), packagePath);
@@ -134,11 +144,29 @@ run(process.execPath, [
 	"-p",
 	join(durableDir, "tsconfig.build.json"),
 ]);
+// Resolve dependencies through published entries while testing Durable candidate source.
+const sourceTestConfig = baseline.publishedDependencyConditions
+	? ["--config", "vitest.pakka.config.mjs"]
+	: [];
+if (baseline.publishedDependencyConditions) {
+	const aliases = Object.entries(pkg.exports)
+		.filter(([, value]) => value.source)
+		.sort(([a], [b]) => b.length - a.length)
+		.map(([name, value]) => ({
+			find: name === "." ? pkg.name : pkg.name + name.slice(1),
+			replacement: resolve(durableDir, value.source),
+		}));
+	writeFileSync(
+		join(durableDir, "vitest.pakka.config.mjs"),
+		`import original from "./vitest.config.ts";\nexport default {...original, resolve: {...original.resolve, conditions: ${JSON.stringify(baseline.publishedDependencyConditions)}, alias: ${JSON.stringify(aliases)}}, ssr: {resolve: {conditions: ${JSON.stringify(baseline.publishedDependencyConditions)}}}};\n`,
+	);
+}
 run(
 	process.execPath,
 	[
 		join(stage, "node_modules", "vitest", "vitest.mjs"),
 		"run",
+		...sourceTestConfig,
 		...(baseline.testFiles ?? [
 			"test/harness-generation.test.ts",
 			"test/harness-generation-recovery.test.ts",
@@ -158,7 +186,7 @@ const packed = run(
 const [{ filename }] = parseJson(packed, "npm pack output");
 if (baseline.consumerTestFiles?.length) {
 	// A separate install root: no workspace alias, source condition, or root overrides.
-	const consumer = mkdtempSync(join(tmpdir(), "pakka-durable-consumer-"));
+	const consumer = realpathSync.native(mkdtempSync(join(tmpdir(), "pakka-durable-consumer-")));
 	const vitestVersion = parseJson(
 		readFileSync(join(stage, "node_modules", "vitest", "package.json"), "utf8"),
 		"build Vitest package",

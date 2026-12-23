@@ -1,6 +1,8 @@
+import { deviceTransport, remoteTransportMode, validateTransportOptions } from "./device-transport.ts";
 import {
 	decodeWebUiRequest,
 	notebookIntent,
+	presetIntent,
 	matchesSessionBudgetReceipt,
 	matchesPeopleReceipt,
 	matchesConversationConfigurationReceipt,
@@ -37,6 +39,12 @@ const kinds: { readonly [K in keyof WebUiResults]: WebUiResults[K]["kind"] } = {
 	"conversation-configuration.read": "conversation-configuration",
 	"conversation-configuration.write": "conversation-configuration-receipt",
 	"conversation-configuration.lookup": "conversation-configuration-operation",
+	"conversation-profile.read": "conversation-profile",
+	"conversation-profile.write": "conversation-profile-receipt",
+	"conversation-profile.lookup": "conversation-profile-operation",
+	"agent-presets.read": "agent-presets",
+	"agent-presets.write": "agent-presets-receipt",
+	"agent-presets.lookup": "agent-presets-operation",
 	"people.settings": "people-settings",
 	"people.write": "people-receipt",
 	"people.lookup": "people-operation",
@@ -56,7 +64,9 @@ const kinds: { readonly [K in keyof WebUiResults]: WebUiResults[K]["kind"] } = {
 	"model-connections.validate": "model-validation",
 	"model-connections.write": "model-configuration-receipt",
 	"model-connections.lookup": "model-configuration-operation",
+	"model-reference.read": "model-reference",
 	"model-catalog.read": "model-catalog",
+	"provider-models.list": "provider-models",
 	"model-catalog.refresh": "model-catalog-refresh",
 	"model-defaults.read": "model-defaults",
 	"model-defaults.write": "model-defaults-receipt",
@@ -140,6 +150,39 @@ function correlate(command: WebUiCommand, result: WebUiResult, personId: string 
 			return false;
 		return (
 			result.receipt === null || matchesConversationConfigurationReceipt(result.receipt, original, personId)
+		);
+	}
+	if (command.op === "conversation-profile.read" && result.kind === "conversation-profile") {
+		const ref = result.view.target;
+		const { target } = command;
+		return (
+			ref.sessionId === target.sessionId &&
+			ref.conversationId === target.conversationId &&
+			ref.key === target.key &&
+			ref.profile === target.profile
+		);
+	}
+	if (command.op === "conversation-profile.write" || command.op === "conversation-profile.lookup") {
+		const original = command.op === "conversation-profile.write" ? command.change : command.original;
+		if (
+			result.kind === "conversation-profile-operation" &&
+			(result.actorId !== personId || presetIntent(result.original) !== presetIntent(original))
+		)
+			return false;
+		if (result.kind !== "conversation-profile-operation" && result.kind !== "conversation-profile-receipt")
+			return false;
+		return (
+			result.receipt === null ||
+			(result.receipt.actorId === personId &&
+				presetIntent(result.receipt.original) === presetIntent(original))
+		);
+	}
+	if (command.op === "agent-presets.write" || command.op === "agent-presets.lookup") {
+		const original = command.op === "agent-presets.write" ? command.change : command.original;
+		return (
+			(result.kind === "agent-presets-receipt" || result.kind === "agent-presets-operation") &&
+			result.actorId === personId &&
+			presetIntent(result.original) === presetIntent(original)
 		);
 	}
 	if (command.op === "people.write" || command.op === "people.lookup") {
@@ -278,6 +321,15 @@ function correlate(command: WebUiCommand, result: WebUiResult, personId: string 
 				result.receipt.defaults.model?.id === original.model?.id)
 		);
 	}
+	if (command.op === "provider-models.list" && result.kind === "provider-models")
+		return result.provider === command.provider;
+	if (command.op === "model-reference.read" && result.kind === "model-reference")
+		return (
+			result.page.query === (command.query.query ?? "") &&
+			result.page.provider === (command.query.provider ?? "") &&
+			result.page.offset === (command.query.offset ?? 0) &&
+			(!command.query.revision || result.page.revision === command.query.revision)
+		);
 	if (command.op === "model-catalog.read" && result.kind === "model-catalog")
 		return (
 			(command.query.revision === undefined || command.query.revision === result.page.revision) &&
@@ -333,6 +385,7 @@ export function createWebUiServiceClient(
 		readonly serverId: () => string | null;
 	},
 ): WebUiServiceClient {
+	validateTransportOptions(options);
 	let endpoint: URL;
 	try {
 		endpoint = new URL(options.endpoint);
@@ -346,7 +399,9 @@ export function createWebUiServiceClient(
 		endpoint.password ||
 		endpoint.search ||
 		endpoint.hash ||
-		(typeof globalThis.location !== "undefined" && globalThis.location.origin !== endpoint.origin)
+		(!remoteTransportMode(options) &&
+			typeof globalThis.location !== "undefined" &&
+			globalThis.location.origin !== endpoint.origin)
 	)
 		throw new Error("Explicit same-origin WebUI service endpoint required");
 	const timeoutMs = options.timeoutMs ?? 10000;
@@ -373,14 +428,19 @@ export function createWebUiServiceClient(
 		input.signal?.addEventListener("abort", abort, { once: true });
 		const timeout = setTimeout(abort, timeoutMs);
 		try {
-			const csrf = options.csrf?.() ?? null;
-			if (csrf !== null && !/^[A-Za-z0-9_-]{43}$/.test(csrf)) throw new Error("Invalid CSRF binding");
+			const transport = deviceTransport(options);
 			const response = await (options.fetch ?? fetch)(endpoint.href, {
 				method: "POST",
-				credentials: "same-origin",
+				credentials: transport.credentials,
 				redirect: "error",
 				cache: "no-store",
-				headers: { "Content-Type": "application/json", ...(csrf ? { "X-Pakka-CSRF": csrf } : {}) },
+				headers: {
+					"Content-Type": "application/json",
+					...transport.headers,
+					...(remoteTransportMode(options)
+						? { "X-Pakka-Person": personId, "X-Pakka-Server": expectedServer }
+						: {}),
+				},
 				body: JSON.stringify(encoded),
 				signal: controller.signal,
 			});

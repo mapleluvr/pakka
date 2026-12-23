@@ -1,19 +1,22 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join, resolve, dirname, isAbsolute, basename } from "node:path";
-import { readFile, lstat, mkdir, open, unlink, rename } from "node:fs/promises";
+import { readFile, lstat, mkdir, open, opendir, unlink, rename } from "node:fs/promises";
 import { openStorageMaintenance, recoverStorageWriter } from "@pakka/agent";
 import type { StorageMaintenance } from "@pakka/agent";
 import { inspectPocketOwner, recoverPocketOwner } from "@pakka/server/pocket";
+import { openMaintenanceAuthority } from "./maintenance-authority.ts";
 import {
 	assertPlainPath,
 	privateDirectory,
+	writeNewPrivateText,
 	writePrivateJson,
 	readPrivateJson,
 	verifyPrivatePath,
 } from "./private-files.ts";
 
-export type MaintenanceTarget = { version: 1; dataDir: string; sessionId: string; sessionFile: string };
+import { maintenanceGateFile, saveMaintenanceTarget, type MaintenanceTarget } from "./maintenance-gate.ts";
+export { maintenanceGateFile, saveMaintenanceTarget, type MaintenanceTarget };
 function object(value: unknown): Record<string, unknown> {
 	if (!value || typeof value !== "object" || Array.isArray(value))
 		throw new Error("Invalid maintenance record");
@@ -37,13 +40,6 @@ async function json(path: string) {
 	} catch {
 		throw new Error("Invalid maintenance JSON encoding or syntax");
 	}
-}
-export async function saveMaintenanceTarget(home: string, target: MaintenanceTarget) {
-	const path = join(home, "maintenance-target.json"),
-		temp = path + "." + randomUUID() + ".tmp";
-	await mkdir(home, { recursive: true, mode: 0o700 });
-	await writeMetadata(temp, target);
-	await rename(temp, path);
 }
 async function writeMetadata(path: string, data: unknown) {
 	const file = await open(path, "wx", 0o600);
@@ -95,6 +91,9 @@ function parse(args: readonly string[]) {
 		action = command === "recover" ? args[1] : undefined,
 		values = new Map<string, string>();
 	const allowed = [
+		...(action === "writer" ? ["--expect-claim"] : []),
+		...(command === "upgrade" ? ["--approve-profiles", "--preflight"] : []),
+		...(action === "profiles" ? ["--digest"] : []),
 		"--confirm",
 		"--data-dir",
 		"--recovery-id",
@@ -105,6 +104,8 @@ function parse(args: readonly string[]) {
 		"--resume",
 		"--rollback",
 		"--review-work",
+		"--release-id",
+		"--status",
 	];
 	for (let n = command === "recover" ? 2 : 1; n < args.length; n++) {
 		const key = args[n],
@@ -119,12 +120,29 @@ function parse(args: readonly string[]) {
 			throw new Error("Invalid maintenance arguments");
 		values.set(key, value);
 	}
-	if (command === "recover" && !["login", "writer", "maintenance", "check"].includes(action ?? ""))
-		throw new Error("Usage: pakka recover login|writer|maintenance [--confirm <Session or operation ID>]");
+	if (
+		values.has("--preflight") &&
+		(!values.has("--release-id") ||
+			[...values.keys()].some((k) => !["--release-id", "--preflight", "--data-dir"].includes(k)))
+	)
+		throw Error("Use upgrade --preflight <release.json> --release-id <id> without mutation arguments");
+	if (
+		values.has("--approve-profiles") &&
+		(!values.has("--to") ||
+			!values.has("--release-id") ||
+			!values.has("--confirm") ||
+			values.has("--status") ||
+			values.has("--rollback"))
+	)
+		throw Error("Approval requires upgrade --to --release-id --confirm");
+	if (
+		command === "recover" &&
+		!["login", "writer", "maintenance", "check", "profiles"].includes(action ?? "")
+	)
+		throw new Error(
+			"Usage: pakka recover login|writer|profiles|maintenance [--confirm <Session or operation ID>]",
+		);
 	return { command, action, values };
-}
-export function maintenanceGateFile(dataDir: string) {
-	return join(dirname(dataDir), basename(dataDir) + ".pakka-maintenance.json");
 }
 export async function productMaintenanceGate(dataDir: string, operation: string) {
 	const path = maintenanceGateFile(dataDir),
@@ -189,21 +207,136 @@ function exited(pid: unknown) {
 	}
 	throw new Error("Original process is alive/running; maintenance refused");
 }
-async function writer(target: MaintenanceTarget, confirm: string | undefined, selected: string | undefined) {
-	const sessionId = selected ?? target.sessionId;
-	if (!/^[0-9a-f-]{36}$/.test(sessionId)) throw new Error("Invalid original Session identity");
-	const storageDir = join(target.dataDir, "sessions", sessionId);
-	await assertPlainPath(storageDir);
+const writerId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+export function activeWriterHint(pid: number) {
+	return `原 Session 的占用记录仍保留。进程号 ${pid} 可能已被其他程序复用，请勿按号结束程序。原实例运行中请连接已有实例；若已停止，等该程序正常退出后再运行 pakka recover writer 核对。`;
+}
+
+export async function inspectWriter(dataDir: string, sessionId: string) {
+	if (!writerId.test(sessionId)) throw new Error("Invalid original Session identity");
+	const storageDir = join(dataDir, "sessions", sessionId);
+	const path = join(storageDir, "pakka-writer.json");
+	if (!(await exists(path))) return undefined;
+	await assertPlainPath(path);
 	const provenance = await json(join(storageDir, "provenance.json"));
 	if (provenance.sessionId !== sessionId) throw new Error("Original writer Session identity mismatch");
-	const path = join(storageDir, "pakka-writer.json"),
-		claim = await json(path);
-	const preview = { operation: "writer", sessionId, storageDir, pid: claim.pid, nonce: claim.nonce };
-	if (!confirm) return preview;
-	if (confirm !== sessionId) throw new Error("Confirmation must match original Session identity");
-	if (claim.schema !== "pakka.writer.v1" || typeof claim.pid !== "number" || typeof claim.nonce !== "string")
+	const stat = await lstat(path);
+	if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4096) throw new Error("Invalid writer metadata");
+	const bytes = await readFile(path);
+	const original = bytes.toString("utf8");
+	if (!Buffer.from(original).equals(bytes)) throw new Error("Invalid writer encoding");
+	let claim;
+	try {
+		claim = object(JSON.parse(original));
+	} catch {
+		throw new Error("Invalid writer metadata");
+	}
+	const { pid, nonce } = claim;
+	if (
+		claim.schema !== "pakka.writer.v1" ||
+		Object.keys(claim).length !== 3 ||
+		typeof pid !== "number" ||
+		!Number.isSafeInteger(pid) ||
+		pid < 1 ||
+		pid > 2147483647 ||
+		typeof nonce !== "string" ||
+		!writerId.test(nonce)
+	)
 		throw new Error("Invalid original writer identity");
-	return recoverStorageWriter({ storageDir, expectedClaim: { pid: claim.pid, nonce: claim.nonce } });
+	let writerState: "active" | "unknown" | "exited" = "active";
+	try {
+		process.kill(pid, 0);
+	} catch (error) {
+		writerState = (error as NodeJS.ErrnoException).code === "ESRCH" ? "exited" : "unknown";
+	}
+	const confirmDigest = createHash("sha256")
+		.update(JSON.stringify([sessionId, storageDir, original]))
+		.digest("hex");
+	return {
+		original,
+		preview: { operation: "writer", sessionId, storageDir, pid, nonce, writerState, confirmDigest },
+	};
+}
+
+// Diagnostic hints only. A shared process number cannot confer maintenance authority
+// over another Session. An incomplete scan must never look like a clean inventory.
+async function relatedWriters(dataDir: string, sessionId: string, pid: number) {
+	const relatedSessions: string[] = [];
+	let relatedIncomplete = false;
+	try {
+		const directory = join(dataDir, "sessions");
+		await assertPlainPath(directory);
+		let remaining = 256;
+		for await (const entry of await opendir(directory)) {
+			if (--remaining < 0 || relatedSessions.length >= 8) {
+				relatedIncomplete = true;
+				break;
+			}
+			if (entry.name === sessionId || !writerId.test(entry.name)) continue;
+			try {
+				if (!entry.isDirectory()) {
+					relatedIncomplete = true;
+					continue;
+				}
+				const other = await inspectWriter(dataDir, entry.name);
+				if (other?.preview.pid === pid) relatedSessions.push(entry.name);
+			} catch {
+				relatedIncomplete = true;
+			}
+		}
+	} catch {
+		relatedIncomplete = true;
+	}
+	return { relatedSessions: relatedSessions.sort(), relatedIncomplete };
+}
+
+async function writer(home: string, target: MaintenanceTarget, flags: Map<string, string>) {
+	const sessionId = flags.get("--session") ?? target.sessionId;
+	const record = await inspectWriter(target.dataDir, sessionId).catch(() => {
+		throw new Error("无法核对原 Session 的占用记录。请保留原文件，核对 Session ID、数据目录与读取权限。");
+	});
+	if (!record) throw new Error("当前没有写入占用记录。请刷新实例状态，勿重复释放。");
+	const { original, preview } = record;
+	const { pid, nonce, storageDir, writerState, confirmDigest } = preview;
+	const confirm = flags.get("--confirm");
+	const database = join(storageDir, "main.sqlite");
+	try {
+		await assertPlainPath(database);
+		if (!(await lstat(database)).isFile()) throw new Error("Invalid database path");
+	} catch {
+		throw new Error("无法核对原 Session 数据库。请保留占用记录，核对磁盘、文件位置与访问权限。");
+	}
+	if (!confirm) {
+		if (flags.has("--expect-claim")) throw new Error("--expect-claim requires --confirm");
+		return writerState === "exited"
+			? { ...preview, ...(await relatedWriters(target.dataDir, sessionId, pid)) }
+			: preview;
+	}
+	if (confirm !== sessionId)
+		throw new Error("确认的 Session 与预览目标不符，请核对 --session 和 --confirm。");
+	if (flags.has("--expect-claim") && flags.get("--expect-claim") !== confirmDigest)
+		throw new Error("占用记录已变化，请重新运行 pakka recover writer 核对原进程。");
+	if (writerState === "active") throw new Error(activeWriterHint(pid));
+	if (writerState !== "exited")
+		throw new Error("无法核实原进程是否退出，已保留占用。请用原系统账户运行 pakka recover writer 核对。");
+	const directory = join(home, "maintenance");
+	const preservedClaim = join(directory, "writer-" + randomUUID() + ".json");
+	try {
+		await privateDirectory(directory);
+		await writeNewPrivateText(preservedClaim, original);
+		if ((await readFile(preservedClaim, "utf8")) !== original) throw new Error("Writer backup mismatch");
+	} catch {
+		throw new Error("占用记录未能备份，已停止释放。请检查 PAKKA_HOME/maintenance 的私密权限和磁盘空间。");
+	}
+	const current = await inspectWriter(target.dataDir, sessionId).catch(() => undefined);
+	if (current?.preview.confirmDigest !== confirmDigest || current.preview.writerState !== "exited")
+		throw new Error("备份后无法核实原占用仍一致，已停止释放。请重新运行 pakka recover writer 核对。");
+	const receipt = await recoverStorageWriter({ storageDir, expectedClaim: { pid, nonce } }).catch(() => {
+		throw new Error(
+			"已保全原记录，释放结果未确认。请在相同目录用 pakka recover writer 核对原 Session 及维护状态，勿重复释放。",
+		);
+	});
+	return { ...receipt, sessionId, preservedClaim };
 }
 async function login(
 	home: string,
@@ -220,6 +353,7 @@ async function login(
 	try {
 		maintenance = await openStorageMaintenance({
 			storageDir: dirname(target.sessionFile),
+			...(!confirm ? { inspection: "isolated-snapshot" as const } : { preserveSchema: true }),
 			expectedSessionId: target.sessionId,
 			stores: [
 				{ namespace: "pocket.bootstrap", maxBytes: 65536 },
@@ -261,7 +395,17 @@ async function login(
 			typeof delivery.token !== "string"
 		)
 			throw new Error("Prepared recovery identity mismatch");
-		const receipt = await recoverPocketOwner(maintenance, { recoveryId: id, token: delivery.token });
+		const authority = await openMaintenanceAuthority(home, target);
+		let receipt;
+		try {
+			receipt = await recoverPocketOwner(maintenance, {
+				recoveryId: id,
+				token: delivery.token,
+				loginAuthority: authority,
+			});
+		} finally {
+			authority?.close();
+		}
 		await verifyPrivatePath(prepared);
 		const receiptPath = join(own, "receipt.json");
 		if (!(await exists(receiptPath))) await writePrivateJson(receiptPath, receipt);
@@ -327,7 +471,12 @@ export async function runMaintenance(args: readonly string[]): Promise<number> {
 			process.stdout.write(JSON.stringify(result) + "\n");
 			return 0;
 		}
-		const target = await targetFor(home, flags.values.get("--data-dir"));
+		const target = await targetFor(home, flags.values.get("--data-dir")).catch((error) => {
+			if (flags.action !== "writer") throw error;
+			throw new Error(
+				"无法定位原 Session 存储。请保留占用记录，核对 PAKKA_HOME、原数据目录和 main.sqlite；必要时用 --data-dir 指定原数据目录。",
+			);
+		});
 		let result: unknown;
 		if (flags.command === "restore") {
 			const id = flags.values.get("--resume");
@@ -342,7 +491,11 @@ export async function runMaintenance(args: readonly string[]): Promise<number> {
 			);
 		} else if (flags.command === "upgrade") {
 			const release = await import("./maintenance-release.ts");
-			if (flags.values.has("--rollback"))
+			if (flags.values.has("--status")) {
+				if (["--confirm", "--to", "--rollback", "--release-id"].some((key) => flags.values.has(key)))
+					throw new Error("Upgrade status cannot combine with mutation arguments");
+				result = await release.upgradeStatus(home, target, flags.values.get("--status")!);
+			} else if (flags.values.has("--rollback"))
 				result = await release.rollbackProduct(
 					home,
 					target,
@@ -350,12 +503,22 @@ export async function runMaintenance(args: readonly string[]): Promise<number> {
 					flags.values.get("--confirm"),
 				);
 			else {
-				const path = flags.values.get("--to");
+				const path = flags.values.get("--preflight") ?? flags.values.get("--to");
 				if (!path || !path.endsWith(".json"))
 					throw new Error(
 						"Explicit verified local release manifest required; version labels/latest are not accepted",
 					);
-				result = await release.upgradeProduct(home, target, resolve(path), flags.values.get("--confirm"));
+				result = await release.upgradeProduct(
+					home,
+					target,
+					resolve(path),
+					flags.values.get("--confirm"),
+					flags.values.get("--release-id"),
+					{
+						approveProfiles: flags.values.get("--approve-profiles"),
+						preflight: flags.values.has("--preflight"),
+					},
+				);
 			}
 		} else if (flags.command === "backup") {
 			const out = flags.values.get("--out");
@@ -381,13 +544,24 @@ export async function runMaintenance(args: readonly string[]): Promise<number> {
 					bytes: manifest.files.bytes,
 				};
 			}
+		} else if (flags.action === "profiles") {
+			const { productProfiles } = await import("./maintenance-profiles.ts");
+			const id = process.env.PAKKA_RELEASE_ID ?? null;
+			const confirm = flags.values.get("--confirm"),
+				approval = flags.values.get("--digest");
+			if (confirm !== undefined || approval !== undefined) {
+				if (confirm !== target.sessionId || !approval || !id)
+					throw Error("Profile changes require a confirmed fixed upgrade and cold backup");
+				const { verifyApprovalGate } = await import("./maintenance-release.ts");
+				await verifyApprovalGate(home, target, id);
+			}
+			result = await productProfiles(home, target, id, approval);
 		} else if (flags.action === "check") {
 			if (flags.values.get("--confirm") !== target.sessionId)
 				throw new Error("Offline health check requires original Session confirmation");
 			const { checkProductStorage } = await import("./maintenance-release.ts");
-			result = await checkProductStorage(target);
-		} else if (flags.action === "writer")
-			result = await writer(target, flags.values.get("--confirm"), flags.values.get("--session"));
+			result = await checkProductStorage(home, target);
+		} else if (flags.action === "writer") result = await writer(home, target, flags.values);
 		else if (flags.action === "login")
 			result = await login(home, target, flags.values.get("--confirm"), flags.values.get("--recovery-id"));
 		else if (flags.action === "maintenance") {
@@ -412,6 +586,7 @@ export async function runMaintenance(args: readonly string[]): Promise<number> {
 			}
 		} else throw new Error("Maintenance operation not implemented");
 		process.stdout.write(JSON.stringify(result) + "\n");
+		if (flags.command === "upgrade" && (result as { status?: string }).status === "not-activated") return 2;
 		return 0;
 	} catch (error) {
 		// Errors contain no credential or configuration body. File/target metadata is the only CLI output.

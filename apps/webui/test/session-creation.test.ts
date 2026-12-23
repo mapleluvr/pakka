@@ -57,6 +57,15 @@ test("Session creation: authenticated creation makes independent native Sessions
 			"duplicate presets do not replace the first model catalog entry",
 		);
 		assert.equal((await rpc({ op: "creation.directories", path: m.f.cwd })).view.path, m.f.cwd);
+		const createdFolder = await rpc({
+			op: "creation.directory.create",
+			input: { parent: m.f.cwd, name: "created-project" },
+		});
+		assert.equal(createdFolder.kind, "directory.created");
+		assert.equal(
+			(await rpc({ op: "creation.directories", path: createdFolder.path })).view.path,
+			createdFolder.path,
+		);
 		const firstInput = {
 			op: "session.create",
 			requestId: "first-session",
@@ -85,6 +94,16 @@ test("Session creation: authenticated creation makes independent native Sessions
 		};
 		const a = (await rpc({ ...create, sessionId: first.id })).ref;
 		const b = (await rpc({ ...create, sessionId: second.id })).ref;
+		const createdChild = await rpc({
+			op: "directory.create",
+			target: a,
+			input: { parent: m.f.cwd, name: "conversation-project" },
+		});
+		assert.deepEqual(createdChild.target, a);
+		assert.equal(
+			(await rpc({ op: "directory.list", target: a, path: createdChild.path })).view.path,
+			createdChild.path,
+		);
 		assert.equal(a.sessionId, first.id);
 		assert.equal(b.sessionId, second.id);
 		assert.equal(
