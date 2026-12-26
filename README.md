@@ -32,7 +32,7 @@ pakka
 
 产品定位与数据使用 `PAKKA_HOME`（默认 `~/.pakka`），Pi 配置使用 `PI_CODING_AGENT_DIR`（默认 `~/.pi/agent`）。首次启动绑定当前目录，后续运行重开已记录的工作区与原 Session。
 
-模型、provider 和认证沿用 Pi 原生目录，可使用外部配置工具，再在“提供商与模型”中读取或重新加载。Provider 登录与私密凭据的新页面交互仍延期。默认本地编码预设装配原生文件与命令工具，另有只读预设；这些工具具有本机用户权限，并非沙箱。安装来源仍是本仓库或配套归档，不假定私有 workspace 已发布到 npm。高级宿主配置、私密 owner 文件、预算及恢复见 [WebUI 指南](docs/guides/WEBUI-GUIDE.md)。
+模型、provider 和认证沿用 Pi 原生目录，可使用外部配置工具，再在“提供商与模型”中读取或重新加载。配套客户端支持由个人模式本人或多人模式全局管理员管理 Provider 配置凭据，账号登录与配置 Key 分开。默认本地编码预设装配原生文件与命令工具，另有只读预设；这些工具具有本机用户权限，并非沙箱。安装来源仍是本仓库或配套归档，不假定私有 workspace 已发布到 npm。高级宿主配置、私密 owner 文件、预算及恢复见 [WebUI 指南](docs/guides/WEBUI-GUIDE.md)。
 
 ## 单 Conversation
 

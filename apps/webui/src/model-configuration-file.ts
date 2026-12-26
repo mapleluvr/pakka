@@ -3,7 +3,14 @@ import { lstat, readFile } from "node:fs/promises";
 import { applyEdits, getNodeValue, modify, parseTree, visit, type ParseError } from "jsonc-parser";
 import { decodeJson } from "@pakka/protocol/extension-rpc";
 import { isRecord, type ExtensionJson } from "@pakka/protocol/extensions";
-import type { ModelConfigurationChange, ModelConfigurationPath } from "@pakka/protocol/webui";
+import {
+	isProtectedModelField,
+	type ModelConfigurationChange,
+	type ModelCredentialChange,
+	type ModelConfigurationPath,
+} from "@pakka/protocol/webui";
+import { credentialStatus, providerConfig } from "./model-credentials.ts";
+import { nativeProvider } from "./provider-routes.ts";
 import { assertPlainPath } from "./private-files.ts";
 import { WebUiServiceRefusal } from "./service-refusal.ts";
 
@@ -60,25 +67,6 @@ export async function readModelFile(path: string): Promise<ModelFileSnapshot> {
 	const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
 	return { content, digest: modelFileDigest(content), document: document(content) };
 }
-function privateField(key: string, value: unknown): boolean {
-	if (/^(?:apiKey|oauth|headers)$/i.test(key) || /(?:password|credential|secret|token)$/i.test(key))
-		return true;
-	if (key === "baseUrl" && typeof value === "string") {
-		try {
-			const url = new URL(value);
-			return (
-				!!url.username ||
-				!!url.password ||
-				[...url.searchParams.keys()].some((name) =>
-					/(?:key|auth|password|secret|token|signature)/i.test(name),
-				)
-			);
-		} catch {
-			return true;
-		}
-	}
-	return false;
-}
 /** Preserve protected subtrees without exposing values, executable sources or raw parse errors. */
 export function publicModelDocument(input: Readonly<Record<string, unknown>>) {
 	const protectedValues = new Map<string, unknown>();
@@ -89,11 +77,7 @@ export function publicModelDocument(input: Readonly<Record<string, unknown>>) {
 		const result: Record<string, unknown> = Object.create(null);
 		for (const key of Object.keys(value)) {
 			const location = [...path, key];
-			// Provider and model IDs are dictionary identities, not configuration field names.
-			const dictionary =
-				(path.length === 1 && path[0] === "providers") ||
-				(path.length === 3 && path[0] === "providers" && path[2] === "modelOverrides");
-			if (!dictionary && privateField(key, value[key])) {
+			if (isProtectedModelField(location, value[key])) {
 				protectedValues.set(JSON.stringify(location), value[key]);
 				protectedPaths.push(location);
 			} else result[key] = walk(value[key], location);
@@ -104,6 +88,45 @@ export function publicModelDocument(input: Readonly<Record<string, unknown>>) {
 	if (!isRecord(value)) throw new Error("Invalid model document root");
 	return { document: value, protectedPaths, protectedValues };
 }
+/** Applying public edits can never consume the separate permission to change credentials. */
+function applyCredentials(
+	content: string,
+	doc: ModelFileSnapshot["document"],
+	change: ModelCredentialChange,
+): string {
+	const { provider, apiKey, headers } = change;
+	const config = providerConfig(doc, provider);
+	if (!config && !nativeProvider(provider)) throw new WebUiServiceRefusal("INVALID_REQUEST");
+	const parent = ["providers", provider];
+	const put = (path: string[], value: string | undefined) => {
+		content = applyEdits(content, modify(content, [...parent, ...path], value, {}));
+	};
+	if (apiKey?.action === "set") put(["apiKey"], apiKey.value);
+	if (apiKey?.action === "remove" && config && Object.hasOwn(config, "apiKey")) put(["apiKey"], undefined);
+	if (headers) {
+		const status = credentialStatus(provider, config);
+		if (!status.headersEditable) throw new WebUiServiceRefusal("FORBIDDEN");
+		const names = new Map(status.headerNames.map((name) => [name.toLowerCase(), name]));
+		for (const { name, edit } of headers) {
+			const key = name.toLowerCase(),
+				existing = names.get(key);
+			if (edit.action === "set") {
+				put(["headers", existing ?? name], edit.value);
+				names.set(key, existing ?? name);
+			} else if (edit.action === "remove" && existing) {
+				put(["headers", existing], undefined);
+				names.delete(key);
+			}
+		}
+		if (names.size > 64) throw new WebUiServiceRefusal("CAPACITY");
+		if (!names.size && status.headerNames.length) put(["headers"], undefined);
+	}
+	// Pi rejects an empty override. Removing the last field restores the native definition.
+	const next = providerConfig(document(content), provider);
+	if (next && !Object.keys(next).length) put([], undefined);
+	return content;
+}
+
 export function editModelFile(
 	previous: ModelFileSnapshot,
 	change: ModelConfigurationChange,
@@ -131,5 +154,12 @@ export function editModelFile(
 		)
 	)
 		throw new WebUiServiceRefusal("FORBIDDEN");
-	return { content, digest: modelFileDigest(content), document: next };
+	if (!change.credentials) return { content, digest: modelFileDigest(content), document: next };
+	try {
+		content = bom + applyCredentials(content.slice(bom.length), next, change.credentials);
+	} catch (error) {
+		if (error instanceof WebUiServiceRefusal) throw error;
+		throw new WebUiServiceRefusal("INVALID_REQUEST");
+	}
+	return { content, digest: modelFileDigest(content), document: document(content) };
 }

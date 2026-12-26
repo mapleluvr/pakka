@@ -299,6 +299,10 @@ function correlate(command: WebUiCommand, result: WebUiResult, personId: string 
 			result.chunk.offset === command.range.offset &&
 			result.chunk.nextOffset <= command.range.offset + command.range.length
 		);
+	if (command.op === "model-connections.read" && result.kind === "model-configuration")
+		return !!command.credentials === !!result.configuration.credentials;
+	if (command.op === "model-connections.validate" && result.kind === "model-validation")
+		return !!result.lookupProof === (result.valid && !!command.change.credentials);
 	if (command.op === "model-connections.write" || command.op === "model-connections.lookup") {
 		const original = command.op === "model-connections.write" ? command.change : command.original;
 		if (result.kind !== "model-configuration-receipt" && result.kind !== "model-configuration-operation")

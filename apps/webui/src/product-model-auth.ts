@@ -78,6 +78,7 @@ export function createProductAuth(options: {
 	getDeviceId(): string;
 }) {
 	const flows = new Map<string, Flow>();
+	const changingRoutes = new Set<string>();
 	const work = new Set<Promise<unknown>>();
 	let closed = false;
 	function check(authority: ProductModelAuthority) {
@@ -179,6 +180,27 @@ export function createProductAuth(options: {
 		}
 	}
 	return Object.freeze({
+		// Protect both existing and temporarily unregistered IDs. listCredentials
+		// reads metadata only; it does not resolve a key, run a command or log in.
+		holdUncredentialedRoutes: async (ids: readonly string[]) => {
+			if (
+				ids.some((id) => changingRoutes.has(id)) ||
+				[...flows.values()].some((flow) => ids.includes(flow.view.provider) && !finalPhase(flow.view.phase))
+			)
+				return;
+			for (const id of ids) changingRoutes.add(id);
+			const release = () => {
+				for (const id of ids) changingRoutes.delete(id);
+			};
+			try {
+				const saved = await native().listCredentials({ signal: options.signal });
+				if (!saved.some((row) => ids.includes(row.providerId))) return release;
+			} catch {
+				// Unreadable account data cannot establish that a new route is safe.
+			}
+			release();
+			return;
+		},
 		bind: (authority: ProductModelAuthority): ProductAuthControl => {
 			check(authority);
 			function owned(id: string) {
@@ -222,6 +244,7 @@ export function createProductAuth(options: {
 				},
 				prepare: (provider: string, type: AuthType) => {
 					const scope = liveSignal(authority);
+					if (changingRoutes.has(provider)) throw new Error("Provider configuration is changing");
 					const auth = native().getProvider(provider)?.auth;
 					if (
 						!(["api_key", "oauth"] as string[]).includes(type) ||
