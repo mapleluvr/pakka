@@ -99,3 +99,12 @@
 - [x] 原服务保留旧聊天及历史回执，非空单笔记确定性迁移，拒绝旧写入。
 - [x] `conversation-notebook.test.ts` 归入 webui affected/release 重型队列，覆盖真实 fork 读权、原子删除回执与重开；前端不冻结 DOM/props。
 - [ ] 独立安装与浏览器验收由主会话记录；本次不操作 8854。
+
+## Provider 配置凭据
+
+- [x] 为 `@pakka/protocol/webui` 与 client 增加显式状态读取、独立凭据字段和原操作 proof；保留旧端脱敏读取及普通请求。
+- [x] 在实例管理服务核对原版本、授权、字面量、逐模型路由、内置连接和独立存储账号，复用私密文件、原子保存、重载与回执。
+- [x] 沿用 `webui-services.test.ts` 两个测试文件的分类。Client 轻量测试以旧响应缺失凭据证据为反例；宿主重型测试覆盖真实 HTTP、Pi、SQLite、重开、权限与保密，均归 webui affected 和 release，不新增默认 worker。GUI 配对由独立消费方验收。
+- [x] 2026-12-27 · Runtime B 自查（Windows、Node 24.15.0、npm 11.12.1，基线 `d7758a3` 加工作区变更，`release.json` SHA-256 `b64ce50b8ee54261b6d6767fdddc0e0a03b8aaabb2ecc30184a9bd2791762381`）：`check`、`pack:release`、本项 OpenSpec strict、定向 11 文件 67/67 通过。七包 SHA 和 1,165 个 dist 文件逐一核对；使用工作树公开 dist 做隔离联调，无外部模型调用。
+- [x] 外部效果、恢复和撤权：首次新建、仅替换 Key、旧环境模板改为字面量共 3 次保存，25 次服务、5 次本机目录请求，错误、回执、核对记录和诊断未见哨兵值。个人模式重开可核对保存；改权前旧登录被撤销，发布后失权在另一已授权设备重开仍查到 unknown，无重放。模型级私有头随地址切到同一 Provider 另一既有端点的反例已修复。未覆盖真实账号、外部编辑器并发、GUI 与完整发行回归。
+- 本地证据 `B-provider-credentials-20261227.zip`（113011 B），SHA-256 `37c8719c2c6a460dff1a9107dadaa5c1f86f10a49433c11250a8418f9112170a`。

@@ -7,6 +7,46 @@ import { createWebUiServiceClient } from "../src/webui.ts";
 import { PocketRemoteError } from "../src/pocket.ts";
 import { WEBUI_SERVICE_API, decodeWebUiRequest } from "@pakka/protocol/webui";
 
+test("Provider credentials: old peers cannot silently accept a credential read or validation", async () => {
+	let calls = 0;
+	const client = createWebUiServiceClient({
+		endpoint: "http://127.0.0.1/pakka-webui/services",
+		personId: () => "person",
+		serverId: () => "server",
+		fetch: async (_url, init) => {
+			calls++;
+			const { requestId, command } = decodeWebUiRequest(JSON.parse(String(init?.body)));
+			const result =
+				command.op === "model-connections.read"
+					? {
+							kind: "model-configuration",
+							configuration: {
+								source: "models.json",
+								version: "v",
+								document: {},
+								protectedPaths: [],
+								load: "ready",
+							},
+						}
+					: { kind: "model-validation", validator: "pi-coding-agent-model-runtime", valid: true };
+			return Response.json({ api: WEBUI_SERVICE_API, requestId, serverId: "server", result });
+		},
+	});
+	const change = {
+		requestId: "credential-test",
+		expectedVersion: "v",
+		edits: [],
+		credentials: { provider: "example", apiKey: { action: "set" as const, value: "synthetic-key" } },
+	};
+	assert.equal((await client.request({ op: "model-connections.read" })).configuration.load, "ready");
+	await assert.rejects(client.request({ op: "model-connections.read", credentials: true }), {
+		code: "UNKNOWN",
+	});
+	await assert.rejects(client.request({ op: "model-connections.validate", change }), { code: "UNKNOWN" });
+	await assert.rejects(client.request({ op: "model-connections.lookup", original: change }));
+	assert.equal(calls, 3);
+});
+
 test("WebUI notification client: exact original, Person and browser subscription are correlated without retry", async () => {
 	const target = {
 		key: "main",

@@ -27,7 +27,7 @@ import { WebUiServiceRefusal } from "../src/service-refusal.ts";
 import { isolated, configuration } from "./product-model-fixture.ts";
 import { runtimeLimits } from "../../../packages/agent/test/runtime-fixture.ts";
 
-async function product() {
+async function product(beforeReload?: () => Promise<void>) {
 	const { f, agentDir } = await isolated();
 	await configuration(agentDir, f.endpoint);
 	const modelsPath = join(agentDir, "models.json");
@@ -46,21 +46,39 @@ async function product() {
 		supportsStore: false,
 	};
 	await writeFile(modelsPath, "// preserve native comments\n" + JSON.stringify(native, null, 2) + "\n");
-	const source = await openProductModels({ agentDir, cwd: f.cwd });
+	let source = await openProductModels({ agentDir, cwd: f.cwd });
 	let app: Awaited<ReturnType<typeof startPocket>>;
-	try {
-		app = await startPocket({
+	const start = (reopenSessionFile?: string, port?: number) =>
+		startPocket({
 			runtime: {
 				cwd: f.cwd,
 				dataDir: f.dataDir,
 				model: "alpha/reasoner",
 				models: source.models,
 				limits: runtimeLimits,
+				reopenSessionFile,
 			},
-			modelConfiguration: source,
+			modelConfiguration: !beforeReload
+				? source
+				: {
+						...source,
+						bind(authority) {
+							const control = source.bind(authority);
+							return {
+								...control,
+								async refresh() {
+									await beforeReload();
+									return control.refresh();
+								},
+							};
+						},
+					},
 			owner: "Owner",
 			initial: [{ name: "Existing work", profile: "default" }],
+			transport: { port },
 		});
+	try {
+		app = await start();
 	} catch (error) {
 		await source.close();
 		await f.close();
@@ -131,8 +149,19 @@ async function product() {
 		f,
 		agentDir,
 		modelsPath,
-		source,
-		app,
+		get source() {
+			return source;
+		},
+		get app() {
+			return app;
+		},
+		async reopen() {
+			const reopenSessionFile = app.runtime.view().sessionFile;
+			await app.close();
+			await source.close();
+			source = await openProductModels({ agentDir, cwd: f.cwd });
+			app = await start(reopenSessionFile, Number(new URL(origin).port));
+		},
 		owner,
 		login,
 		async close() {
@@ -340,6 +369,409 @@ test("WebUI services: native configuration is identity-bound, private and recove
 			).status,
 			403,
 		);
+		assert.equal(p.f.requests.length, 0);
+	} finally {
+		await p.close();
+	}
+});
+
+test("Provider credentials: create, validate, correlate without re-sending values, rotate and remove", async () => {
+	const p = await product();
+	try {
+		const { service } = p.owner;
+		const read = async () =>
+			result(await service({ op: "model-connections.read", credentials: true }), "model-configuration")
+				.configuration;
+		const before = await read();
+		assert.ok(
+			result(await service({ op: "capabilities" }), "capabilities").capabilities.features.includes(
+				"model-connections.credentials",
+			),
+		);
+		assert.equal(before.credentials?.find((row) => row.provider === "alpha")?.headersEditable, false);
+		assert.doesNotMatch(JSON.stringify(before), /synthetic-kept|constructor/);
+		const authFile = join(p.agentDir, "auth.json");
+		const auth = await readFile(authFile, "utf8");
+		const provider = "test-local";
+		const set = (value: string) => ({ action: "set" as const, value });
+		const base = { api: "openai-completions", baseUrl: p.f.endpoint, models: [{ id: "test-model" }] };
+		const change = {
+			requestId: "create-provider",
+			expectedVersion: before.version,
+			edits: [{ path: ["providers", provider], value: base }],
+			credentials: {
+				provider,
+				apiKey: set("TEST-private-1"),
+				headers: [{ name: "X-Client", edit: set("TEST-private-2") }],
+			},
+		};
+		const validate = result(await service({ op: "model-connections.validate", change }), "model-validation");
+		assert.ok(validate.valid && validate.lookupProof);
+		assert.equal((await read()).version, before.version);
+		const original = { requestId: change.requestId, lookupProof: validate.lookupProof };
+		const save = result(
+			await service({ op: "model-connections.write", change }),
+			"model-configuration-receipt",
+		).receipt;
+		assert.equal(save.state, "saved");
+		assert.equal(save.reload, "ready");
+		const lookup = async () =>
+			result(await service({ op: "model-connections.lookup", original }), "model-configuration-operation")
+				.receipt;
+		assert.deepEqual(await lookup(), save);
+		assert.deepEqual(
+			result(await service({ op: "model-connections.write", change }), "model-configuration-receipt").receipt,
+			save,
+		);
+		assert.equal(
+			(
+				await service({
+					op: "model-connections.lookup",
+					original: { ...original, lookupProof: "0".repeat(64) },
+				})
+			).status,
+			409,
+		);
+		assert.equal(
+			(
+				await service({
+					op: "model-connections.write",
+					change: { ...change, credentials: { provider, apiKey: set("OTHER") } },
+				})
+			).status,
+			409,
+		);
+		assert.equal((await service({ op: "model-connections.lookup", original: change })).status, 400);
+		const after = await read();
+		assert.deepEqual(
+			after.credentials?.find((row) => row.provider === provider),
+			{ provider, apiKey: true, headerNames: ["X-Client"], headersEditable: true },
+		);
+		assert.doesNotMatch(JSON.stringify([validate, save, after, await lookup()]), /TEST-private/);
+		const resolve = async () => (await p.source.models().getAuth(provider))?.auth;
+		assert.equal((await resolve())?.apiKey, "TEST-private-1");
+		assert.equal((await resolve())?.headers?.["X-Client"], "TEST-private-2");
+		const rotate = {
+			requestId: "rotate",
+			expectedVersion: after.version,
+			edits: [],
+			credentials: {
+				provider,
+				apiKey: set("TEST-private-3"),
+				headers: [
+					{ name: "x-client", edit: set("TEST-private-4") },
+					{ name: "X-Other", edit: set("TEST-private-5") },
+				],
+			},
+		};
+		const rotated = result(
+			await service({ op: "model-connections.write", change: rotate }),
+			"model-configuration-receipt",
+		).receipt;
+		assert.equal((await resolve())?.apiKey, "TEST-private-3");
+		assert.equal((await resolve())?.headers?.["X-Client"], "TEST-private-4");
+		assert.doesNotMatch(await readFile(p.modelsPath, "utf8"), /TEST-private-[12]/);
+		const remove = { action: "remove" as const };
+		result(
+			await service({
+				op: "model-connections.write",
+				change: {
+					requestId: "remove",
+					expectedVersion: rotated.version,
+					edits: [],
+					credentials: {
+						provider,
+						apiKey: remove,
+						headers: [
+							{ name: "x-client", edit: remove },
+							{ name: "X-Other", edit: remove },
+						],
+					},
+				},
+			}),
+			"model-configuration-receipt",
+		);
+		assert.doesNotMatch(await readFile(p.modelsPath, "utf8"), /TEST-private/);
+		assert.deepEqual(await lookup(), save);
+		assert.equal(await readFile(authFile, "utf8"), auth);
+		assert.equal(p.f.requests.length, 0);
+	} finally {
+		await p.close();
+	}
+});
+
+test("Provider credentials: reject executable values, ambiguous headers, reroutes and non-admin writes", async () => {
+	const p = await product();
+	try {
+		const { service } = p.owner;
+		const before = result(
+			await service({ op: "model-connections.read" }),
+			"model-configuration",
+		).configuration;
+		assert.equal(before.credentials, undefined);
+		const base = { requestId: "check", expectedVersion: before.version, edits: [] };
+		const set = (value: string) => ({ action: "set" as const, value });
+		const valid = { ...base, credentials: { provider: "beta", apiKey: set("TEST-private-key") } };
+		const file = await readFile(p.modelsPath, "utf8");
+		for (const credentials of [
+			...["", "!forbidden", "$PATH", "Bearer ${PATH}", "a\r\nb", "\tbad", " secret", "end "].map((value) => ({
+				provider: "beta",
+				apiKey: set(value),
+			})),
+			...[["Host"], ["X-A", "x-a"], ["X\r\n"], ["constructor"], ["Content-Length"]].map((names) => ({
+				provider: "beta",
+				headers: names.map((name) => ({ name, edit: set("TEST-private-header") })),
+			})),
+		]) {
+			const response = await service({ op: "model-connections.validate", change: { ...base, credentials } });
+			assert.equal(response.status, 400);
+			assert.doesNotMatch(JSON.stringify(response), /TEST-private|forbidden|PATH/);
+		}
+		for (const path of [
+			["providers", "alpha", "baseUrl"],
+			["providers", "alpha", "models", 0, "baseUrl"],
+			["providers", "beta", "baseUrl"],
+		]) {
+			const change = { ...base, edits: [{ path, value: "https://example.invalid/" }] };
+			assert.equal((await service({ op: "model-connections.write", change })).status, 403);
+		}
+		const invitation = await p.app.people.invite(p.owner.actor, {
+			requestId: "cred-driver",
+			role: "driver",
+			resources: "*",
+			ttlMs: 60000,
+		});
+		const peer = await p.login((await p.app.people.redeem(invitation.token!, "Driver")).token);
+		assert.equal((await peer.service({ op: "model-connections.read", credentials: true })).status, 403);
+		assert.equal((await peer.service({ op: "model-connections.write", change: valid })).status, 403);
+		assert.equal(await readFile(p.modelsPath, "utf8"), file);
+		assert.equal(p.f.requests.length, 0);
+	} finally {
+		await p.close();
+	}
+});
+
+test("Provider credentials: personal mode, built-in protection, account precedence and cold lookup", async () => {
+	const p = await product();
+	try {
+		const { service } = p.owner;
+		const change = {
+			requestId: "personal",
+			action: {
+				op: "mode.set" as const,
+				mode: "personal" as const,
+				expectedVersion: (await p.app.people.settings(p.owner.actor)).version,
+			},
+		};
+		result(await service({ op: "people.write", change }), "people-receipt");
+		const read = async () =>
+			result(await service({ op: "model-connections.read", credentials: true }), "model-configuration")
+				.configuration;
+		const before = await read();
+		const provider = "openai";
+		assert.deepEqual(
+			before.credentials?.find((row) => row.provider === provider),
+			{ provider, apiKey: false, headerNames: [], headersEditable: false },
+		);
+		const key = { action: "set" as const, value: "TEST-built-in-opaque" };
+		const input = {
+			requestId: "builtin",
+			edits: [],
+			expectedVersion: before.version,
+			credentials: { provider, apiKey: key },
+		};
+		const headers = [{ name: "X-Note", edit: key }];
+		assert.equal(
+			(
+				await service({
+					op: "model-connections.write",
+					change: { ...input, credentials: { provider, headers } },
+				})
+			).status,
+			403,
+		);
+		const { lookupProof } = result(
+			await service({ op: "model-connections.validate", change: input }),
+			"model-validation",
+		);
+		assert.ok(lookupProof);
+		const original = { requestId: input.requestId, lookupProof };
+		const receipt = result(
+			await service({ op: "model-connections.write", change: input }),
+			"model-configuration-receipt",
+		).receipt;
+		assert.equal(receipt.state, "saved");
+		await p.reopen();
+		const after = await read();
+		assert.equal(after.credentials?.find((row) => row.provider === provider)?.apiKey, true);
+		assert.equal(after.version, receipt.version);
+		assert.deepEqual(
+			result(await service({ op: "model-connections.lookup", original }), "model-configuration-operation")
+				.receipt,
+			receipt,
+		);
+		assert.doesNotMatch(JSON.stringify(after), /TEST-built-in/);
+		assert.equal((await readFile(p.app.runtime.view().sessionFile)).includes("TEST-built-in-opaque"), false);
+		const remove = {
+			...input,
+			requestId: "restore-builtin",
+			expectedVersion: receipt.version,
+			credentials: { provider, apiKey: { action: "remove" as const } },
+		};
+		const saved = result(
+			await service({ op: "model-connections.write", change: remove }),
+			"model-configuration-receipt",
+		).receipt;
+		assert.equal(saved.reload, "ready");
+		assert.equal((await read()).credentials?.find((row) => row.provider === provider)?.apiKey, false);
+		const beta = {
+			...input,
+			requestId: "account-precedence",
+			expectedVersion: saved.version,
+			credentials: { provider: "beta", apiKey: key },
+		};
+		result(await service({ op: "model-connections.write", change: beta }), "model-configuration-receipt");
+		assert.equal((await p.source.models().getAuth("beta"))?.auth.apiKey, "local-beta-secret");
+		assert.equal(p.f.requests.length, 0);
+	} finally {
+		await p.close();
+	}
+});
+
+test("Provider credentials: a proof grants no authority across actors or a role change", async () => {
+	const p = await product();
+	try {
+		const invitation = await p.app.people.invite(p.owner.actor, {
+			requestId: "cred-admin",
+			role: "admin",
+			resources: "*",
+			ttlMs: 60000,
+		});
+		const editor = await p.login((await p.app.people.redeem(invitation.token!, "Editor")).token);
+		const before = result(
+			await editor.service({ op: "model-connections.read", credentials: true }),
+			"model-configuration",
+		).configuration;
+		const change = {
+			requestId: "same-identity",
+			expectedVersion: before.version,
+			edits: [],
+			credentials: {
+				provider: "beta",
+				apiKey: { action: "set" as const, value: "TEST-readable-only-in-native-file" },
+			},
+		};
+		const validate = { op: "model-connections.validate" as const, change };
+		const ownerProof = result(await p.owner.service(validate), "model-validation").lookupProof;
+		const proof = result(await editor.service(validate), "model-validation").lookupProof;
+		assert.ok(ownerProof && proof && proof !== ownerProof);
+		const original = { requestId: change.requestId, lookupProof: proof };
+		const demote = {
+			requestId: "admin-to-driver",
+			action: {
+				op: "person.set" as const,
+				personId: editor.personId,
+				role: "driver" as const,
+				resources: "*" as const,
+			},
+		};
+		result(await p.owner.service({ op: "people.write", change: demote }), "people-receipt");
+		// A role change retires the old login itself; an authenticated driver is separately denied above.
+		for (const reply of [
+			await editor.service({ op: "model-connections.write", change }),
+			await editor.service({ op: "model-connections.lookup", original }),
+		]) {
+			assert.equal(reply.status, 401);
+			assert.ok(
+				"error" in reply.value &&
+					reply.value.error.code === "UNAUTHORIZED" &&
+					reply.value.error.outcome === "denied",
+			);
+		}
+		assert.doesNotMatch(await readFile(p.modelsPath, "utf8"), /TEST-readable-only/);
+		result(await p.owner.service({ op: "model-connections.write", change }), "model-configuration-receipt");
+		assert.equal((await p.owner.service({ op: "model-connections.lookup", original })).status, 409);
+	} finally {
+		await p.close();
+	}
+});
+
+test("Provider credentials: revocation after publication leaves an unknown receipt, a second device only checks", async () => {
+	let revoke: () => Promise<void>;
+	let reloads = 0;
+	const p = await product(async () => {
+		reloads++;
+		await revoke();
+	});
+	try {
+		revoke = () => p.app.people.logout(p.owner.actor);
+		const link = await p.app.people.invite(p.owner.actor, {
+			requestId: "another-device",
+			personId: p.owner.personId,
+			role: "admin",
+			resources: "*",
+			ttlMs: 60000,
+		});
+		const paired = await p.login((await p.app.people.redeem(link.token!)).token);
+		const before = result(
+			await p.owner.service({ op: "model-connections.read", credentials: true }),
+			"model-configuration",
+		).configuration;
+		const change = {
+			requestId: "revoke-after-rename",
+			expectedVersion: before.version,
+			edits: [],
+			credentials: { provider: "beta", apiKey: { action: "set" as const, value: "TEST-post-publish" } },
+		};
+		const { lookupProof } = result(
+			await p.owner.service({ op: "model-connections.validate", change }),
+			"model-validation",
+		);
+		assert.ok(lookupProof);
+		const original = { requestId: change.requestId, lookupProof };
+		const reply = await p.owner.service({ op: "model-connections.write", change });
+		assert.ok("error" in reply.value && reply.value.error.outcome === "unknown");
+		assert.match(await readFile(p.modelsPath, "utf8"), /TEST-post-publish/);
+		await p.reopen();
+		const receipt = result(
+			await paired.service({ op: "model-connections.lookup", original }),
+			"model-configuration-operation",
+		).receipt;
+		assert.equal(receipt?.state, "unknown");
+		assert.equal(receipt?.reload, "not-confirmed");
+		assert.doesNotMatch(JSON.stringify([reply, receipt]), /TEST-post-publish/);
+		assert.equal(reloads, 1);
+		assert.equal(p.f.requests.length, 0);
+	} finally {
+		await p.close();
+	}
+});
+
+test("Provider credentials: an existing model header cannot follow an edit to a sibling's route", async () => {
+	const p = await product();
+	try {
+		const native = JSON.parse((await readFile(p.modelsPath, "utf8")).replace(/^\/\/.*\n/, ""));
+		native.providers.branch = {
+			api: "openai-completions",
+			baseUrl: p.f.endpoint,
+			models: [
+				{ id: "branch-a", baseUrl: "https://other.invalid/v1", headers: { "X-Old": "TEST-local-model" } },
+				{ id: "branch-b" },
+			],
+		};
+		await writeFile(p.modelsPath, JSON.stringify(native));
+		const { service } = p.owner;
+		const { version: expectedVersion } = result(
+			await service({ op: "model-connections.read" }),
+			"model-configuration",
+		).configuration;
+		const change = {
+			requestId: "no-silent-move",
+			expectedVersion,
+			edits: [{ path: ["providers", "branch", "models", 0, "baseUrl"], remove: true as const }],
+		};
+		assert.equal((await service({ op: "model-connections.validate", change })).status, 403);
+		assert.equal((await service({ op: "model-connections.write", change })).status, 403);
 		assert.equal(p.f.requests.length, 0);
 	} finally {
 		await p.close();

@@ -229,12 +229,33 @@ export type ModelConfigurationPath = readonly (string | number)[];
 export type ModelConfigurationEdit =
 	| { readonly path: ModelConfigurationPath; readonly value: ExtensionJson }
 	| { readonly path: ModelConfigurationPath; readonly remove: true };
+export type ModelCredentialEdit =
+	| { readonly action: "keep" | "remove" }
+	| { readonly action: "set"; readonly value: string };
+export interface ModelCredentialChange {
+	readonly provider: string;
+	readonly apiKey?: ModelCredentialEdit;
+	readonly headers?: readonly { readonly name: string; readonly edit: ModelCredentialEdit }[];
+}
+export interface ModelCredentialStatus {
+	readonly provider: string;
+	/** Presence in models.json only; the active Provider Auth may have higher priority. */
+	readonly apiKey: boolean;
+	readonly headerNames: readonly string[];
+	readonly headersEditable: boolean;
+}
 export interface ModelConfigurationChange {
+	readonly credentials?: ModelCredentialChange;
 	readonly requestId: string;
 	readonly expectedVersion: string;
 	readonly edits: readonly ModelConfigurationEdit[];
 }
+/** Only these non-secret forms may be retained by a client or sent to lookup. */
+export type ModelConfigurationOriginal =
+	| Omit<ModelConfigurationChange, "credentials">
+	| { readonly requestId: string; readonly lookupProof: string };
 export interface ModelConfigurationView {
+	readonly credentials?: readonly ModelCredentialStatus[];
 	readonly version: string;
 	readonly source: "models.json";
 	/** Redacted native document. Missing protected values are not empty or deleted values. */
@@ -357,10 +378,11 @@ export type WebUiCommand =
 			readonly content: PocketContentReference;
 			readonly range: { readonly offset: number; readonly length: number };
 	  }
-	| { readonly op: "model-connections.read" | "model-connections.reload" }
+	| { readonly op: "model-connections.read"; readonly credentials?: true }
+	| { readonly op: "model-connections.reload" }
 	| { readonly op: "model-connections.validate"; readonly change: ModelConfigurationChange }
 	| { readonly op: "model-connections.write"; readonly change: ModelConfigurationChange }
-	| { readonly op: "model-connections.lookup"; readonly original: ModelConfigurationChange }
+	| { readonly op: "model-connections.lookup"; readonly original: ModelConfigurationOriginal }
 	| { readonly op: "model-reference.read"; readonly query: ModelReferenceQuery }
 	| { readonly op: "model-catalog.read"; readonly query: ModelCatalogQuery }
 	| { readonly op: "provider-models.list"; readonly provider: string }
@@ -479,6 +501,7 @@ export interface WebUiResults extends NotebookResults {
 	"model-connections.reload": { readonly kind: "model-reload"; readonly load: "ready" | "unavailable" };
 	"model-connections.validate": {
 		readonly kind: "model-validation";
+		readonly lookupProof?: string;
 		readonly valid: boolean;
 		/** Native loader validation may accept unrecognized properties; no per-field effect claim. */
 		readonly validator: "pi-coding-agent-model-runtime";
@@ -574,13 +597,127 @@ export function decodeConversationReference(value: unknown): ConversationReferen
 	// SAFETY: The closed reference has the conversation discriminator and two validated persistent identities.
 	return frozen(structuredClone(value)) as unknown as ConversationReference;
 }
+/** Pi treats leading ! and dollar templates as executable or environment-backed configuration. */
+export function isModelCredentialValue(value: unknown): value is string {
+	return (
+		typeof value === "string" &&
+		/^[\x20-\x7e]{1,8192}$/.test(value) &&
+		value === value.trim() &&
+		!value.startsWith("!") &&
+		!value.includes("$")
+	);
+}
+const reservedHeaders =
+	/^(?:__proto__|prototype|constructor|host|connection|content-length|transfer-encoding|te|trailer|upgrade|expect|keep-alive|forwarded|via|x-real-ip|x-original-url|x-rewrite-url|x-http-method-override|proxy-.*|x-forwarded-.*|sec-.*)$/i;
+export function isModelHeaderName(value: unknown): value is string {
+	return (
+		typeof value === "string" &&
+		/^[!#$%&'*+.^_`|~A-Za-z0-9-]{1,128}$/.test(value) &&
+		!reservedHeaders.test(value)
+	);
+}
+function credentialEdit(value: unknown) {
+	if (isRecord(value) && value.action === "set") {
+		shape(value, ["action", "value"]);
+		if (!isModelCredentialValue(value.value)) throw new Error("Invalid literal credential");
+	} else {
+		shape(value, ["action"]);
+		if (!member(value.action, ["keep", "remove"])) throw new Error("Invalid credential action");
+	}
+}
+function credentialChange(value: unknown) {
+	shape(value, ["provider"], ["apiKey", "headers"]);
+	if (
+		!text(value.provider) ||
+		value.provider.trim() !== value.provider ||
+		["__proto__", "constructor", "prototype"].includes(value.provider)
+	)
+		throw new Error("Invalid credential provider");
+	if (Object.hasOwn(value, "apiKey")) credentialEdit(value.apiKey);
+	if (Object.hasOwn(value, "headers")) {
+		if (!Array.isArray(value.headers) || !value.headers.length || value.headers.length > 64)
+			throw new Error("Invalid header changes");
+		const names = new Set<string>();
+		for (const row of value.headers) {
+			shape(row, ["name", "edit"]);
+			if (!isModelHeaderName(row.name) || names.has(row.name.toLowerCase()))
+				throw new Error("Invalid header name");
+			names.add(row.name.toLowerCase());
+			credentialEdit(row.edit);
+		}
+	} else if (!Object.hasOwn(value, "apiKey")) throw new Error("Missing credential changes");
+}
+function credentialStatus(value: unknown) {
+	if (!Array.isArray(value) || value.length > 8192) throw new Error("Invalid credential status");
+	const seen = new Set<string>();
+	for (const row of value) {
+		shape(row, ["provider", "apiKey", "headerNames", "headersEditable"]);
+		if (
+			!text(row.provider) ||
+			seen.has(row.provider) ||
+			typeof row.apiKey !== "boolean" ||
+			typeof row.headersEditable !== "boolean" ||
+			!Array.isArray(row.headerNames) ||
+			row.headerNames.length > 64 ||
+			!row.headerNames.every(isModelHeaderName) ||
+			new Set(row.headerNames.map((name) => name.toLowerCase())).size !== row.headerNames.length
+		)
+			throw new Error("Invalid provider credential status");
+		seen.add(row.provider);
+	}
+}
+function proof(value: unknown): value is string {
+	return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+}
+export function decodeModelConfigurationOriginal(value: unknown): ModelConfigurationOriginal {
+	if (isRecord(value) && Object.hasOwn(value, "lookupProof")) {
+		shape(value, ["requestId", "lookupProof"]);
+		if (!identity(value.requestId) || !proof(value.lookupProof))
+			throw new Error("Invalid configuration lookup");
+		return frozen({ requestId: value.requestId, lookupProof: value.lookupProof });
+	}
+	if (isRecord(value) && Object.hasOwn(value, "credentials"))
+		throw new Error("Credentials forbidden in lookup");
+	return decodeModelConfigurationChange(value);
+}
+
+export class ProtectedModelFieldError extends Error {}
+/** Provider and model IDs are dictionary identities, not configuration field names. */
+export function isProtectedModelField(path: ModelConfigurationPath, value: unknown): boolean {
+	const key = path.at(-1);
+	if (
+		typeof key !== "string" ||
+		(path[0] === "providers" && (path.length === 2 || (path.length === 4 && path[2] === "modelOverrides")))
+	)
+		return false;
+	if (/^(?:apiKey|oauth|headers)$/i.test(key) || /(?:password|credential|secret|token)$/i.test(key))
+		return true;
+	if (key !== "baseUrl" || typeof value !== "string") return false;
+	try {
+		const url = new URL(value);
+		return (
+			!!url.username ||
+			!!url.password ||
+			[...url.searchParams.keys()].some((name) => /(?:key|auth|password|secret|token|signature)/i.test(name))
+		);
+	} catch {
+		return true;
+	}
+}
+function publicConfiguration(path: ModelConfigurationPath, value: unknown) {
+	if (isProtectedModelField(path, value)) throw new ProtectedModelFieldError("Protected model field");
+	if (Array.isArray(value)) value.forEach((item, index) => publicConfiguration([...path, index], item));
+	else if (isRecord(value))
+		for (const [key, child] of Object.entries(value)) publicConfiguration([...path, key], child);
+}
 export function decodeModelConfigurationChange(value: unknown): ModelConfigurationChange {
-	shape(value, ["requestId", "expectedVersion", "edits"]);
+	shape(value, ["requestId", "expectedVersion", "edits"], ["credentials"]);
+	if (Object.hasOwn(value, "credentials")) credentialChange(value.credentials);
 	if (
 		!identity(value.requestId) ||
 		!text(value.expectedVersion) ||
 		!Array.isArray(value.edits) ||
-		value.edits.length < 1 ||
+		(!value.edits.length && !value.credentials) ||
 		value.edits.length > 64
 	)
 		throw new Error("Invalid model configuration change");
@@ -595,6 +732,10 @@ export function decodeModelConfigurationChange(value: unknown): ModelConfigurati
 		}
 		configurationPath(edit.path);
 		if (edit.path[0] !== "providers") throw new Error("Only native provider configuration is editable");
+		for (let i = 1; i < edit.path.length; i++)
+			if (isProtectedModelField(edit.path.slice(0, i), undefined))
+				throw new ProtectedModelFieldError("Protected model path");
+		publicConfiguration(edit.path, edit.value);
 	}
 	// SAFETY: The closed change has a valid request/version and each bounded native JSON edit/path was checked.
 	return frozen(structuredClone(value)) as unknown as ModelConfigurationChange;
@@ -766,9 +907,13 @@ export function decodeWebUiCommand(command: unknown): WebUiCommand {
 			shape(command, ["op", "original"]);
 			decodeOriginalConversationInput(command.original);
 			break;
+		case "model-connections.read":
+			shape(command, ["op"], ["credentials"]);
+			if (Object.hasOwn(command, "credentials") && command.credentials !== true)
+				throw new Error("Invalid credential query");
+			break;
 		case "capabilities":
 		case "people.settings":
-		case "model-connections.read":
 		case "model-connections.reload":
 		case "model-defaults.read":
 			shape(command, ["op"]);
@@ -812,7 +957,7 @@ export function decodeWebUiCommand(command: unknown): WebUiCommand {
 			break;
 		case "model-connections.lookup":
 			shape(command, ["op", "original"]);
-			decodeModelConfigurationChange(command.original);
+			decodeModelConfigurationOriginal(command.original);
 			break;
 		case "model-defaults.write":
 			shape(command, ["op", "change"]);
@@ -1115,7 +1260,8 @@ export function decodeWebUiResult(value: unknown): WebUiResult {
 		case "model-configuration": {
 			shape(value, ["kind", "configuration"]);
 			const config = value.configuration;
-			shape(config, ["version", "source", "document", "protectedPaths", "load"]);
+			shape(config, ["version", "source", "document", "protectedPaths", "load"], ["credentials"]);
+			if (Object.hasOwn(config, "credentials")) credentialStatus(config.credentials);
 			if (
 				!text(config.version) ||
 				config.source !== "models.json" ||
@@ -1126,11 +1272,14 @@ export function decodeWebUiResult(value: unknown): WebUiResult {
 			)
 				throw new Error("Invalid configuration view");
 			decodeJson(config.document);
+			publicConfiguration([], config.document);
 			for (const path of config.protectedPaths) configurationPath(path);
 			break;
 		}
 		case "model-validation":
-			shape(value, ["kind", "valid", "validator"]);
+			shape(value, ["kind", "valid", "validator"], ["lookupProof"]);
+			if (Object.hasOwn(value, "lookupProof") && (!value.valid || !proof(value.lookupProof)))
+				throw new Error("Invalid credential validation");
 			if (typeof value.valid !== "boolean" || value.validator !== "pi-coding-agent-model-runtime")
 				throw new Error("Invalid configuration validation");
 			break;

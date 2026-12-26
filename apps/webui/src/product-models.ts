@@ -62,6 +62,8 @@ export interface ProductModelSource {
 	models(): Models;
 	/** Bootstrap-only access generation. A pending refresh or provider login/logout has no send permit. */
 	configuredInferenceRevision?(provider: string): string | undefined;
+	/** Excludes account logins while moving a custom route; absent or unverified metadata denies the move. */
+	holdUncredentialedRoutes?(ids: readonly string[]): Promise<(() => void) | undefined>;
 	captureInference?: ReturnType<typeof createInferenceAccess>["capture"];
 	refreshCatalog?: Models["refresh"];
 	defaults(): ProductModelDefaults;
@@ -360,6 +362,7 @@ export async function openProductModels(options: {
 	}
 	return Object.freeze({
 		configurationPath: sources.models,
+		holdUncredentialedRoutes: auth.holdUncredentialedRoutes,
 		models: () => {
 			ready();
 			return runtime ?? empty;

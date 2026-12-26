@@ -49,6 +49,7 @@ import type { ProductModelSource } from "./product-models.ts";
 import type { WebUiServices } from "./webui-services.ts";
 import { WebUiServiceRefusal } from "./service-refusal.ts";
 import {
+	ProtectedModelFieldError,
 	decodeWebUiRequest,
 	decodeWebUiResponse,
 	WEBUI_SERVICE_PATH,
@@ -1167,7 +1168,8 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 					let parsed;
 					try {
 						parsed = decodeWebUiRequest(raw);
-					} catch {
+					} catch (error) {
+						if (error instanceof ProtectedModelFieldError) throw new Refusal(403, "FORBIDDEN");
 						throw new Refusal(400, "INVALID_REQUEST");
 					}
 					if (parsed.binding.serverId !== serverId || parsed.binding.personId !== people.current(a).id)
@@ -1189,6 +1191,8 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 							}
 						}
 						guard(() => people.current(a));
+						if (parsed.command.op.startsWith("model-connections."))
+							guard(() => people.check(a, "extensions.install"));
 						if (
 							(parsed.command.op === "collaboration.read" || parsed.command.op === "collaboration.write") &&
 							people.mode().personal

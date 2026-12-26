@@ -236,6 +236,7 @@ export async function createWebUiServices(options: {
 								...(models
 									? [
 											"model-connections",
+											"model-connections.credentials",
 											"model-catalog",
 											"model-reference",
 											"provider-accounts",
@@ -259,12 +260,15 @@ export async function createWebUiServices(options: {
 					result = await history.content(actor, command.reference, command.content, command.range, signal);
 					break;
 				case "model-connections.read":
-					result = { kind: "model-configuration", configuration: await modelService().read(actor) };
+					result = {
+						kind: "model-configuration",
+						configuration: await modelService().read(actor, command.credentials),
+					};
 					break;
 				case "model-connections.validate":
 					result = {
 						kind: "model-validation",
-						valid: await modelService().validate(actor, command.change),
+						...(await modelService().validate(actor, command.change)),
 						validator: "pi-coding-agent-model-runtime",
 					};
 					break;
@@ -327,6 +331,7 @@ export async function createWebUiServices(options: {
 			}
 			try {
 				current(actor);
+				if (command.op.startsWith("model-connections.")) people.check(actor, "extensions.install");
 			} catch (error) {
 				if (
 					[
