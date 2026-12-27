@@ -942,3 +942,7 @@ Pakka 移除 `watchEvents` 消费，将 `subscribeCommits` 改为 `observeCommit
 - 在 [execution 路径适配](../packages/agent/src/internal/execution-paths.ts)固定现有批准的解释，供同一配置下尚未执行的工作及新调用共用。原调用仍由原生工具校验、排队、执行和恢复，已选目标失效时不换写入对象。驱动省略 `exists` 时可用编辑原本需要的 `fileInfo` 核对；显式拒绝和未知结果不可绕过。只读候选、普通写入、权限撤销、重开不重放及对照见[执行声明](state/execution-environment.md)及[任务](../openspec/changes/upgrade-durable-1-12-0/tasks.md)。
 - 原生嵌套 `subject` 的紧凑 JSON 超过 1,024 字符时会产生扩展报告，使已写入的 Conversation 失败。适配器在原生工具注册处限制展示；实际写入、原回执与未知效果的错误边界保留。模型配置关闭时，通过 `ModelRuntime.dispose()` 终止调用方的授权解析，等待原生凭据写回。合成轮换与关闭并发时，旧调用取消后仍能完成已开始的轮换，已退场实例拒绝下一次授权查询。
 - 验证所用 Durable、Pi AI 与上游 tag、锁及归档身份沿用条目 20–21。后续若采用新版路径解释，须区分新批准和旧任务。变更嵌套摘要限制或凭据写入语义时重验对应降级和关闭场景。
+
+## 条目 DURABLE-2026-12-28-23：Pi 1.12 独立安装与恢复验证（verified within scope）
+
+- 条目 20–22 的候选 `169f059d28b2ade9ec340f9d9a55e16280e488d6` 在独立安装下复核原文件目标与执行次数，7 组均与 1.10 对照一致。仓外消费者、维护升级与回退、全量回归结论及格式限制见[配对验证](verification/DURABLE-1.12.0.md)。范围限于合成数据与受控环境。
