@@ -935,3 +935,10 @@ Pakka 移除 `watchEvents` 消费，将 `subscribeCommits` 改为 `observeCommit
 - 新增的 `ConversationAbortResult.withdrawn` 只列本次撤回的排队输入，Pakka 沿用逐项回执核对。使用新上游的工具钩子、取消、压缩和 run-end 测试；Reader 在每个快照中选择 schema 2/3 地址，保留 SQLite 原始分叉字节。对应上游若原生提供等价的拒绝事务、最终 payload 检查、只读快照及有界档案，按各项同一组公开安装回归逐一退出下游补丁。
 - 选择 `file:packages/agent/vendor/earendil-works-pi-durable-1.12.0-pakka.1.tgz`，SHA-256 `76199a9732208c7931ac09b52982650b4d18d51d645e02e8530164437c153577`，integrity `sha512-ilM/SeSW2NuQ2Md/ut96C8gYQJGZsZAsTbcBi3EGQYMRX/o/XeHcTsIKcyWTKrEMONIg8KYNk3xh4ETYioK9ag==`。Pi AI `https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.12.0.tgz`，integrity 同条目 20。上版归档保留在条目 20 所列 Pakka 基线。见[固定身份](../patches/pi-durable/1.12.0-pakka.1/artifact.json)和[主锁](../package-lock.json)。
 - 两次独立 `build:durable-patch` 归档逐字节一致，各通过 21 文件 577 项源码回归及 3 文件 12 项安装消费者和声明。另查原生输入撤回 13 项。隔离旧版 writer 在一次工具外部效果和一条队列输入后中断：原版重开与新版重开均保留原标识，HTTP/工具次数从 3/1 到 5/1，第二次重开仍为 5/1；发送后断线的另一项保持 unknown。脚本与完整适用范围见[任务](../openspec/changes/upgrade-durable-1-12-0/tasks.md)。
+
+## 条目 DURABLE-2026-12-28-22：保留原文件授权、嵌套效果与已开始的凭据写入（adapted）
+
+- 关联条目 21。核对 Pakka `be71c089279a0e78249a7b1e292897df1fcc62bb` 与 `c0c7a596` 的实际 writer。1.10 与 1.12 的工具任务均为版本 5，原执行配置身份相同。原版进程发布工具待执行记录即中断，对原库的独立副本经公开 Storage 查证 `call`，再由两版分别重开并明确推进。初版会把 `@memo.md` 的编辑和写入、含特殊空格的编辑指向另一文件；原目标缺失时还会写入重音分解或弯撇号的候选文件。已落 `execute` 意图且效果完成的 unsafe 操作和普通路径为对照。
+- 在 [execution 路径适配](../packages/agent/src/internal/execution-paths.ts)固定现有批准的解释，供同一配置下尚未执行的工作及新调用共用。原调用仍由原生工具校验、排队、执行和恢复，已选目标失效时不换写入对象。驱动省略 `exists` 时可用编辑原本需要的 `fileInfo` 核对；显式拒绝和未知结果不可绕过。只读候选、普通写入、权限撤销、重开不重放及对照见[执行声明](state/execution-environment.md)及[任务](../openspec/changes/upgrade-durable-1-12-0/tasks.md)。
+- 原生嵌套 `subject` 的紧凑 JSON 超过 1,024 字符时会产生扩展报告，使已写入的 Conversation 失败。适配器在原生工具注册处限制展示；实际写入、原回执与未知效果的错误边界保留。模型配置关闭时，通过 `ModelRuntime.dispose()` 终止调用方的授权解析，等待原生凭据写回。合成轮换与关闭并发时，旧调用取消后仍能完成已开始的轮换，已退场实例拒绝下一次授权查询。
+- 验证所用 Durable、Pi AI 与上游 tag、锁及归档身份沿用条目 20–21。后续若采用新版路径解释，须区分新批准和旧任务。变更嵌套摘要限制或凭据写入语义时重验对应降级和关闭场景。

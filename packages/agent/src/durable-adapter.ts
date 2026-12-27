@@ -214,6 +214,7 @@ import type {
 	ConversationHistoryPage,
 } from "./types.ts";
 
+import { fileSubject, nativeFileAccess, nativeToolInput } from "./internal/execution-paths.ts";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import {
 	FileError,
@@ -236,6 +237,7 @@ import type {
 	ExecutionEnvironment,
 	ExecutionTarget,
 	LocalExecutionOptions,
+	NativeExecutionTool,
 } from "./execution-types.ts";
 import {
 	buildProfileApprovalDescriptor,
@@ -5749,6 +5751,7 @@ export class DurableAdapter {
 	async #invokeExecutionTool<T>(
 		api: ToolExecutionApi,
 		context: Parameters<ExecutionEnv["exec"]>[2],
+		nativeName: NativeExecutionTool | undefined,
 		work: (scope: ToolInvocationScope) => Promise<T>,
 	): Promise<T> {
 		const run = this.activeRunScope ?? this.#control.runScope();
@@ -5816,9 +5819,12 @@ export class DurableAdapter {
 				const env = await this.#execution();
 				admit();
 				if (!env) throw new Error("Execution environment is not configured");
-				return boundExecutionAccess(env.driver, check, admit, track, context.abortSignal, resources, () => {
+				const access = boundExecutionAccess(env.driver, check, admit, track, context.abortSignal, resources, () => {
 					taskEffect.mutated = true;
 				});
+				return nativeName === "edit" || nativeName === "read"
+					? nativeFileAccess(nativeName, access, env.driver.exists === undefined)
+					: access;
 			});
 			try {
 				return await currentTool.run(invocation, () => work(invocation));
@@ -5862,7 +5868,7 @@ export class DurableAdapter {
 			execute: async (args, api, context) => {
 				const adapter = routes.get(api.conversationId);
 				if (!adapter || adapter.#disposed) throw new Error("Conversation authority is not bound");
-				const result = await adapter.#invokeExecutionTool(api, context, (invocation) =>
+				const result = await adapter.#invokeExecutionTool(api, context, undefined, (invocation) =>
 					tool.execute(args as Record<string, unknown>, context.abortSignal, invocation),
 				);
 				const normalized = validateAndNormalizeToolResult(result, {
@@ -6006,9 +6012,10 @@ export class DurableAdapter {
 			const tool = factories[name]();
 			return defineTool<Schema>({
 				...tool,
+				...(name === "edit" || name === "write" ? { subject: fileSubject } : {}),
 				execute: async (args, api, context) => {
 					const adapter = resolveAdapter(api.conversationId);
-					return adapter.#invokeExecutionTool(api, context, async (invocation) => {
+					return adapter.#invokeExecutionTool(api, context, name, async (invocation) => {
 						const access = await executionFor(invocation);
 						const env = nativeExecutionEnvironment({
 							...access,
@@ -6016,7 +6023,8 @@ export class DurableAdapter {
 								throw new Error("Execution cleanup belongs to the host");
 							},
 						});
-						return tool.execute(args as never, { ...api, env }, context);
+						const input = nativeToolInput(name, args);
+						return tool.execute(input as never, { ...api, env }, context);
 					});
 				},
 			});

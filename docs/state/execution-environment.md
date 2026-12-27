@@ -8,6 +8,15 @@
 
 适配器通过 Durable 的公开 `HarnessOptions.env` 提供原生环境。`read`、`write`、`edit`、`bash`、`powershell` 按显式选择注册，和自定义工具使用同一 invocation 校验。配置错误与工具重名在建立 Session 存储前拒绝。配置了环境的 Conversation 在主模型请求前完成取得；取得失败用原生 block 结算已接纳输入，保持零 provider HTTP，缺失能力返回明确错误。
 
+## 原生文件工具的目标
+
+配置核对涵盖路径的解释方式。同一批准下，新调用和已接纳待执行的调用都沿用以下规则：
+
+- `read`、`edit`、`write` 去掉一个开头的 `@`，将 U+00A0、U+2000–U+200A、U+202F、U+205F、U+3000 视作普通空格，再由本次 invocation 绑定的驱动定位。例：`@memo.md` 指向 `memo.md`，`@@memo.md` 指向 `@memo.md`。
+- 只有 `read` 可以在已定位的绝对路径上按顺序查找截图时间空格、分解形式的重音、弯撇号及组合写法。仅明确不存在才继续查找。读到一个候选文件不授予修改它的权利。
+- 写入与编辑只对指定目标生效。原生编辑额外探测目标时，缺少 `exists` 的驱动可用本就要求的 `fileInfo` 核对同一对象。已实现方法的拒绝（含 `not_supported`）、缺文件或未知都停止该次编辑。自定义工具仍使用原始 `ExecutionAccess`。
+- Codemode 列出嵌套写入和编辑的目标时，完整 `{path}` 的紧凑 JSON 上限为 1,024 个 UTF-16 单元。超限显示 `{pathOmitted:true}`，保留原调用、效果与结果；实际效果未知仍按下方故障规则处理。
+
 ## 默认本地产品装配
 
 无参数 `pakka` 的产品 bootstrap 显式装配本地环境：`default` 提供 read/write/edit 与 Windows PowerShell 或 POSIX Bash，`read-only` 仅注册 read。SDK 省略 execution 时仍不启用环境，不把产品默认反向变成所有 SDK 宿主的隐式权限。环境按原生 Conversation 当前 cwd 和 incarnation 建立；更改配置仍使旧绑定失效。
