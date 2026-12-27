@@ -156,6 +156,18 @@ test(
 			assert.ok("result" in decoded && decoded.result.kind === "input-operation");
 			assert.equal(decoded.result.receipt?.id, receiptId);
 			assert.equal(decoded.result.receipt?.status, "done");
+			const inspect = {
+				...query,
+				requestId: "remote-inspect",
+				command: { op: "primary-work.read", target: m.ref, receiptId },
+			};
+			const detail = await request("/pakka-webui/services", inspect, cookie, csrf);
+			assert.equal(detail.status, 200);
+			const observed = decodeWebUiResponse(JSON.parse(detail.body), inspect.requestId);
+			assert.ok("result" in observed && observed.result.kind === "primary-work");
+			assert.equal(observed.result.inspection.status, "found");
+			assert.equal((await request("/pakka-webui/services", inspect, cookie, "wrong-csrf")).status, 403);
+			assert.equal(m.f.requests.length, 1);
 			assert.equal((await request("/pakka-webui/services", query, cookie, "wrong-csrf")).status, 403);
 			assert.equal(
 				(

@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 import { ConfigurationChangeRefusedError, ModelCatalogUnavailableError } from "@pakka/agent";
 import {
+	checkPrimaryWorkRead,
+	type PrimaryWorkRead,
+	type PrimaryWorkInspection,
 	decodeConversationConfigurationRequest,
 	decodeConversationConfigurationReceipt,
 	matchesConversationConfigurationReceipt,
@@ -25,6 +28,7 @@ export class PocketModelNotAllowedError extends Error {
 		this.name = "PocketModelNotAllowedError";
 	}
 }
+import { inspectPrimaryWork } from "./primary-work.ts";
 import { scopeContentReference, scopeConversationEntries } from "./pocket-history.ts";
 import type {
 	Runtime,
@@ -91,6 +95,12 @@ export interface PocketInput {
 	readonly requestId: string;
 	readonly text: string;
 	readonly mode: InputMode;
+}
+export class PocketWorkDenied extends Error {
+	constructor() {
+		super("Work observation denied");
+		this.name = "PocketWorkDenied";
+	}
 }
 export class PocketInputLookupUnsupported extends Error {
 	constructor() {
@@ -189,6 +199,8 @@ export interface PocketWorkspaceClient {
 	inputReceipt(ref: ConversationRef, input: PocketInput): Promise<PocketInputReceipt | null>;
 	/** Bounded original inputs from this Person only; old runtime bindings remain attached to their receipts. */
 	inputHistory(ref: ConversationRef, cursor?: string): Promise<PocketInputHistory>;
+	/** Observe the work of this Person's exact direct input without waking an execution host. */
+	primaryWork(query: PrimaryWorkRead, check?: () => void): Promise<PrimaryWorkInspection>;
 	receipt(id: string, sessionId?: string): Promise<PocketInputReceipt>;
 	wait(id: string, signal?: AbortSignal, sessionId?: string): Promise<PocketInputReceipt>;
 	withdraw(id: string, sessionId?: string): Promise<PocketInputReceipt>;
@@ -1238,6 +1250,51 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 					);
 					authorize();
 					return value === null ? null : receiptCheck(value);
+				},
+				primaryWork: async (
+					original: PrimaryWorkRead,
+					extra?: () => void,
+				): Promise<PrimaryWorkInspection> => {
+					const query = structuredClone(original);
+					checkPrimaryWorkRead(query);
+					const { target, receiptId, workId } = query;
+					const authorize = () => {
+						check("read", target);
+						extra?.();
+					};
+					authorize();
+					// Current membership and original delivery are distinct proofs. A profile change can
+					// replace the live binding; it cannot replace the target recorded on an input.
+					const snapshot = await catalog.snapshot();
+					authorize();
+					const row = snapshot.members.find(
+						(m) => m.data.kind === "pocket-workspace" && sameResource(m.ref, target),
+					);
+					if (!row) throw new PocketInputLookupUnsupported();
+					const input = await catalog.lookupReceipt(receiptId, authorize);
+					authorize();
+					if (
+						!input ||
+						input.id !== receiptId ||
+						input.source !== null ||
+						input.principal !== current().id ||
+						!sameRef(input.target, target)
+					)
+						throw new PocketWorkDenied();
+					if (!input.entryId) return frozen({ status: "unlinked" as const });
+					const work = await runtime.primaryWork(
+						row.ref,
+						{ receiptId, ...(workId ? { workId } : {}) },
+						authorize,
+					);
+					authorize();
+					if (!work) return frozen({ status: "unlinked" as const });
+					if (
+						(workId && work.workId !== workId) ||
+						!work.inputs.some((i) => i.receiptId === receiptId && i.entryId === input.entryId)
+					)
+						throw new PocketWorkDenied();
+					return frozen(inspectPrimaryWork(query, input.entryId, work));
 				},
 				inputHistory: async (ref: ConversationRef, cursor?: string) => {
 					const saved = structuredClone(ref),

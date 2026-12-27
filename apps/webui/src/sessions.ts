@@ -428,6 +428,14 @@ export async function createManagedSessions(options: {
 				// The existing Session owner performs this observation; lookup never reopens a writer.
 				inputReceipt: (ref, input) => clientFor(actor, ref).inputReceipt(ref, input),
 				inputHistory: (ref, cursor) => clientFor(actor, ref).inputHistory(ref, cursor),
+				primaryWork: async (query, check) => {
+					people.checkReadGrant(actor, query.target);
+					check?.();
+					const owner = entries.get(query.target.sessionId);
+					if (!owner?.published || owner.runtime.view().phase !== "ready")
+						return { status: "unavailable" as const };
+					return owner.workspace.bind(actor).primaryWork(query, check);
+				},
 				receipt: (nativeId, sessionId) => routeReceipt(actor, nativeId, "receipt", sessionId),
 				wait: (nativeId, signal, sessionId) => routeReceipt(actor, nativeId, "wait", sessionId, signal),
 				withdraw: (nativeId, sessionId) => routeReceipt(actor, nativeId, "withdraw", sessionId),

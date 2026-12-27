@@ -54,6 +54,7 @@ const kinds: { readonly [K in keyof WebUiResults]: WebUiResults[K]["kind"] } = {
 	"session-budget.write": "session-budget-receipt",
 	"session-budget.lookup": "session-budget-operation",
 	capabilities: "capabilities",
+	"primary-work.read": "primary-work",
 	"input.lookup": "input-operation",
 	"input.history": "input-history",
 	"resource.resolve": "resource",
@@ -224,6 +225,26 @@ function correlate(command: WebUiCommand, result: WebUiResult, personId: string 
 			result.sessionId === command.sessionId &&
 			(result.receipt === null ||
 				(personId !== null && matchesSessionBudgetReceipt(result.receipt, original, personId)))
+		);
+	}
+	if (command.op === "primary-work.read" && result.kind === "primary-work") {
+		const { target, receiptId, workId, cursor } = command;
+		const page = result.cursor;
+		return (
+			result.actorId === personId &&
+			result.receiptId === receiptId &&
+			target.key === result.target.key &&
+			target.sessionId === result.target.sessionId &&
+			target.conversationId === result.target.conversationId &&
+			target.incarnation === result.target.incarnation &&
+			target.profile === result.target.profile &&
+			(cursor === undefined
+				? page === undefined
+				: page?.workId === cursor.workId &&
+					page.revision === cursor.revision &&
+					page.beforeAttempt === cursor.beforeAttempt &&
+					page.beforeGroup === cursor.beforeGroup) &&
+			(workId === undefined || result.inspection.status !== "found" || result.inspection.workId === workId)
 		);
 	}
 	if (command.op === "input.history" && result.kind === "input-history") {
@@ -469,7 +490,8 @@ export function createWebUiServiceClient(
 				throw new Error("Service identity changed");
 			if ("error" in decoded)
 				throw new PocketRemoteError(decoded.error.code, decoded.error.outcome, requestId);
-			if (!response.ok || !correlate(command, decoded.result, personId))
+			if (encoded.command.op === "primary-work.read") controller.signal.throwIfAborted();
+			if (!response.ok || !correlate(encoded.command, decoded.result, personId))
 				throw new Error("Uncorrelated service result");
 			if (
 				command.op === "notification.lookup" &&

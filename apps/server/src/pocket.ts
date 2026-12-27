@@ -141,6 +141,7 @@ export {
 	createPocketWorkspace,
 	PocketMetadataConflict,
 	PocketInputLookupUnsupported,
+	PocketWorkDenied,
 	PocketConfigurationRefused,
 	PocketModelNotAllowedError,
 } from "./pocket-workspace.js";
