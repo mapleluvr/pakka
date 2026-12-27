@@ -921,3 +921,17 @@ Pakka 移除 `watchEvents` 消费，将 `subscribeCommits` 改为 `observeCommit
 ### 验证与接续
 
 两次独立复建各通过 17 文件 / 368 项原生回归、3 文件 / 12 项安装消费者回归，归档逐字节一致。Pakka 集成范围、原始失败、复验和证据身份见[验证记录](verification/DURABLE-1.10.0.md)。SDK 或锁、payload 检查、历史投影、索引与文档版本、writer 迁移或恢复事务变化时重跑对应安装与跨版本路径，并追加记录。
+
+## 条目 DURABLE-2026-12-28-20：Pi 1.12 上游变更（detected）
+
+- 关联条目 19。Pakka 基线 `c0c7a596c0dfc999a7c8de016d496fca2710da61`，Node 24.15.0 / npm 11.12.1。已安装 Durable 1.10.0-pakka.1 和 Pi AI 1.10.0，锁中 resolved 与 integrity 同条目 19，原 vendor SHA-256 `08afded712be29dcdb27f4377cc9a1988c059789e3ac0029d448800364c9f7f2`。
+- 目标 `v1.12.0` / `145f6b3a1f9239e82e587ad60a17290227ae1b55`；npm `@earendil-works/pi-durable@1.12.0` 上游 integrity `sha512-WMCKXDROU+RbGkhF1MNXImY31ZvoLAEfjuBEAk4O2tOkWI83y7CwlJI/I3UA2qpYfVeRNo5a9LmzLQEnTfhJPw==`，`@earendil-works/pi-ai@1.12.0` 为 `sha512-JaQvaX24cTrreTFmMI9MvU2ISXCHlUe+S5NYRLhdjXkwpUEwUF8JWhNig3bqcZmQqWVj5Mvx+hMqkeWL28zSMw==`。
+- `src/harness/generation.ts` 的上游 run 终结已是 `await endRun(tx, live, conversationId, runtime.taskId, end)`，原拒绝补丁调用 `endRun(tx, live, runtime.taskId, ...)`。新 `GenerationHooks.onRunEnd` 可观察已提交的终态；`Conversation.abort` 返回本次撤回的输入。必须重验原生拒绝、已投递与队列回执、观察及重开，旧版结论不能直接转用。
+
+## 条目 DURABLE-2026-12-28-21：Pi 1.12 事务内拒绝与原库核对（patched）
+
+- 关联条目 20。上游 npm 1.12.0 在本地受控 HTTP 中把原 `{ block }` 当作缺失消息，回执为 `faulted`；带 `check` 的撤权用例仍然作答。缺少字节档案与只读 Reader。普通 hook 异常后继续发送的对照仍成立。只改 adapter 无法在原生事务中结算已放入本轮的输入或提供同快照索引。
+- `packages/durable/src/harness/generation.ts` 中原补丁调用 `endRun(tx, live, runtime.taskId, { status: "unanswered", reason: "blocked", detail: reason })`。现在在同一 `runtime.commit` 中调用 `await endRun(tx, live, runtime.conversationId, runtime.taskId, …)`，再返回 `completed` 及 `{ blocked: reason }`。原生 `onRunEnd` 收到一次拒绝通知和后续独立作答的通知。SQLite 重开保留拒绝回执和终态任务，旧通知不补发。撤权在 payload 回调中生效时为 0 次 HTTP；拒绝输入按原键重查仍为 0，下一次获准输入后为 1。
+- 新增的 `ConversationAbortResult.withdrawn` 只列本次撤回的排队输入，Pakka 沿用逐项回执核对。使用新上游的工具钩子、取消、压缩和 run-end 测试；Reader 在每个快照中选择 schema 2/3 地址，保留 SQLite 原始分叉字节。对应上游若原生提供等价的拒绝事务、最终 payload 检查、只读快照及有界档案，按各项同一组公开安装回归逐一退出下游补丁。
+- 选择 `file:packages/agent/vendor/earendil-works-pi-durable-1.12.0-pakka.1.tgz`，SHA-256 `76199a9732208c7931ac09b52982650b4d18d51d645e02e8530164437c153577`，integrity `sha512-ilM/SeSW2NuQ2Md/ut96C8gYQJGZsZAsTbcBi3EGQYMRX/o/XeHcTsIKcyWTKrEMONIg8KYNk3xh4ETYioK9ag==`。Pi AI `https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.12.0.tgz`，integrity 同条目 20。上版归档保留在条目 20 所列 Pakka 基线。见[固定身份](../patches/pi-durable/1.12.0-pakka.1/artifact.json)和[主锁](../package-lock.json)。
+- 两次独立 `build:durable-patch` 归档逐字节一致，各通过 21 文件 577 项源码回归及 3 文件 12 项安装消费者和声明。另查原生输入撤回 13 项。隔离旧版 writer 在一次工具外部效果和一条队列输入后中断：原版重开与新版重开均保留原标识，HTTP/工具次数从 3/1 到 5/1，第二次重开仍为 5/1；发送后断线的另一项保持 unknown。脚本与完整适用范围见[任务](../openspec/changes/upgrade-durable-1-12-0/tasks.md)。

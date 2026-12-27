@@ -47,6 +47,9 @@ run(
 		revision,
 		"packages/durable",
 		"tsconfig.base.json",
+		...(baseline.sharedVitestSetup
+			? ["vitest.base.ts", "vitest.shared-setup.ts", "vitest.support-hooks.ts"]
+			: []),
 		...(baseline.sqliteTestHelper ? ["packages/chord/test/sqlite/helpers.ts"] : []),
 		...(baseline.sqliteCompanion ? ["packages/chord", "LICENSE"] : []),
 	],
