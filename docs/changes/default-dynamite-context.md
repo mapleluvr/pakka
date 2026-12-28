@@ -6,6 +6,8 @@
 
 2026-12-23：对话内常驻入口遮挡输入区操作。更新 [Dynamite 固定包](../../product/extensions.json)，由插件提供可移动入口及插件页的「如何使用」说明，保留原 Conversation 的检查器、服务与策略。
 
+2026-12-28：宿主先合入本人输入工作核对与 Pi 1.12。扩展按宿主提交 `50807d248986ab215198a4b60f88fcfc85f4182c` 的七包验配；产品再选定来自 Dynamite `c44b8319fbd554f2ff91731c1f1eb103dfa9b6db` 的 [0.5.0 归档](../../product/extensions.json)。两次 WebUI 宿主分发按内嵌扩展区分，独立前端和 UI SDK 保持原选择。见[验配与恢复](../../product/README.md#宿主与扩展互相验配)。
+
 - 完整记录：[change](../../openspec/changes/adopt-default-dynamite-context/)、[proposal](../../openspec/changes/adopt-default-dynamite-context/proposal.md)、[design](../../openspec/changes/adopt-default-dynamite-context/design.md)、[tasks](../../openspec/changes/adopt-default-dynamite-context/tasks.md)。
 - 全部 delta：[default-product-context](../../openspec/changes/adopt-default-dynamite-context/specs/default-product-context/spec.md)。该 capability 尚无已归档主 spec。
 - 相关主规范：[dynamite-persistence](../../openspec/specs/dynamite-persistence/spec.md)、[conversation-runtime](../../openspec/specs/conversation-runtime/spec.md)、[optional-dynamite-product](../../openspec/changes/archive/2026-12-01-retire-downstream-specs/specs/optional-dynamite-product/spec.md)。旧 headless 可选贡献的固定支持范围没有由本 change 扩大。
