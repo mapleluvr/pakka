@@ -19,9 +19,9 @@ Pakka 维护版本固定的 Pi Durable 源补丁与可安装归档。补丁为 g
 
 block 或 check 拒绝通过同一事务结算本 run 已 placement 的输入：submission 为 `unanswered`、`reason: "blocked"`、`detail` 为拒绝理由，generation 以 `{ blocked: reason }` 完成。已接纳输入的提交保留，Conversation 可继续接收下一次获准工作，队列继续按原生 inbox/boundary 工作；拒绝由输入结算与 generation 终态表达，原生 `runFailure` 保留供观察和重开读取。
 
-checks 具有请求/attempt 作用域，保存在执行中的回调链。恢复执行重新解析并运行 hooks，取得当时有效的检查；之前已提交的 partial 按原生恢复协议转换。落盘的 blocked settlement 与终结 generation 在 SQLite 重开后仍可读取。
+checks 具有请求/attempt 作用域，保存在执行中的回调链。恢复执行重新解析并运行 hooks，取得当时有效的检查；之前已提交的 partial 按原生恢复协议转换。拒绝时在提交内等待原生 run 结算，保留对应 Conversation 与 task 身份。发布该提交的进程通过 `onRunEnd` 通知观察者；重开读取已保存的输入、`runFailure` 和 generation 终态，不依赖旧进程的通知。
 
-普通扩展异常沿 Durable 的 report-and-skip 路径处理；策略拒绝由 block 或 check 表达。取消及独立的模型/存储异常沿各自契约处理。[Runtime](runtime.md)维护 Host、authority 与 unknown 的跨模块关系。
+普通扩展异常沿 Durable 的 report-and-skip 路径处理；策略拒绝由 block 或 check 表达。原生 abort 的 `withdrawn` 只描述本次撤回的排队输入，已开始的请求和工具仍按原回执核对。取消及独立的模型/存储异常沿各自契约处理。[Runtime](runtime.md)维护 Host、authority 与 unknown 的跨模块关系。
 
 主模型由可信宿主提供的 Pi Models／目录选择 provider、模型与真实能力；显式旧配置保留原 OpenAI-completions 接缝。原生自动重试和自动压缩处于关闭状态，受控上下文策略由 [Runtime](runtime.md)及所属策略管理。辅助 inference 使用各自的 allowlist、预算及 pre-payload source guard。固定版 `pi-ai` 的 provider transport retry 位于 `onPayload` 回调之外；仅在每次实际 HTTP 重发前均重验当前授权、取消信号、尚未产生不可逆输出并取得独立预算预留的传输组合中才允许启用受控有界瞬态流式重试，无法提供逐次重发门禁的 provider 组合维持零重试，且原生 generation retry 与自动压缩继续保持关闭。
 
@@ -76,4 +76,4 @@ node scripts/verify-durable-patch.mjs
 
 Pakka 的[Durable 集成回归](../../packages/agent/test/durable-integration.test.ts)使用真实 Pi 与本地确定性 HTTP provider，观察生产接入的接纳回执、generation、请求和持久化结果。[工具回归](../../packages/agent/test/durable-patch-tooling.test.ts)检查版本选择与身份拒绝。
 
-检查的选用和结论范围见[验证方法](../development/VERIFICATION.md)。本页维护当前产物、行为和输入输出；形成与调整见[1.10 配对](../changes/durable-1-10-0.md)、[1.7 升级](../changes/durable-1-7-0.md)、[补丁形成](../changes/durable-1-4-0-and-verification.md)及[独立 WebUI 接缝](../changes/independent-webui.md)，兼容性变化及构建/回归所得追加到[兼容性账本](../PI-DURABLE-COMPATIBILITY.md)。
+检查的选用和结论范围见[验证方法](../development/VERIFICATION.md)。本页维护当前产物、行为和输入输出；形成与调整见[1.12 配对](../changes/durable-1-12-0.md)、[1.10 配对](../changes/durable-1-10-0.md)、[1.7 升级](../changes/durable-1-7-0.md)、[补丁形成](../changes/durable-1-4-0-and-verification.md)及[独立 WebUI 接缝](../changes/independent-webui.md)，兼容性变化及构建/回归所得追加到[兼容性账本](../PI-DURABLE-COMPATIBILITY.md)。

@@ -277,6 +277,15 @@ test("Product model authentication: native OAuth prompts and notifications retai
 	const { f, agentDir } = await isolated();
 	let source: Awaited<ReturnType<typeof openProductModels>> | undefined;
 	const scope = new AbortController();
+	const expires = Date.now() + 3_600_000;
+	let started!: () => void,
+		release!: () => void;
+	const refreshing = new Promise<void>((resolve) => {
+		started = resolve;
+	});
+	const rotated = new Promise<void>((resolve) => {
+		release = resolve;
+	});
 	try {
 		source = await openProductModels({ agentDir, cwd: f.cwd });
 		const native = source.models();
@@ -301,12 +310,14 @@ test("Product model authentication: native OAuth prompts and notifications retai
 								type: "oauth",
 								access: "local-access-secret",
 								refresh: "local-refresh-secret",
-								expires: 4102444800000,
+								expires,
 								accountId: "local-account",
 							};
 						},
 						async refresh(credential) {
-							return credential;
+							started();
+							await rotated;
+							return { ...credential, refresh: "local-rotated", expires: expires + 7_200_000 };
 						},
 						async toAuth(credential) {
 							return { apiKey: credential.access };
@@ -331,7 +342,7 @@ test("Product model authentication: native OAuth prompts and notifications retai
 				type: "oauth",
 				access: "local-access-secret",
 				refresh: "local-refresh-secret",
-				expires: 4102444800000,
+				expires,
 				accountId: "local-account",
 			},
 		});
@@ -340,8 +351,23 @@ test("Product model authentication: native OAuth prompts and notifications retai
 			/local-access-secret|local-refresh-secret|synthetic-confirmation-code/,
 		);
 		assert.doesNotMatch(JSON.stringify(control.status()), /local-only|example.invalid/);
+
+		// The old caller stops, but a rotation already started must reach the file before close returns.
+		const result = native.getAuth("local-oauth", { minOAuthValidityMs: 7_200_000 }).then(
+			() => "granted",
+			(error: Error) => error.name,
+		);
+		assert.equal(await Promise.race([refreshing.then(() => "refreshing"), result]), "refreshing");
+		const closing = [source.close(), source.close()];
+		assert.equal(await Promise.race([result, ...closing.map((p) => p.then(() => "closed"))]), "AbortError");
+		release();
+		await Promise.all(closing);
+		const saved = JSON.parse(await readFile(join(agentDir, "auth.json"), "utf8"));
+		assert.equal(saved["local-oauth"].refresh, "local-rotated");
+		await assert.rejects(native.getAuth("local-oauth"), { name: "AbortError" });
 		assert.equal(f.requests.length, 0);
 	} finally {
+		release();
 		scope.abort();
 		await source?.close();
 		await f.close();

@@ -156,6 +156,7 @@ export async function openProductModels(options: {
 	let revision = randomUUID();
 	const access = createInferenceAccess();
 	let closed = false;
+	let closing: Promise<void> | undefined;
 	let pending = Promise.resolve();
 	let initialized = false;
 	let initializing: Promise<void> | undefined;
@@ -447,15 +448,24 @@ export async function openProductModels(options: {
 				},
 			});
 		},
-		close: async () => {
-			if (closed) return;
+		close: () => {
+			if (closing) return closing;
 			closed = true;
+			// Publish the shutdown barrier before abort listeners can re-enter close().
+			closing = Promise.resolve().then(async () => {
+				await auth.close();
+				await initializing?.catch(() => {});
+				await pending;
+				try {
+					// Initialization may have published the runtime while close was waiting.
+					await runtime?.dispose();
+				} finally {
+					await settings?.flush();
+					await rm(snapshot, { force: true });
+				}
+			});
 			lifetime.abort();
-			await auth.close();
-			await initializing?.catch(() => {});
-			await pending;
-			await settings?.flush();
-			await rm(snapshot, { force: true });
+			return closing;
 		},
 	});
 }
