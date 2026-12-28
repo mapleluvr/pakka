@@ -1178,6 +1178,7 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 						dispatched = true;
 						const result = await options.webuiServices.execute(a, parsed.command, controller.signal);
 						if (
+							result.kind === "primary-work" ||
 							result.kind === "notebook-page" ||
 							result.kind === "notebook-note" ||
 							result.kind === "notebook-receipt" ||
@@ -1185,7 +1186,9 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 						) {
 							try {
 								const target = "original" in result ? result.original.target : result.target;
-								people.check(a, "read", people.resourceId(target));
+								if (result.kind === "primary-work" && result.inspection.status === "unavailable")
+									people.checkReadGrant(a, target);
+								else people.check(a, "read", people.resourceId(target));
 							} catch {
 								throw new WebUiServiceRefusal(result.kind === "notebook-receipt" ? "UNKNOWN" : "FORBIDDEN");
 							}

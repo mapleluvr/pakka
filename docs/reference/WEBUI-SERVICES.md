@@ -45,6 +45,7 @@ Node 的 `publicOrigin`、trusted proxy 和 TLS 约束保持原实现：带 forw
 | `capabilities`                      | 服务组合与实际 features                                       |
 | `input.lookup`                      | 完整原 target/text/mode/requestId 的只读输入回执查询          |
 | `input.history`                     | 当前 Person 对当前 Conversation 的有限已接纳输入              |
+| `primary-work.read`                 | 由本人原始直接输入回执定位工作，按版本查看尝试和工具组       |
 | `conversation-configuration.read`   | 当前配置、允许的 preset 与来源配置/恢复能力                   |
 | `conversation-configuration.write`  | 模型/Thinking/目录/preset 的原生事务配置回执                  |
 | `conversation-configuration.lookup` | 完整原请求相关的历史配置回执，当前值另行读取                  |
@@ -91,6 +92,35 @@ Conversation 数量、主要推理尝试和辅助推理尝试是三个独立的 
 目录支持固定 revision、provider/type/query、offset/limit。认证 configured 只表示 Provider 配置；不证明模型使用权限、远端可达或 tool calling 等能力。刷新失败保留已有目录并返回 unavailable，不把列表改成已验证模型。
 
 目录的嵌套 parameters 与配置快照经过同一公开脱敏投影，包括 compat 中受保护的 headers。原生 ModelRuntime 会保留部分未知兼容字段；类型标签或 native validation 不能代替公开数据的脱敏，目录 revision 也只由已投影的公共内容形成。
+
+### 从本人输入查看工作
+
+先检查 `capabilities.features` 是否含 `primary-work.read`。没有声明时仍可查已有的输入回执和获准历史。已有能力时，从 `input.history` 选取本人一条直接输入；丢回执先用 `input.lookup` 查回。使用回执带的原始 `target` 和 `id`（投递回执标识），不传输入正文或 `requestId`。
+
+```ts
+const query = { op: "primary-work.read", target: receipt.target, receiptId: receipt.id } as const;
+const { inspection } = await services.request(query);
+if (inspection.status === "found" && inspection.nextCursor) {
+    const { workId, nextCursor: cursor } = inspection;
+    const older = await services.request({ ...query, workId, cursor });
+    // 只合并同一工作、同一版本的相邻页。刷新时保留 workId，去掉 cursor。
+}
+```
+
+Session owner 当场核对当前读权限、原直接投递的 Person、完整目标与同一持久成员。换模型后可按原回执核对；重新登录后须核实同一人和资源。可选 `workId` 与回执求交。不会以同名、相邻内容、另一个 Session 的相同编号或最新工作补位。查询、刷新和翻页均不重放提交、执行工具、触发推理或打开新的执行宿主。
+
+| 观察 | 对应的证据与下一步 |
+| --- | --- |
+| `found` | 本人输入在该工作的原位置、工作版本、尝试、工具组与 Runtime 资格。主工作可合入多人的输入，详情只给所选输入的 `entryId`，其他人的投递身份与正文留在各自权限边界内。 |
+| `stale` | 游标与当前证据版本或页界不符。丢弃旧页，按原回执和工作重新取尾页。 |
+| `unlinked` | 已确认本人投递，未查到对应工作。可能仍在排队、旧记录缺少登记或指定工作不匹配。保留回执；有新进展时再核对。 |
+| `unavailable` | 有读授权、当前 owner 未就绪；没有确认回执或工作的存在。可按 [资源原身份](#5-原资源与生命周期边界) 检查获准存档，待 owner 恢复后再核。 |
+| `UNSUPPORTED` / 连接失败 | 前者表示来源不支持；后者保留未核状态，连接恢复后重新协商能力。 |
+| `FORBIDDEN` / `UNAUTHORIZED` | 非本人直接回执、原目标不符、无读权或登录失效等均不披露详情。清空受限详情并废弃在途结果；只撤销写权后，同一人重新认证且仍可读时可继续核对。 |
+
+`attempts` 与 `toolGroups` 各自在工作内从 1 编号，每页各至多 16 项，从尾向前取，页内正序。总数来自当版登记，短的一列耗尽后可为空。`retryOf` 指向原尝试，可能在前页。`preparing`、`possible-send` 和 `unknown` 保留未决；尝试次数包括本地拒绝，不能据此统计发送次数。`inputTokens` 是准备时的输入计量，`outputTokens` 是输出额度，`providerInputTokens` 是可归因拒绝提供的输入量；缺测为 null。此口不提供实际计费、HTTP 状态或部分流覆盖。
+
+工具组 `entryId` 指向调用条目，`resultCount` 与 `complete` 只说明已登记的回执和配对情况。查看原位置仍按历史可读范围核对。工作资格 `eligibility` 只描述当前 Runtime 条件；即使观察到 `continue` 或 `cut`，查看者也没有由此获得执行权。保留未作答的原工作，后续输入的答复只属于对应工作。
 
 ## 4. 原生配置保存与默认值
 

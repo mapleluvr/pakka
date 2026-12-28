@@ -2,6 +2,7 @@ import { POCKET_VERSION } from "@pakka/protocol/pocket";
 import type { Runtime } from "@pakka/agent";
 import {
 	PocketInputLookupUnsupported,
+	PocketWorkDenied,
 	type PocketAuthority,
 	type PocketPeople,
 	type PocketWorkspace,
@@ -176,13 +177,17 @@ export async function createWebUiServices(options: {
 						command,
 					);
 					break;
+				case "primary-work.read":
 				case "input.history":
 				case "input.lookup": {
 					const target = command.op === "input.lookup" ? command.original.target : command.target;
 					const authorize = () => {
 						signal?.throwIfAborted();
 						try {
-							people.check(actor, "read", people.resourceId(target));
+							// A granted but unloaded Session can only report unavailability. The owner
+							// requires live membership as well before returning any work evidence.
+							if (command.op === "primary-work.read") people.checkReadGrant(actor, target);
+							else people.check(actor, "read", people.resourceId(target));
 						} catch {
 							throw new WebUiServiceRefusal("FORBIDDEN");
 						}
@@ -190,7 +195,17 @@ export async function createWebUiServices(options: {
 					authorize();
 					try {
 						const client = options.workspace.bind(actor);
-						if (command.op === "input.lookup") {
+						if (command.op === "primary-work.read") {
+							const inspection = await client.primaryWork(command, authorize);
+							result = {
+								kind: "primary-work",
+								target,
+								actorId: people.current(actor).id,
+								receiptId: command.receiptId,
+								...(command.cursor ? { cursor: command.cursor } : {}),
+								inspection,
+							};
+						} else if (command.op === "input.lookup") {
 							const input = command.original.input;
 							const receipt = await client.inputReceipt(target, input);
 							result = { kind: "input-operation", target, requestId: input.requestId, receipt };
@@ -204,6 +219,7 @@ export async function createWebUiServices(options: {
 						authorize();
 					} catch (error) {
 						authorize();
+						if (error instanceof PocketWorkDenied) throw new WebUiServiceRefusal("FORBIDDEN");
 						if (error instanceof PocketInputLookupUnsupported) throw new WebUiServiceRefusal("UNSUPPORTED");
 						throw error;
 					}
@@ -229,6 +245,7 @@ export async function createWebUiServices(options: {
 								"session-budget",
 								"input.lookup",
 								"input.history",
+								"primary-work.read",
 								"resource.resolve",
 								"resource.history",
 								"resource.content",

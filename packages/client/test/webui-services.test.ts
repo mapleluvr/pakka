@@ -7,6 +7,106 @@ import { createWebUiServiceClient } from "../src/webui.ts";
 import { PocketRemoteError } from "../src/pocket.ts";
 import { WEBUI_SERVICE_API, decodeWebUiRequest } from "@pakka/protocol/webui";
 
+test("Work inspection: check the original person, receipt, target, pinned work and exact page", async () => {
+	const target = {
+		key: "work",
+		sessionId: "session",
+		conversationId: "1",
+		incarnation: "original",
+		profile: "default",
+	};
+	const cursor = { workId: "work-1", revision: "r1", beforeAttempt: 1, beforeGroup: 0 };
+	const query = {
+		op: "primary-work.read" as const,
+		target,
+		receiptId: "receipt",
+		workId: cursor.workId,
+		cursor,
+	};
+	const attempt = {
+		position: 1,
+		attemptId: "a",
+		retryOf: null,
+		status: "unknown",
+		reason: "transport",
+		inputTokens: null,
+		outputTokens: null,
+		providerInputTokens: null,
+	};
+	const inspection = {
+		status: "found",
+		workId: cursor.workId,
+		revision: cursor.revision,
+		entryId: "1",
+		unresolved: true,
+		eligibility: { status: "denied", reason: "unresolved" },
+		attemptCount: 17,
+		groupCount: 0,
+		attempts: [attempt],
+		toolGroups: [],
+	};
+	const result = {
+		kind: "primary-work",
+		target,
+		actorId: "person",
+		receiptId: query.receiptId,
+		cursor,
+		inspection,
+	};
+	let response: unknown = result;
+	let calls = 0;
+	const client = createWebUiServiceClient({
+		endpoint: "http://127.0.0.1/pakka-webui/services",
+		personId: () => "person",
+		serverId: () => "server",
+		fetch: async (_url, init) => {
+			calls++;
+			const { requestId } = decodeWebUiRequest(JSON.parse(String(init?.body)));
+			return Response.json({ api: WEBUI_SERVICE_API, requestId, serverId: "server", result: response });
+		},
+	});
+	assert.deepEqual(await client.request(query), result);
+	for (const bad of [
+		{ actorId: "other" },
+		{ receiptId: "other" },
+		{ target: { ...target, incarnation: "current" } },
+		{ cursor: undefined },
+		{ cursor: { ...cursor, revision: "r2" }, inspection: { ...inspection, revision: "r2" } },
+		{ inspection: { ...inspection, workId: "work-2" } },
+		{ inspection: { ...inspection, inputs: [] } },
+		{ inspection: { ...inspection, attempts: [{ ...attempt, requestId: "secret" }] } },
+		{ inspection: { ...inspection, attempts: [{ ...attempt, status: "sent" }] } },
+		{ inspection: { ...inspection, attempts: [{ ...attempt, position: 2 }] } },
+		{ inspection: { ...inspection, attempts: Array(17).fill(attempt) } },
+		{ inspection: { ...inspection, nextCursor: cursor } },
+		{
+			inspection: { ...inspection, unresolved: false, eligibility: { status: "denied", reason: "settled" } },
+		},
+		{ inspection: { ...inspection, attemptCount: 1 } },
+		{ inspection: { ...inspection, eligibility: { status: "continue", reason: "local-refusal" } } },
+	]) {
+		response = { ...result, ...bad };
+		const before = calls;
+		await assert.rejects(client.request(query), { code: "UNKNOWN" });
+		assert.equal(calls, before + 1);
+	}
+	const before = calls;
+	for (const bad of [
+		{ receiptId: "" },
+		{ actorId: "other" },
+		{ workId: "other" },
+		{ cursor: { ...cursor, beforeGroup: -1 } },
+	]) {
+		await assert.rejects(client.request({ ...query, ...bad }));
+	}
+	assert.equal(calls, before);
+	response = result;
+	const controller = new AbortController();
+	const late = client.request(query, { signal: controller.signal });
+	controller.abort();
+	await assert.rejects(late, { code: "UNKNOWN" });
+});
+
 test("Provider credentials: old peers cannot silently accept a credential read or validation", async () => {
 	let calls = 0;
 	const client = createWebUiServiceClient({

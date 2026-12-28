@@ -25,6 +25,18 @@ export type {
 } from "./webui-model-reference.ts";
 export * from "./webui-presets.ts";
 import {
+	checkPrimaryWorkRead,
+	checkPrimaryWorkResult,
+	type PrimaryWorkRead,
+	type PrimaryWorkResult,
+} from "./webui-primary-work.ts";
+export {
+	checkPrimaryWorkRead,
+	matchesPrimaryWorkPage,
+	PRIMARY_WORK_PAGE_SIZE,
+} from "./webui-primary-work.ts";
+export type * from "./webui-primary-work.ts";
+import {
 	decodeProfileChange,
 	decodePresetChange,
 	checkPresetCatalog,
@@ -364,6 +376,7 @@ export type WebUiCommand =
 			readonly original: SessionBudgetChange;
 	  }
 	| { readonly op: "capabilities" }
+	| PrimaryWorkRead
 	| { readonly op: "input.lookup"; readonly original: OriginalConversationInput }
 	| { readonly op: "input.history"; readonly target: AgentRef; readonly cursor?: string }
 	| { readonly op: "resource.resolve"; readonly reference: ConversationReference }
@@ -475,6 +488,7 @@ export interface WebUiResults extends NotebookResults {
 		readonly receipt: SessionBudgetReceipt | null;
 	};
 	capabilities: { readonly kind: "capabilities"; readonly capabilities: WebUiCapabilities };
+	"primary-work.read": PrimaryWorkResult;
 	"input.lookup": {
 		readonly kind: "input-operation";
 		readonly target: AgentRef;
@@ -897,6 +911,9 @@ export function decodeWebUiCommand(command: unknown): WebUiCommand {
 			if (!identity(command.sessionId)) throw new Error("Invalid budget Session identity");
 			decodeSessionBudgetChange(command.op === "session-budget.write" ? command.change : command.original);
 			break;
+		case "primary-work.read":
+			checkPrimaryWorkRead(command);
+			break;
 		case "input.history":
 			shape(command, ["op", "target"], ["cursor"]);
 			decodeTarget(command.target);
@@ -1172,6 +1189,9 @@ export function decodeWebUiResult(value: unknown): WebUiResult {
 			if (!identity(value.sessionId)) throw new Error("Invalid budget Session identity");
 			if (value.kind === "session-budget-receipt" || value.receipt !== null)
 				decodeSessionBudgetReceipt(value.receipt);
+			break;
+		case "primary-work":
+			checkPrimaryWorkResult(value);
 			break;
 		case "input-history": {
 			shape(value, ["kind", "target", "page"]);
