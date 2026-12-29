@@ -33,10 +33,25 @@ export interface AcceptedFacet {
 	readonly source: ExtensionSource;
 	readonly hash: string;
 	readonly codeHash: string;
+	readonly moduleSource?: string;
+	readonly mod?: import("@pakka/protocol/extensions").ModContract;
+	readonly dependencies?: readonly string[];
+	/** Required providers observed at this publication. Optional providers never gate it. */
+	providers?: readonly { key: string; generation: string }[];
 	readonly assets: ReadonlyMap<string, ExtensionAsset>;
 	view: ExtensionRegistration;
 	actions: BackendModule["actions"];
 	loaded: boolean;
+}
+export function providersCurrent(entry: AcceptedFacet, entries: ReadonlyMap<string, AcceptedFacet>) {
+	return (
+		!entry.dependencies?.length ||
+		(entry.providers?.length === entry.dependencies.length &&
+			entry.providers.every(({ key, generation }) => {
+				const view = entries.get(key)?.view;
+				return view?.phase === "ready" && view.generation === generation;
+			}))
+	);
 }
 const mime: Readonly<Record<string, string>> = {
 	js: "text/javascript; charset=utf-8",
@@ -57,7 +72,11 @@ async function verifyRoot(root: string): Promise<VerifiedRoot> {
 	if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return refuse("INVALID_REQUEST");
 	return { root, realRoot, verifiedDirs: new Map() };
 }
-async function readVerifiedFile(verified: VerifiedRoot, path: string, maximum = 1048576): Promise<Uint8Array> {
+async function readVerifiedFile(
+	verified: VerifiedRoot,
+	path: string,
+	maximum = 1048576,
+): Promise<Uint8Array> {
 	if (!publicPath(path)) return refuse("INVALID_REQUEST");
 	const ensureDir = (relDir: string): Promise<void> => {
 		const cached = verified.verifiedDirs.get(relDir);
@@ -95,7 +114,7 @@ async function readVerifiedFile(verified: VerifiedRoot, path: string, maximum = 
 		return refuse("INVALID_REQUEST");
 	return body;
 }
-async function file(root: string, path: string, maximum = 1048576): Promise<Uint8Array> {
+export async function file(root: string, path: string, maximum = 1048576): Promise<Uint8Array> {
 	if (!publicPath(path)) return refuse("INVALID_REQUEST");
 	return readVerifiedFile(await verifyRoot(root), path, maximum);
 }
@@ -167,6 +186,7 @@ async function publicAssets(
 export async function prepareFacets(
 	input: ExtensionSource,
 	only?: ExtensionFacet,
+	locked = false,
 ): Promise<readonly AcceptedFacet[]> {
 	if (
 		!input ||
@@ -182,6 +202,15 @@ export async function prepareFacets(
 		);
 	} catch {
 		return refuse("INVALID_REQUEST");
+	}
+	if (!locked) {
+		// A descriptor may only enter through explicitly locked composition.
+		try {
+			await lstat(join(input.root, "mod.json"));
+			return refuse("UNSUPPORTED");
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		}
 	}
 	const manifest = decodeManifest(raw);
 	const approved = input.facets
@@ -218,7 +247,8 @@ export async function prepareFacets(
 			facet === "webui" || facet === "client" ? assets : new Map<string, ExtensionAsset>();
 		const path =
 			facet === "backend" ? manifest.facets.backend : facet === "agent" ? manifest.facets.agent : undefined;
-		const codeHash = path ? hash(await file(source.root, path)) : "";
+		const code = path ? await file(source.root, path) : undefined;
+		const codeHash = code ? hash(code) : "";
 		const digest = hash(
 			JSON.stringify([
 				manifest,
@@ -231,6 +261,9 @@ export async function prepareFacets(
 			source,
 			hash: digest,
 			codeHash,
+			...(locked && facet === "backend" && code
+				? { moduleSource: Buffer.from(code).toString("base64") }
+				: {}),
 			assets: selectedAssets,
 			actions: {},
 			loaded: false,
@@ -247,7 +280,9 @@ export async function activateBackend(entry: AcceptedFacet, check: () => void): 
 	if (hash(await file(entry.source.root, path)) !== entry.codeHash) return refuse("CONFLICT");
 	check();
 	const module = await import(
-		pathToFileURL(join(entry.source.root, path)).href + "?pakka=" + entry.view.generation
+		entry.moduleSource
+			? "data:text/javascript;base64," + entry.moduleSource + "#" + entry.view.generation
+			: pathToFileURL(join(entry.source.root, path)).href + "?pakka=" + entry.view.generation
 	);
 	check();
 	if (

@@ -1,4 +1,5 @@
 /** Inert, browser-safe public extension declarations. No server, Pi or provider imports. */
+export type * from "./mod.ts";
 export type ExtensionJson =
 	| null
 	| boolean
@@ -391,7 +392,12 @@ export function decodeManifest(value: unknown): ExtensionManifest {
 	if (uiV2 || value.metadata !== undefined) {
 		shape(value.metadata, ["description", "publisher", "source", "interaction", "capabilities"]);
 		for (const item of Object.values(value.metadata))
-			if (typeof item !== "string" || !item.trim() || item.length > 2048 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(item))
+			if (
+				typeof item !== "string" ||
+				!item.trim() ||
+				item.length > 2048 ||
+				/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(item)
+			)
 				throw new Error("Invalid extension metadata");
 	}
 	if (value.entries !== undefined || value.residents !== undefined) {
@@ -406,11 +412,18 @@ export function decodeManifest(value: unknown): ExtensionManifest {
 				if (!extensionId(row.id) || !title(row.title) || !["app", "conversation"].includes(String(row.scope)))
 					throw new Error("Invalid UI contribution");
 				if (name === "entries") {
-					if (!["conversation", "workbench", "settings"].includes(String(row.location)) ||
+					if (
+						!["conversation", "workbench", "settings"].includes(String(row.location)) ||
 						(row.location === "conversation") !== (row.scope === "conversation") ||
-						(typeof row.interface === "string") === (typeof row.export === "string"))
+						(typeof row.interface === "string") === (typeof row.export === "string")
+					)
 						throw new Error("Invalid UI entry target");
-					if (row.interface !== undefined && !value.interfaces.some((view) => isRecord(view) && view.id === row.interface && view.scope === row.scope))
+					if (
+						row.interface !== undefined &&
+						!value.interfaces.some(
+							(view) => isRecord(view) && view.id === row.interface && view.scope === row.scope,
+						)
+					)
 						throw new Error("Unknown UI entry interface");
 				}
 				if (row.export !== undefined && !key(row.export)) throw new Error("Invalid UI export");

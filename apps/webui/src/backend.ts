@@ -45,7 +45,23 @@ export interface ExtensionSettings {
 		scope?: "user" | "resource" | "global",
 	): Promise<ExtensionSetting>;
 }
+export interface ModSnapshot extends ExtensionSetting {
+	/** Stored format (or the chosen initial format), distinct from the optimistic version. */
+	readonly format: { readonly key: string; readonly version: number };
+	readonly pending: boolean;
+}
+export interface ModState {
+	get(): Promise<ModSnapshot>;
+	/** Prepare one replacement. Publication waits for valid action output and renewed authority. */
+	compareAndSet(
+		expectedVersion: number,
+		value: ExtensionJson,
+		options?: { readonly pending: boolean },
+	): Promise<ModSnapshot>;
+}
 export interface BackendContext {
+	/** Bound to the current Conversation only for a declared Mod action. */
+	readonly state: ModState;
 	readonly person: PocketPerson;
 	readonly target?: ConversationRef;
 	readonly requestId: string;
@@ -100,6 +116,7 @@ export interface ExtensionIngressRoute {
 }
 export interface ExtensionHost {
 	readonly extensionCount: number;
+	assembly?(): import("./mod-loader.ts").ModAssembly;
 	modpack(
 		actor: import("@pakka/server/pocket").PocketAuthority,
 	): readonly import("@pakka/protocol/gui").GuiModpackEntry[];
@@ -109,10 +126,18 @@ export interface ExtensionHost {
 		actor: import("@pakka/server/pocket").PocketAuthority,
 		target?: ConversationRef,
 	): readonly ExtensionRegistration[];
+	admission?(
+		actor: import("@pakka/server/pocket").PocketAuthority,
+		target: ConversationRef,
+		offers: readonly import("@pakka/protocol/extensions").ModOffer[],
+		serverId: string,
+		channel?: string,
+	): Promise<{ readonly report: import("@pakka/protocol/extensions").ModAdmission; readonly proof?: string }>;
 	call(
 		actor: import("@pakka/server/pocket").PocketAuthority,
 		input: ExtensionCall,
 		signal?: AbortSignal,
+		binding?: { readonly serverId: string; readonly proof?: string; readonly channel?: string },
 	): Promise<ExtensionOperation>;
 	operation(actor: import("@pakka/server/pocket").PocketAuthority, id: string): Promise<ExtensionOperation>;
 	/** Read original operation without re-entering a handler or accepting a caller-supplied actor. */

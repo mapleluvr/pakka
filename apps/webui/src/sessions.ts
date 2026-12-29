@@ -171,6 +171,7 @@ export async function createManagedSessions(options: {
 		readonly id: string;
 		readonly cwd: string;
 		readonly reopen: boolean;
+		readonly check?: () => void;
 		readonly cwdRoots?: readonly string[];
 	}) => Promise<Runtime>;
 	readonly workspaceFor: (runtime: Runtime) => PocketWorkspace;
@@ -228,7 +229,7 @@ export async function createManagedSessions(options: {
 		check();
 		let opened: Runtime | undefined;
 		try {
-			opened = await options.open({ id: row.id, cwd: row.cwd, ...row.bootstrap, reopen: true });
+			opened = await options.open({ id: row.id, cwd: row.cwd, ...row.bootstrap, reopen: true, check });
 			check();
 			if (!row.bootstrap) {
 				// The legacy opener verified the original provenance, profile and roots fingerprints.
@@ -600,7 +601,13 @@ export async function createManagedSessions(options: {
 				const reserved = registryData([...saved.rows, row]);
 				decodeSessionRegistrations(reserved, saved.version + 1); // Never persist a bootstrap the registry cannot reopen.
 				await store.compareAndSet(saved.version, reserved, admissionCheck);
-				const opened = await options.open({ id: row.id, cwd: row.cwd, ...row.bootstrap, reopen: false });
+				const opened = await options.open({
+					id: row.id,
+					cwd: row.cwd,
+					...row.bootstrap,
+					reopen: false,
+					check: () => checkCreate(actor),
+				});
 				try {
 					remember(row, opened);
 				} catch (error) {

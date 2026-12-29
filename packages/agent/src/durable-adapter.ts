@@ -1942,6 +1942,12 @@ function assertExitedWriter(pid: number): void {
 }
 /** Trusted local maintenance: reconcile one dead claim, never acquire model authority. */
 export async function recoverStorageWriter(options: WriterRecoveryOptions): Promise<WriterRecoveryReceipt> {
+	return releaseOriginalWriter(options);
+}
+async function releaseOriginalWriter(
+	options: WriterRecoveryOptions,
+	managed?: { original: string; check: () => void },
+): Promise<WriterRecoveryReceipt> {
 	const expected = options?.expectedClaim;
 	if (
 		typeof options?.storageDir !== "string" ||
@@ -1957,6 +1963,8 @@ export async function recoverStorageWriter(options: WriterRecoveryOptions): Prom
 	if (!statSync(storageDir).isDirectory() || !lstatSync(path).isFile() || lstatSync(path).isSymbolicLink())
 		throw new Error("Writer claim file identity mismatch");
 	const original = await readFile(path, "utf8");
+	if (managed && (original !== managed.original || lstatSync(path).nlink !== 1))
+		throw Error("Preserved writer changed");
 	let claim;
 	try {
 		claim = JSON.parse(original);
@@ -1993,6 +2001,10 @@ export async function recoverStorageWriter(options: WriterRecoveryOptions): Prom
 			lstatSync(path).isSymbolicLink()
 		)
 			throw new Error("Writer claim changed during maintenance; recovery refused");
+		if (managed) {
+			if (lstatSync(path).nlink !== 1) throw Error("Writer claim linked during maintenance");
+			managed.check();
+		}
 		await unlink(path);
 		return copy({
 			status: "released" as const,
@@ -2433,6 +2445,7 @@ async function openPersistentStorage(
 	storageDir: string,
 	reopening: boolean,
 	opened: (owner: OwnedSqlite) => void,
+	beforeWriter?: () => void,
 ): Promise<SqliteStorage> {
 	const file = join(storageDir, SQLITE_DESCRIPTION.file),
 		description = join(storageDir, "storage.json");
@@ -2441,6 +2454,7 @@ async function openPersistentStorage(
 	else if (reopening || existsSync(file) || existsSync(join(storageDir, "main.jsonl"))) {
 		throw new Error("Storage backend identity description is missing");
 	}
+	beforeWriter?.();
 	const handle = new DatabaseSync(toNamespacedPath(file), { timeout: 5000 }),
 		database = new NodeSqliteDatabase(handle);
 	let published = false;
@@ -3721,7 +3735,7 @@ function productStorageHeld(dataDir: string): boolean {
 		existsSync(join(dataDir, "pakka-restored-hold.json"))
 	);
 }
-async function claimWriter(storageDir: string, offline = false): Promise<() => Promise<void>> {
+async function claimWriter(storageDir: string, offline = false) {
 	const held = () =>
 		existsSync(join(storageDir, "pakka-maintenance.json")) ||
 		(!offline && [storageDir, dirname(storageDir), dirname(dirname(storageDir))].some(productStorageHeld));
@@ -3736,8 +3750,9 @@ async function claimWriter(storageDir: string, offline = false): Promise<() => P
 			throw new Error("Pakka storage writer is locked; no implicit stale-claim recovery");
 		throw error;
 	}
+	const published = JSON.stringify({ schema: "pakka.writer.v1", pid: process.pid, nonce }) + "\n";
 	try {
-		await descriptor.writeFile(JSON.stringify({ schema: "pakka.writer.v1", pid: process.pid, nonce }) + "\n");
+		await descriptor.writeFile(published);
 		await descriptor.sync();
 	} finally {
 		await descriptor.close();
@@ -3745,13 +3760,15 @@ async function claimWriter(storageDir: string, offline = false): Promise<() => P
 	let released = false;
 	const release = async () => {
 		if (released) return;
-		let current: { nonce?: string } | undefined;
+		let current: string;
 		try {
-			current = JSON.parse(await readFile(path, "utf8")) as { nonce?: string };
+			current = await readFile(path, "utf8");
 		} catch (error) {
 			throw new Error("Pakka writer claim is unknown; release refused", { cause: error });
 		}
-		if (current?.nonce !== nonce) throw new Error("Pakka writer claim changed; release refused");
+		const stat = lstatSync(path);
+		if (current !== published || !stat.isFile() || stat.nlink !== 1)
+			throw new Error("Pakka writer claim changed; release refused");
 		await unlink(path);
 		released = true;
 	};
@@ -3761,9 +3778,24 @@ async function claimWriter(storageDir: string, offline = false): Promise<() => P
 		await release();
 		throw new Error("Pakka storage maintenance is locked");
 	}
-	return release;
+	return Object.assign(release, {
+		verify() {
+			const stat = lstatSync(path);
+			if (released || held() || !stat.isFile() || stat.nlink !== 1 || readFileSync(path, "utf8") !== published)
+				throw Error("Managed writer ownership changed");
+		},
+	});
 }
 class MutationDenied extends Error {}
+const storeConflict = Symbol.for("@pakka/agent.runtime-store.version-conflict.v1");
+class RuntimeStoreConflict extends MutationDenied {
+	readonly [storeConflict] = true;
+}
+/** Only a failed expected-version check, before any coordinator mutation.
+ * The brand also works when the caller has its own copy of the public SDK. */
+export function isRuntimeStoreConflict(error: unknown): boolean {
+	return error instanceof Error && storeConflict in error && error[storeConflict] === true;
+}
 /** This configuration attempt was refused before commit. Any earlier request retains its own receipt. */
 export class ConfigurationChangeRefusedError extends MutationDenied {
 	constructor(message: string) {
@@ -5166,6 +5198,7 @@ export class DurableAdapter {
 			| "contextSources"
 			| "observation"
 			| "agentFacets"
+			| "reopenGuard"
 		>,
 	): Promise<DurableAdapter> {
 		const approval = resolveRuntimeApproval(options, managedOptions);
@@ -5221,7 +5254,36 @@ export class DurableAdapter {
 		let storageDir: string;
 		let sessionFile: string;
 
+		const guard = managedOptions?.reopenGuard;
+		if (
+			guard &&
+			(!options.reopenSessionFile ||
+				!reserved ||
+				typeof guard.check !== "function" ||
+				typeof guard.validate !== "function")
+		)
+			throw Error("Managed reopen requires the exact original binding");
+		const retained = guard?.retained && { ...guard.retained };
 		let preOpenReopenEval: ReturnType<typeof evaluateManagedReopen> | undefined;
+		let previewIdentity: string | undefined;
+		const binding = () => {
+			const file = lstatSync(sessionFile, { bigint: true });
+			if (!file.isFile() || file.nlink !== 1n || realpathSync(sessionFile) !== sessionFile)
+				throw Error("Reopen file identity mismatch");
+			return hash([
+				String(file.dev),
+				String(file.ino),
+				readFileSync(join(storageDir, "provenance.json"), "utf8"),
+			]);
+		};
+		const checkGuard = () => {
+			if (
+				[storageDir, dirname(storageDir), dirname(dirname(storageDir))].some(productStorageHeld) ||
+				binding() !== previewIdentity
+			)
+				throw Error("Reopen identity or maintenance changed");
+			guard!.check();
+		};
 		if (options.reopenSessionFile !== undefined) {
 			const file = realpathSync(options.reopenSessionFile);
 			const inside = relative(realpathSync(sessionsDir), file);
@@ -5232,9 +5294,41 @@ export class DurableAdapter {
 				throw new Error("Reopen storage file identity must be main.sqlite");
 
 			storageDir = dirname(file);
-			// A retained writer may have an unsettled WAL. Refuse before probing its storage.
-			// claimWriter still arbitrates concurrent openers after read-only approval.
-			if (existsSync(join(storageDir, "pakka-writer.json")))
+			// Refuse a live or unrecognised writer before probing. Never discover another claim on retry.
+			const claim = join(storageDir, "pakka-writer.json");
+			if (guard) {
+				guard.check();
+				if (
+					file !== resolve(sessionsDir, reserved!, "main.sqlite") ||
+					resolve(options.reopenSessionFile) !== file ||
+					existsSync(join(storageDir, "pakka-maintenance.json"))
+				)
+					throw Error("Managed storage identity or maintenance mismatch");
+				sessionFile = file;
+				previewIdentity = binding();
+			}
+			if (retained) {
+				const stat = lstatSync(claim);
+				if (
+					!stat.isFile() ||
+					stat.nlink !== 1 ||
+					stat.size > 4096 ||
+					!Number.isSafeInteger(retained.pid) ||
+					retained.pid <= 0 ||
+					retained.pid > 2147483647 ||
+					!readFileSync(claim).equals(Buffer.from(retained.original))
+				)
+					throw Error("Original writer identity changed");
+				const parsed = JSON.parse(retained.original);
+				if (
+					parsed.schema !== "pakka.writer.v1" ||
+					Object.keys(parsed).length !== 3 ||
+					parsed.pid !== retained.pid ||
+					parsed.nonce !== retained.nonce
+				)
+					throw Error("Original writer identity changed");
+				assertExitedWriter(retained.pid);
+			} else if (existsSync(claim))
 				throw new Error("Pakka storage writer is locked; no implicit stale-claim recovery");
 			const provPath = join(storageDir, "provenance.json");
 			if (existsSync(provPath)) {
@@ -5269,6 +5363,17 @@ export class DurableAdapter {
 					throw new Error("Managed runtime profile mismatch; explicit migration required");
 				preOpenReopenEval = evaluateRuntimeReopen(inspected.runtime, approval);
 				if (!preOpenReopenEval.ok) throw new Error(preOpenReopenEval.reason);
+				if (guard) {
+					checkGuard();
+					await guard.validate("preview");
+					checkGuard();
+					if (retained)
+						await releaseOriginalWriter(
+							{ storageDir, expectedClaim: retained },
+							{ original: retained.original, check: checkGuard },
+						);
+					checkGuard();
+				}
 			}
 		} else {
 			sessionId = reserved ?? randomUUID();
@@ -5296,12 +5401,32 @@ export class DurableAdapter {
 		const facetSubscriptions: (() => void)[] = [];
 		let codemodeSandbox: CodemodeSandbox | undefined;
 		try {
+			if (guard) {
+				// Claim is held; the reader and host gates must finish before opening SQLite for write/recovery.
+				checkGuard();
+				await guard.validate("claimed");
+				await probeExistingStorage(storageDir);
+				const inspected = await inspectStorageReadOnly(storageDir);
+				if (!inspected.runtime || inspected.runtime.sessionId !== sessionId)
+					throw Error("Managed storage identity changed");
+				preOpenReopenEval = evaluateRuntimeReopen(inspected.runtime, approval);
+				if (!preOpenReopenEval.ok) throw Error(preOpenReopenEval.reason);
+				checkGuard();
+				if (existsSync(join(storageDir, "pakka-maintenance.json")))
+					throw Error("Storage maintenance changed");
+			}
 			const storage = await openPersistentStorage(
 				storageDir,
 				options.reopenSessionFile !== undefined,
 				(owner) => {
 					openedDatabase = owner;
 				},
+				guard
+					? () => {
+							checkGuard();
+							releaseWriter.verify();
+						}
+					: undefined,
 			);
 			openedStorage = storage;
 
@@ -7936,7 +8061,7 @@ export class DurableAdapter {
 					if (fence.frozen) throw new MutationDenied("Legacy coordinator is frozen for records migration");
 					const state = await tx.doc(CoordinatorDoc, options.namespace, options);
 					optionsMatch(state);
-					if (state.version !== expectedVersion) throw new MutationDenied("Coordinator CAS conflict");
+					if (state.version !== expectedVersion) throw new RuntimeStoreConflict("Coordinator CAS conflict");
 					authority();
 					state.data = input;
 					state.version++;

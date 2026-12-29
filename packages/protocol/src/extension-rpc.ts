@@ -1,3 +1,6 @@
+import { decodeOffers, modKey, modVersion } from "./mod.ts";
+import type { ModOffer, ModAdmission } from "./mod.ts";
+export { decodeOffers, decodeModContract, modKey, modVersion } from "./mod.ts";
 import { identity } from "./index.ts";
 import { POCKET_VERSION, decodePocketRequest } from "./pocket.ts";
 import type { AgentRef, PocketFailure } from "./pocket.ts";
@@ -18,7 +21,13 @@ export const EXTENSION_VERSION = 3;
 
 export type ExtensionCommandEnvelope =
 	| { readonly op: "list"; readonly target?: AgentRef }
-	| { readonly op: "call"; readonly call: ExtensionCall }
+	| {
+			readonly op: "admission";
+			readonly target: AgentRef;
+			readonly offers: readonly ModOffer[];
+			readonly channel?: string;
+	  }
+	| { readonly op: "call"; readonly call: ExtensionCall; readonly proof?: string; readonly channel?: string }
 	| { readonly op: "operation"; readonly id: string }
 	| { readonly op: "operationByRequest"; readonly request: ExtensionOperationRequest }
 	| { readonly op: "control"; readonly change: ExtensionFacetControl }
@@ -29,6 +38,7 @@ export interface ExtensionRequest {
 	readonly command: ExtensionCommandEnvelope;
 }
 export type ExtensionResult =
+	| { readonly kind: "admission"; readonly report: ModAdmission; readonly proof?: string }
 	| { readonly kind: "registrations"; readonly registrations: readonly ExtensionRegistration[] }
 	| { readonly kind: "operation"; readonly operation: ExtensionOperation }
 	| { readonly kind: "control"; readonly receipt: ExtensionControlReceipt }
@@ -175,8 +185,17 @@ export function decodeExtensionRequest(value: unknown): ExtensionRequest {
 			shape(command, ["op", "original"]);
 			decodeControlIdentity(command.original);
 			break;
+		case "admission":
+			shape(command, ["op", "target", "offers"], ["channel"]);
+			if ("channel" in command && !identity(command.channel)) throw Error("Invalid admission channel");
+			decodeTarget(command.target);
+			decodeOffers(command.offers);
+			break;
 		case "call": {
-			shape(command, ["op", "call"]);
+			shape(command, ["op", "call"], ["proof", "channel"]);
+			if ("channel" in command && (!identity(command.channel) || !("proof" in command)))
+				throw Error("Invalid admission channel");
+			if ("proof" in command && !identity(command.proof)) throw Error("Invalid admission proof");
 			const call = command.call;
 			shape(call, ["extension", "generation", "action", "requestId", "input"], ["target"]);
 			if (
@@ -211,6 +230,59 @@ export function decodeOperation(value: unknown): ExtensionOperation {
 	// SAFETY: closed row identity, state and optional result obey the validated operation vocabulary.
 	return frozen(structuredClone(value)) as unknown as ExtensionOperation;
 }
+function validateAdmission(report: unknown, serverId: string) {
+	shape(report, ["api", "serverId", "actorId", "target", "revision", "actions", "session"]);
+	if (
+		report.api !== 1 ||
+		report.serverId !== serverId ||
+		!identity(report.actorId) ||
+		!identity(report.revision) ||
+		!Array.isArray(report.actions) ||
+		report.actions.length > 512
+	)
+		throw Error("Invalid admission report");
+	const target = decodeTarget(report.target),
+		session = report.session;
+	shape(session, ["sessionId", "writer", "requirements"]);
+	if (
+		session.sessionId !== target.sessionId ||
+		(session.writer !== "owned" && session.writer !== "unavailable") ||
+		!Array.isArray(session.requirements) ||
+		session.requirements.length > 256
+	)
+		throw Error("Invalid admission scope");
+	const keys = new Set<string>();
+	for (const r of session.requirements) {
+		shape(r, ["extension", "key", "version", "read", "write", "resume", "pending"]);
+		if (
+			!extensionId(r.extension) ||
+			!modKey(r.key) ||
+			!modVersion(r.version) ||
+			[r.read, r.write, r.resume, r.pending].some((b) => typeof b !== "boolean") ||
+			keys.has(r.extension)
+		)
+			throw Error("Invalid Mod dependency");
+		keys.add(r.extension);
+	}
+	keys.clear();
+	for (const a of report.actions) {
+		shape(a, ["extension", "action", "version", "generation", "allowed", "reason", "selected"], ["requires"]);
+		const offers = "requires" in a ? decodeOffers([a.requires])[0] : undefined;
+		if (
+			!extensionId(a.extension) ||
+			!extensionId(a.action) ||
+			!identity(a.generation) ||
+			!modVersion(a.version) ||
+			keys.has(a.extension + ":" + a.action) ||
+			!["protocol", "ready", "write", "read", "pending", "unavailable"].some((k) => k === a.reason) ||
+			a.allowed !== (a.reason === "ready") ||
+			(a.selected !== null && (!modVersion(a.selected) || !offers?.versions.includes(a.selected))) ||
+			(a.allowed && (session.writer !== "owned" || !!offers !== (a.selected !== null)))
+		)
+			throw Error("Invalid Mod decision");
+		keys.add(a.extension + ":" + a.action);
+	}
+}
 export function decodeExtensionResponse(value: unknown, requestId: string): ExtensionResponse {
 	if (
 		!isRecord(value) ||
@@ -243,7 +315,11 @@ export function decodeExtensionResponse(value: unknown, requestId: string): Exte
 		shape(value, ["version", "requestId", "serverId", "result"]);
 		const result = value.result;
 		if (!isRecord(result)) throw new Error("Invalid extension result");
-		if (result.kind === "registrations") {
+		if (result.kind === "admission") {
+			shape(result, ["kind", "report"], ["proof"]);
+			if ("proof" in result && !identity(result.proof)) throw Error("Invalid admission proof");
+			validateAdmission(result.report, value.serverId);
+		} else if (result.kind === "registrations") {
 			shape(result, ["kind", "registrations"]);
 			if (!Array.isArray(result.registrations) || result.registrations.length > 256)
 				throw new Error("Invalid finite registration list");

@@ -1,8 +1,4 @@
-import {
-	deviceTransport,
-	remoteTransportMode,
-	validateTransportOptions,
-} from "./device-transport.ts";
+import { deviceTransport, remoteTransportMode, validateTransportOptions } from "./device-transport.ts";
 import { PocketRemoteError } from "./pocket.ts";
 import { identity } from "@pakka/protocol";
 import type { PocketClientOptions, PocketRequestOptions } from "./pocket.ts";
@@ -24,7 +20,15 @@ import {
 } from "@pakka/protocol/extension-rpc";
 import type { ExtensionCommandEnvelope, ExtensionResult } from "@pakka/protocol/extension-rpc";
 
+import type { ModOffer, ModAdmission } from "@pakka/protocol/extensions";
+export type { ModOffer, ModAdmission, ModRequirement } from "@pakka/protocol/extensions";
 export interface ExtensionClient {
+	/** A new selection replaces this client’s proof for the exact target. No effect is retried. */
+	admission?(
+		target: AgentRef,
+		offers: readonly ModOffer[],
+		options?: PocketRequestOptions,
+	): Promise<ModAdmission>;
 	/** Exact public asset URL with complete Session/Conversation identity; no authority is granted. */
 	assetUrl(
 		extension: string,
@@ -183,10 +187,17 @@ export function createExtensionClient(
 	if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60000)
 		throw new Error("Invalid finite extension deadline");
 	const url = endpoint.href;
-	const independent =
-		remoteTransportMode(options) || endpoint.pathname === "/pakka-webui/extensions/rpc";
+	const independent = remoteTransportMode(options) || endpoint.pathname === "/pakka-webui/extensions/rpc";
 	let serverId: string | undefined;
 	const declarations = new Map<string, ExtensionRegistration>();
+	// An opaque instance label, never a credential. Unnegotiated calls keep their existing wire shape.
+	let channel: string | undefined;
+	const selections = new Map<
+		string,
+		{ proof?: string; ready?: Promise<unknown>; actions?: ModAdmission["actions"] }
+	>();
+	const scope = (t: AgentRef) =>
+		JSON.stringify([t.sessionId, t.conversationId, t.key, t.profile, t.incarnation]);
 	async function request(
 		command: ExtensionCommandEnvelope,
 		input: PocketRequestOptions = {},
@@ -271,6 +282,46 @@ export function createExtensionClient(
 		return operation;
 	};
 	return Object.freeze({
+		admission: async (target: AgentRef, offers: readonly ModOffer[], input: PocketRequestOptions = {}) => {
+			const key = scope(target),
+				previous = selections.get(key);
+			const turn: { proof?: string; ready?: Promise<unknown>; actions?: ModAdmission["actions"] } = {};
+			if (!previous && selections.size >= 256) selections.delete(selections.keys().next().value!);
+			selections.set(key, turn);
+			channel ??= globalThis.crypto.randomUUID();
+			const command = structuredClone({ op: "admission" as const, target, offers, channel });
+			const selection = async () => {
+				if (previous?.ready) await previous.ready.catch(() => {});
+				if (selections.get(key) !== turn || input.signal?.aborted) return unknown(input.requestId);
+				const result = await request(command, input);
+				if (
+					result.kind !== "admission" ||
+					selections.get(key) !== turn ||
+					input.signal?.aborted ||
+					scope(result.report.target) !== key ||
+					(options.personId && result.report.actorId !== options.personId())
+				)
+					return unknown(input.requestId);
+				for (const row of result.report.actions) {
+					if (
+						row.selected !== null &&
+						!command.offers.some((o) => o.key === row.requires?.key && o.versions.includes(row.selected!))
+					)
+						return unknown(input.requestId);
+					if (row.allowed && row.requires && !result.proof) return unknown(input.requestId);
+				}
+				turn.proof = result.proof;
+				turn.actions = result.report.actions;
+				return result.report;
+			};
+			const ready = selection();
+			turn.ready = ready;
+			try {
+				return await ready;
+			} finally {
+				turn.ready = undefined;
+			}
+		},
 		assetUrl: (
 			extension: string,
 			facet: "webui" | "client",
@@ -310,7 +361,18 @@ export function createExtensionClient(
 			return result.registrations;
 		},
 		call: async (call: ExtensionCall, input: PocketRequestOptions = {}) => {
-			const result = await request({ op: "call", call }, input);
+			const selection = call.target && selections.get(scope(call.target));
+			const proof = selection?.actions?.some(
+				(a) =>
+					a.allowed &&
+					a.requires &&
+					a.extension === call.extension &&
+					a.action === call.action &&
+					a.generation === call.generation,
+			)
+				? selection.proof
+				: undefined;
+			const result = await request({ op: "call", call, ...(proof ? { proof, channel } : {}) }, input);
 			if (
 				result.kind !== "operation" ||
 				result.operation.extension !== call.extension ||

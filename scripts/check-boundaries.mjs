@@ -86,11 +86,20 @@ for (const pkg of packages) {
 				const isAllowedTypeOnly = typeOnly && durableTypeImportAllowlist.has(path);
 				const isAllowedRuntimeShell = durableRuntimeShells.has(path);
 				if (kind === "dynamic" && !isAllowedRuntimeShell)
-					failures.push(path + ": dynamic import of @earendil-works/pi-durable is forbidden outside durable-adapter");
+					failures.push(
+						path + ": dynamic import of @earendil-works/pi-durable is forbidden outside durable-adapter",
+					);
 				else if (!typeOnly && !isAllowedRuntimeShell)
-					failures.push(path + ": runtime import of @earendil-works/pi-durable is forbidden outside durable-adapter (" + spec + ")");
+					failures.push(
+						path +
+							": runtime import of @earendil-works/pi-durable is forbidden outside durable-adapter (" +
+							spec +
+							")",
+					);
 				else if (typeOnly && !isAllowedTypeOnly && !isAllowedRuntimeShell)
-					failures.push(path + ": unallowlisted type-only import of @earendil-works/pi-durable (" + spec + ")");
+					failures.push(
+						path + ": unallowlisted type-only import of @earendil-works/pi-durable (" + spec + ")",
+					);
 			}
 			if (
 				!spec.startsWith(".") &&
@@ -156,7 +165,8 @@ const loaders = new Map([
 	["apps/webui/src/builtin-extensions.ts", 'newURL(entry,newURL("./extensions/",import.meta.url)).href'],
 	[
 		"apps/webui/src/extension-source.ts",
-		'pathToFileURL(join(entry.source.root,path)).href+"?pakka="+entry.view.generation',
+		// A locked Mod executes its verified, self-contained Backend bytes. Legacy trusted sources retain their file origin.
+		'entry.moduleSource?"data:text/javascript;base64,"+entry.moduleSource+"#"+entry.view.generation:pathToFileURL(join(entry.source.root,path)).href+"?pakka="+entry.view.generation',
 	],
 	["apps/webui/src/main.ts", "pathToFileURL(path).href"],
 ]);

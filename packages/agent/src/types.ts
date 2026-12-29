@@ -697,7 +697,16 @@ export type ConversationConfigurationChange = {
 	readonly cwd?: string;
 	readonly thinkingLevel?: ModelThinkingLevel;
 };
+/** Trusted local reopen. The host must verify and preserve the exact retained claim in preview.
+ * Both callbacks may veto. Neither can override the Runtime's own identity, liveness or approval checks. */
+export interface RuntimeReopenGuard {
+	readonly check: () => void;
+	readonly validate: (phase: "preview" | "claimed") => Promise<void>;
+	readonly retained?: { readonly pid: number; readonly nonce: string; readonly original: string };
+}
 export interface RuntimeOptions extends HostOptions {
+	/** Explicit original only; ordinary opens never release a retained writer. */
+	readonly reopenGuard?: RuntimeReopenGuard;
 	/** Trusted composition before a new/reopened/configured Conversation is returned.
 	 * Use the supplied Host; do not recursively request the same Conversation.
 	 * The callback must undo partial installation when it throws. Cleanup runs on identity rotation and close. */

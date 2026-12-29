@@ -106,7 +106,7 @@ const scopes = {
 	// Local control exercises real listeners, Runtime and daemon shutdown/reopen; keep heavy.
 	// Host management uses real People, SQLite and listeners; keep heavy, maintenance/webui/release.
 	maintenance: (f) =>
-		/maintenance|writer-recovery|launcher|local-control|private-files|extension-config|host-management|host-login-authority|pocket-login-authority|offline-login-authority/.test(
+		/maintenance|writer-recovery|runtime-reopen-guard|mod-reopen|launcher|local-control|private-files|extension-config|host-management|host-login-authority|pocket-login-authority|offline-login-authority/.test(
 			f,
 		),
 	webui: (f) =>
@@ -117,6 +117,7 @@ const scopes = {
 		f === "packages/agent/test/conversation-preview.test.ts" ||
 		f === "packages/agent/test/conversation-profile.test.ts" ||
 		f === "packages/agent/test/agent-facet.test.ts" ||
+		f === "packages/agent/test/runtime-reopen-guard.test.ts" ||
 		f === "packages/agent/test/runtime-configuration.test.ts" ||
 		// Lifecycle/configured-inference use real Pi/SQLite and remain heavy.
 		/primary-request|model-call-metadata|runtime-setup|strategy-configured-models|strategy-inference-guard/.test(

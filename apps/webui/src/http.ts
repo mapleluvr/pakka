@@ -1013,6 +1013,7 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 								pocketMax: POCKET_VERSION,
 								webuiServiceApi: WEBUI_SERVICE_API,
 								extensionRpcApi: EXTENSION_VERSION,
+								...(options.extensions?.admission ? { modAdmissionApi: 1 as const } : {}),
 								uiApiSupported: [1, 2],
 							},
 							summary: {
@@ -1048,7 +1049,14 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 						lease.check();
 						const token = host.issue(lease.id, people.current(a).id);
 						lease.check();
-						send(res, 200, { targetId: host.targetId, endpoint: host.endpoint, certificateSha256: host.certificateSha256, certificatePem: host.certificatePem, loginId: lease.id, token });
+						send(res, 200, {
+							targetId: host.targetId,
+							endpoint: host.endpoint,
+							certificateSha256: host.certificateSha256,
+							certificatePem: host.certificatePem,
+							loginId: lease.id,
+							token,
+						});
 					} finally {
 						lease.close();
 					}
@@ -1316,6 +1324,13 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 							case "list":
 								result = { kind: "registrations", registrations: extensions.list(a, command.target) };
 								break;
+							case "admission":
+								if (!extensions.admission) throw new Refusal(404, "UNSUPPORTED");
+								result = {
+									kind: "admission",
+									...(await extensions.admission(a, command.target, command.offers, serverId, command.channel)),
+								};
+								break;
 							case "operationByRequest":
 								result = {
 									kind: "operation",
@@ -1344,7 +1359,14 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 									throw new Refusal(400, "INVALID_REQUEST");
 								}
 								dispatched = true;
-								result = { kind: "operation", operation: await extensions.call(a, call, controller.signal) };
+								result = {
+									kind: "operation",
+									operation: await extensions.call(a, call, controller.signal, {
+										serverId,
+										proof: command.proof,
+										channel: command.channel,
+									}),
+								};
 								break;
 							}
 							case "control":

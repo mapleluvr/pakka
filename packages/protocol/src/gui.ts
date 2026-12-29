@@ -48,6 +48,7 @@ export interface GuiNodePingResponse {
 		readonly pocketMax: number;
 		readonly webuiServiceApi: number;
 		readonly extensionRpcApi: number;
+		readonly modAdmissionApi?: 1;
 		readonly uiApiSupported: readonly number[];
 	};
 	readonly summary: {

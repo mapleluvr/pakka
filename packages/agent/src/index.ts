@@ -18,6 +18,7 @@ export {
 	BudgetChangeRefusedError,
 	RecordsRequestRefusedError,
 	RecordsPublicationError,
+	isRuntimeStoreConflict,
 	ConversationUnavailableError,
 	createCompresserSession,
 	createHistorianSession,

@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { join, dirname, basename } from "node:path";
 import {
 	createRuntime,
 	readStoredConversation,
+	readStoredRuntimeMetadata,
 	type Runtime,
 	type ConversationRef,
 	type RuntimeOptions,
@@ -27,7 +28,7 @@ import { createPocketHttp, type PocketHttpOptions } from "./http.ts";
 import { createPersonalNavigation } from "./navigation.ts";
 import { createExtensionHost, type ExtensionSource } from "./extension-host.ts";
 import type { ExtensionHost, ExtensionService, PocketServiceContext } from "./backend.ts";
-import { createManagedSessions, type ManagedSessions } from "./sessions.ts";
+import { createManagedSessions, decodeSessionRegistrations, type ManagedSessions } from "./sessions.ts";
 import { observeNotifications } from "./notification-monitor.ts";
 import type { ProductModelSource } from "./product-models.ts";
 import { createWebUiServices, type WebUiServices } from "./webui-services.ts";
@@ -42,7 +43,40 @@ async function childDirectoryRoots(cwd: string, roots: readonly string[]): Promi
 	// Legacy registrations did not store the fixed selection; Runtime must verify the original fingerprints.
 	return directoryWithin(canonical, roots) ? roots : [...roots, canonical];
 }
+import { prepareMods, type Modpack } from "./mod-loader.ts";
+import { inspectOriginal, openManagedOriginal } from "./mod-reopen.ts";
+/** Trusted offline diagnostic. Never invokes a Backend, loads a Session-provided module or claims a writer. */
+export async function inspectModSession(options: PocketProductOptions, childId?: string) {
+	const pack = await prepareMods(options.modpack),
+		ownerId = productBootstrap(options).ownerId;
+	const root = await inspectOriginal({ runtime: options.runtime, pack, ownerId });
+	if (childId === undefined || root.sessionId === childId) return root;
+	const registry = await readStoredRuntimeMetadata({
+		storageDir: dirname(options.runtime.reopenSessionFile!),
+		expectedSessionId: root.sessionId,
+		stores: [{ namespace: "pocket.sessions", maxBytes: 65536 }],
+	});
+	const snapshot = registry.stores["pocket.sessions"]!;
+	const row = decodeSessionRegistrations(snapshot.data, snapshot.version).find(
+		(r) => r.status === "ready" && r.id === childId,
+	);
+	if (!row?.bootstrap || basename(childId) !== childId) throw Error("Fixed child registration required");
+	const runtime = {
+		...options.runtime,
+		...row.bootstrap,
+		reservedSessionId: childId,
+		reopenSessionFile: join(options.runtime.dataDir, "sessions", childId, "main.sqlite"),
+	};
+	return inspectOriginal({ runtime, pack, ownerId, controller: root.sessionId });
+}
+export { lockMod } from "./mod-loader.ts";
+export { SessionReopenBlocked, SessionWriterUnavailable } from "./mod-reopen.ts";
+export type { Modpack, ModSource, ModAssembly, ModLock, ModIssue } from "./mod-loader.ts";
+
 export interface PocketProductOptions {
+	/** Recovery launches retain existing claims in every managed storage domain. */
+	readonly retainWriters?: boolean;
+	readonly modpack?: Modpack;
 	readonly runtime: RuntimeOptions;
 	/** Trusted OS-enrolled authority shared with a separately running host controller. */
 	readonly loginAuthority?: PocketLoginAuthority;
@@ -145,6 +179,7 @@ export async function childRuntimeOptions(
 }
 /** Trusted composition entry. initialOwner is delivered to the local caller only, never an unauthenticated HTTP response. */
 export async function startPocket(options: PocketProductOptions) {
+	const prepared = await prepareMods(options.modpack);
 	const bootstrap = productBootstrap(options),
 		{ initial, profiles, fingerprint } = bootstrap;
 	const frontend = await loadWebUiAssets(options.frontend ?? defaultWebUiArtifact());
@@ -158,7 +193,18 @@ export async function startPocket(options: PocketProductOptions) {
 			return options.runtime.apiKey;
 		});
 	let credentials: PocketCredentials | undefined;
-	const runtime = await createRuntime({
+	const openRuntime = (config: RuntimeOptions, controller?: string, check?: () => void) =>
+		options.modpack
+			? openManagedOriginal({
+					runtime: config,
+					controller,
+					check,
+					pack: prepared,
+					retainWriters: options.retainWriters,
+					ownerId: bootstrap.ownerId,
+				})
+			: createRuntime(config);
+	const runtime = await openRuntime({
 		...options.runtime,
 		observation: options.runtime.observation ?? "lazy",
 		resolveApiKey: async () => {
@@ -329,18 +375,22 @@ export async function startPocket(options: PocketProductOptions) {
 					},
 					query,
 				),
-			open: async ({ id, cwd, cwdRoots, reopen }) => {
-				const child = await createRuntime({
-					...options.runtime,
-					observation: options.runtime.observation ?? "lazy",
-					dataDir: options.runtime.dataDir,
-					...(await childRuntimeOptions(cwd, cwdRoots, runtime.directoryRoots(profiles))),
-					reservedSessionId: id,
-					reopenSessionFile: reopen
-						? join(options.runtime.dataDir, "sessions", id, "main.sqlite")
-						: undefined,
-					resolveApiKey: () => credentials!.resolve(),
-				});
+			open: async ({ id, cwd, cwdRoots, reopen, check }) => {
+				const child = await openRuntime(
+					{
+						...options.runtime,
+						observation: options.runtime.observation ?? "lazy",
+						dataDir: options.runtime.dataDir,
+						...(await childRuntimeOptions(cwd, cwdRoots, runtime.directoryRoots(profiles))),
+						reservedSessionId: id,
+						reopenSessionFile: reopen
+							? join(options.runtime.dataDir, "sessions", id, "main.sqlite")
+							: undefined,
+						resolveApiKey: () => credentials!.resolve(),
+					},
+					runtime.view().sessionId,
+					check,
+				);
 				if (notifications) {
 					try {
 						await monitors.get(id)?.close();
@@ -394,6 +444,7 @@ export async function startPocket(options: PocketProductOptions) {
 				people,
 				workspace,
 				sources: options.extensions ?? [],
+				prepared,
 				captureInference: options.modelConfiguration?.captureInference,
 				services,
 			}).then((value) => (extensions = value)),
@@ -459,6 +510,7 @@ export async function startPocket(options: PocketProductOptions) {
 			sessions,
 			collaboration,
 			extensions: resolvedExtensions,
+			assembly: () => resolvedExtensions.assembly!(),
 			http,
 			initialOwner,
 			close: async () => {

@@ -64,6 +64,32 @@ async function diagnoseLaunch(
 		);
 	if (stage === "open" && target?.reopening) {
 		const { dataDir, sessionId, sessionFile } = target;
+		const { SessionReopenBlocked, SessionWriterUnavailable } = await import("./mod-reopen.ts");
+		if (error instanceof SessionReopenBlocked && error.sessionId === sessionId) {
+			const advice: Record<typeof error.reason, string> = {
+				"approval-required": "恢复原批准配置；若要更换，先核对离线迁移计划。",
+				"profile-blocked": "核对原会话使用的 Profile 和运行能力。",
+				"identity-unverified": "保留原目录及占用，核对托管归属。",
+				"native-pending": "核对原有任务、排队输入和待确认记录，不要重发。",
+				"migration-required": "保留原库，检查原存储版本和迁移要求。",
+				maintenance: "核对维护及恢复保持状态。",
+				unconfirmed: "未取得完整证据，检查本机访问权限与原配置。",
+			};
+			if (Object.hasOwn(advice, error.reason))
+				return new LaunchError(
+					"PAKKA_REOPEN_BLOCKED",
+					`Session ${sessionId} (${error.reason})：${advice[error.reason]} 可用 pakka mod inspect 只读检查。`,
+				);
+		}
+		if (
+			error instanceof SessionWriterUnavailable &&
+			error.sessionId === sessionId &&
+			error.writer !== "active"
+		)
+			return new LaunchError(
+				"PAKKA_WRITER_UNCONFIRMED",
+				"原占用已变化、正在交接或此次启动要求保留。请用 pakka mod inspect 重新核对当前归属。",
+			);
 		try {
 			if (!(await exists(sessionFile)))
 				return new LaunchError(
@@ -148,6 +174,8 @@ const usage = `Pakka — WebUI launcher
   pakka --login-file <private-credential.json> Reopen and use the original owner's recovery login
   pakka --recover                            Explicitly reopen the recorded original Session
   pakka pair [--owner-file <path>] [--json]   Issue a one-time device URI and QR using private local pairing control
+  pakka mod inspect --config <json> [--session <id>]   Read saved requirements, writer and approval
+  pakka mod admission --connection <private-json> --request <json>   Negotiate this login; no submission
   pakka recover login|writer                  Preview trusted offline recovery
   pakka recover login --confirm <Session ID>  Issue original-owner login into a private local file
   pakka recover writer [--session <Session ID>]  Inspect a writer; use --confirm <same ID> --expect-claim <confirmDigest> to preserve and release it
@@ -482,6 +510,19 @@ export async function runLauncher(args: readonly string[]): Promise<number> {
 			return 1;
 		}
 	}
+	if (args[0] === "mod") {
+		const { runModCli } = await import("./mod-cli.ts");
+		return runModCli(args.slice(1), async (path) => {
+			const options = await load({ kind: "json", path: resolve(path) }, selectionHome);
+			if (options.runtime.reopenSessionFile) return options;
+			const state = await readState(
+				join(options.runtime.dataDir, "launcher-state.json"),
+				options.runtime.dataDir,
+			);
+			if (state?.phase !== "ready") throw Error("Original Session not confirmed");
+			return { ...options, runtime: { ...options.runtime, reopenSessionFile: state.sessionFile } };
+		});
+	}
 	if (args[0] === "pair") {
 		const { pairCli } = await import("./pair-cli.ts");
 		return pairCli(args.slice(1), selectionHome);
@@ -580,6 +621,11 @@ export async function runLauncher(args: readonly string[]): Promise<number> {
 				"PAKKA_CONFIG_INVALID",
 				"reopenSessionFile 必须明确指向该 dataDir 内的原 main.sqlite；不会替换或猜测路径。",
 			);
+		if (flags.recover && options.modpack && (await exists(join(dirname(sessionFile), "pakka-writer.json"))))
+			throw new LaunchError(
+				"PAKKA_WRITER_UNCONFIRMED",
+				"--recover 保留原占用。先用 pakka mod inspect 检查受管身份与批准。",
+			);
 		if (flags.loginFile) {
 			if (!reopening)
 				throw new LaunchError("PAKKA_RECOVERY_FILE_INVALID", "恢复凭据只能用于重新打开原 Session。");
@@ -623,6 +669,7 @@ export async function runLauncher(args: readonly string[]): Promise<number> {
 		target = { sessionId, sessionFile, dataDir, reopening };
 		app = await startPocket({
 			...options,
+			retainWriters: flags.recover || options.retainWriters,
 			...(enrolled ? { hostManagement: enrolled } : {}),
 			pairOwnerFile: ownerFile,
 			onLocalStop: () => stop?.request(),

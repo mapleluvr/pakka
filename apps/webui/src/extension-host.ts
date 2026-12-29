@@ -1,3 +1,6 @@
+import { createModActions } from "./mod-actions.ts";
+import { modId } from "./mod-state.ts";
+import { prepareMods, assemblyReport, type Modpack, type PreparedMods } from "./mod-loader.ts";
 import { modpackEntries } from "./modpack.ts";
 import { randomUUID } from "node:crypto";
 import type { Runtime, JsonObject, ConversationRef } from "@pakka/agent";
@@ -28,7 +31,7 @@ import type {
 	ExtensionIngressResponse,
 } from "./backend.ts";
 import { createFacetLifecycle } from "./extension-lifecycle.ts";
-import { facetKey, hash, refuse } from "./extension-source.ts";
+import { facetKey, hash, providersCurrent, refuse } from "./extension-source.ts";
 import type { ExtensionSource } from "./extension-source.ts";
 import type { createInferenceAccess } from "./inference-access.ts";
 export { ExtensionRefusal } from "./extension-source.ts";
@@ -41,6 +44,8 @@ export interface ExtensionHostOptions {
 	readonly people: PocketPeople;
 	readonly workspace: PocketWorkspace;
 	readonly sources: readonly ExtensionSource[];
+	readonly modpack?: Modpack;
+	readonly prepared?: PreparedMods;
 	readonly services?: Readonly<Record<string, ExtensionService>>;
 	/** Bounds asynchronous trusted module initialization; not a sandbox for synchronous plugin code. */
 	readonly initializationTimeoutMs?: number;
@@ -356,7 +361,9 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 			? legacy
 			: null;
 	};
+	const pack = options.prepared ?? (await prepareMods(options.modpack));
 	const facets = await createFacetLifecycle({
+		mods: pack.entries,
 		runtime,
 		people,
 		sources: options.sources,
@@ -423,6 +430,7 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 		if (
 			!entry ||
 			entry.view.phase !== "ready" ||
+			!providersCurrent(entry, accepted) ||
 			(generation !== undefined && entry.view.generation !== generation)
 		)
 			return refuse();
@@ -438,7 +446,15 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 			state: row.state === "done" ? "done" : "unknown",
 			...(row.state === "done" ? { value: row.value! } : {}),
 		});
+	const mods = createModActions({
+		people,
+		entries: accepted,
+		authorize,
+		receipt: authorizeReceipt,
+		runtimeFor: (target) => options.runtimeFor?.(target) ?? runtime,
+	});
 	const operation = async (actor: PocketAuthority, id: string): Promise<ExtensionOperation> => {
+		if (id.startsWith("mod-")) return (await mods.receipt(actor, id)) ?? refuse();
 		const person = current(actor),
 			saved = (await findOperation(id, () => current(actor))).value;
 		if (!saved || saved.actorId !== person.id) return refuse();
@@ -446,6 +462,8 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 		return present(saved);
 	};
 	return Object.freeze({
+		admission: mods.admission,
+		assembly: () => assemblyReport(pack, accepted),
 		ingress: (extension: string, service: string) => {
 			const entry = entryFor(extension, "backend"),
 				route = ingressServices.get(service),
@@ -600,6 +618,14 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 			)
 				return refuse("INVALID_REQUEST");
 			authorizeReceipt(actor, "read", request.target);
+			if (request.target) {
+				const receipt = await mods.receipt(
+					actor,
+					modId(request.extension, person.id, request.target, request.requestId),
+					request.target,
+				);
+				if (receipt) return receipt;
+			}
 			const saved = await originalOperation(
 				request.extension,
 				person.id,
@@ -620,7 +646,10 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 		},
 		control: facets.control,
 		controlByRequest: facets.controlByRequest,
-		close: facets.close,
+		close: async () => {
+			mods.close();
+			await facets.close();
+		},
 		versionedAsset: (actor: PocketAuthority, id: string, version: string, path: string) => {
 			authorize(actor, "read");
 			const entry = accepted.get(facetKey(id, "webui"));
@@ -651,6 +680,7 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 			actor: PocketAuthority,
 			raw: ExtensionCall,
 			signal?: AbortSignal,
+			binding?: { readonly proof?: string; readonly serverId: string; readonly channel?: string },
 		): Promise<ExtensionOperation> => {
 			if (
 				!isRecord(raw) ||
@@ -679,9 +709,13 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 			};
 			check();
 			const inference = options.captureInference?.();
-			const id = operationId(input.extension, person.id, target, input.requestId),
+			const mod = entry.mod
+				? await mods.begin(actor, entry, action, input, payload, check, binding)
+				: undefined;
+			if (mod?.prior) return mod.prior;
+			const id = mod?.id ?? operationId(input.extension, person.id, target, input.requestId),
 				fingerprint = hash(JSON.stringify([entry.view.manifest.version, action, payload, target ?? null]));
-			if (action.effect !== "read") {
+			if (!mod && action.effect !== "read") {
 				const existing = await originalOperation(input.extension, person.id, target, input.requestId, check);
 				if (existing) {
 					if (existing.fingerprint !== fingerprint) return refuse("CONFLICT");
@@ -718,11 +752,12 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 			signal?.addEventListener("abort", outerAbort, { once: true });
 			const liveCheck = () => {
 				if (controller.signal.aborted) return refuse();
-				check();
+				if (mod) mod.guard();
+				else check();
 			};
 			const scoped = (key: string, scope: "user" | "resource" | "global" = "user") => {
 				liveCheck();
-				if (!requestKey(key)) return refuse("INVALID_REQUEST");
+				if (mod || !requestKey(key)) return refuse("INVALID_REQUEST");
 				if (scope === "global") authorize(actor, "extensions.install");
 				else if (scope === "resource") {
 					if (!target) return refuse();
@@ -739,6 +774,12 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 				person,
 				...(target ? { target } : {}),
 				requestId: id,
+				state:
+					mod?.port ??
+					Object.freeze({
+						get: async () => refuse("UNSUPPORTED"),
+						compareAndSet: async () => refuse("UNSUPPORTED"),
+					}),
 				signal: controller.signal,
 				check: liveCheck,
 				settings: {
@@ -782,7 +823,7 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 				},
 				display: async (kind: "chat" | "card", text: string) => {
 					liveCheck();
-					if (!target || action.effect === "read") return refuse();
+					if (mod || !target || action.effect === "read") return refuse();
 					authorize(actor, "send", target);
 					return workspace.bind(actor).display(target, { requestId: id, kind, text });
 				},
@@ -828,6 +869,7 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 			Object.freeze(context.jobs);
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			try {
+				mod?.pin();
 				const execute = Promise.resolve().then(() => {
 					liveCheck();
 					const invoke = () => entry.actions[action.id]!(context, payload);
@@ -842,6 +884,7 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 				const result = await Promise.race([execute, timeout]);
 				liveCheck();
 				const value = decodeValue(action.output, result);
+				if (mod) return await mod.finish(value, liveCheck);
 				if (action.effect === "read")
 					return frozen({
 						id,
@@ -864,7 +907,8 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 					liveCheck,
 				);
 			} catch {
-				if (action.effect !== "read")
+				if (mod?.conflict) return refuse("CONFLICT");
+				if (!mod && action.effect !== "read")
 					try {
 						await updateOperation(
 							id,
@@ -888,6 +932,7 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 					state: "unknown",
 				});
 			} finally {
+				mod?.release();
 				if (timer) clearTimeout(timer);
 				controller.abort();
 				signal?.removeEventListener("abort", outerAbort);

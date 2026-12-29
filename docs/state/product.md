@@ -44,6 +44,10 @@ Pi 原生自动 compaction 与 Dynamite 的上下文投影由同一产品政策�
 
 `@pakka/dynamite` 保持独立仓库与包；独立 SDK/headless 消费者通过公开 `StrategyBinding` 或 `@pakka/server/contributions` 显式装配（见[领域独立仓库](domain-repositories.md)）。默认产品策略的采用与实施入口见[形成记录](../changes/default-dynamite-context.md)。
 
+## 固定组合
+
+宿主可显式选择本地受信 [Modpack](../reference/MOD-FOUNDATION.md)。发行版本、锁定实物、所需数据格式、登录协议和权限各有独立来源。装配只从操作者批准的本地位置取材。Session 和来访端的声明不能提供代码来源。既有产品 Extension 可继续独立装配。
+
 ## 形成记录
 
 默认入口和原生配置接入见[可演进 Runtime](../changes/product-runtime-and-launcher.md)，产品与协作范围的采用经过见 [WebUI 与 MAS](../changes/webui-and-mas.md)，核心模块与可选策略的形成见[核心集成](../changes/core-integration-lineage.md)，前端交互来源见 [Devin 前端](../changes/devin-frontend-adoption.md)，独立前端与插件边界的采用及实施安排见[分仓规划](../changes/independent-webui.md)。

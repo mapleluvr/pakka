@@ -246,6 +246,7 @@ export async function createWebUiServices(options: {
 								"input.lookup",
 								"input.history",
 								"primary-work.read",
+								"modAdmissionApi:1",
 								"resource.resolve",
 								"resource.history",
 								"resource.content",

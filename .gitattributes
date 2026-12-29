@@ -10,6 +10,8 @@ docs/development/frontend-guides/vercel-web-interface-guidelines.md text eol=lf
 docs/development/frontend-guides/vercel-LICENSE.txt text eol=lf
 # Preserve the pinned Devin frontend Git-blob bytes on every platform.
 apps/webui/web/reference.css text eol=lf
+# The shipped paper-guide facet is locked against the exact example bytes.
+apps/webui/examples/paper-guide/* text eol=lf
 # Archived verification records keep their measured bytes (including CRLF).
 docs/verification/evidence/** -text -whitespace
 # Candidate captures/diffs and their digest inventory are immutable evidence.

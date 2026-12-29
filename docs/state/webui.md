@@ -68,7 +68,7 @@ cwd 选择器可通过 `creation.directory.create` 或 `directory.create` 在目
 
 一个 WebUI 身份可管理多个真实 Durable Session；每项各有独立 storage、writer、Runtime 和原生预算，服务按完整 Session/Conversation 地址路由。New Session 复用现有创建权限，稳定原请求登记与 native ready 确认分别核对；unknown 不自动初始化、解锁或重放。已有单 Session 的资源 grant 不向另一个 Session 的同号 Conversation 扩权。
 
-个别已确认子 Session 打开失败时，工作台保留原登记并显示 unavailable，健康成员继续服务。具有全局 Session 创建权限的人类可显式请求重新打开该原身份；重开不创建替代存储、不清 writer 锁、不重新初始化 unknown 登记、不重放历史输入。运行中已封闭或清理未确认的 Runtime 不通过此动作再次打开。状态与结果发布前重新检查当前权限；底层异常不作为公开诊断正文。
+个别已确认子 Session 打开失败时，工作台保留原登记并显示 unavailable，健康成员继续服务。具有全局 Session 创建权限的人类可显式请求重新打开该原身份；重开保留原存储与 unknown 登记，不重放历史输入。普通打开遇 writer 占用即停；显式配置 Modpack 的托管打开只对可证实的原库和已退出的原登记执行[保全与独占重验](../reference/MOD-FOUNDATION.md#接续与只读预检)。运行中已封闭或清理未确认的 Runtime 不通过此动作再次打开。状态与结果发布前重新检查当前权限；底层异常不作为公开诊断正文。
 
 个人单层文件夹和 Sort Per Session / Default 偏好在控制 Session 的每人 namespace 中持久化，只整理当前可读资源，不改变原生归属或新增 ACL。具体命令、有限容量、重开与恢复边界见[开发契约](../development/WEBUI-DEVELOPMENT.md#session-管理创建与个人导航)，界面见[前端声明](frontend.md#创建与导航)。
 
@@ -81,6 +81,12 @@ cwd 选择器可通过 `creation.directory.create` 或 `directory.create` 在目
 WebUI API 2 的 manifest 包含必填用途、发布方、声明来源、交互说明和能力/数据用途；entries 与 residents 均为可选声明，可不提供任何 view。Conversation 菜单与工作台按插件登记呈现，设置页由宿主统一生成元信息与能力控制。声明的 app/conversation 作用域保持原语义；API 2 实例级发现保留对话 UI 描述，打开与服务调用再按目标重新授权。API 1 保留可读与控制，缺失元信息标为待完善。
 
 独立 WebUI SDK 提供驻留生命周期、当前阅读上下文和 custom 浮层。领域交互、订阅与数据解释由所属插件维护；宿主按 publication 和身份释放实例。公开协议只声明通用能力，Memo/Patchouli 等业务对象不进入宿主。具体接口见独立 WebUI 的 UI-SDK 文档；采用记录见[插件自主交互](../changes/plugin-ui.md)。
+
+## 受信 Mod 组合
+
+[Mod 契约](../reference/MOD-FOUNDATION.md)分别说明显式选择、装配就绪、原 Session 实际依赖和当前登录的协议校对。受限 Action 在服务端绑定本人、登录、节点启动、原目标、版本、分面代与当前权限。同一登录的 Client 各自校对，页面证明有界且可重新取得。处理中的调用按自己的实时授权核验，页面重校不影响它；真正撤权仍阻断发布。校对不授予新权限。确认写前竞争时仅拒绝当前调用。读原操作按原身份和现有授权独立核对；与调用者失联、协商失败或升级均不触发重发。
+
+Conversation 状态、格式要求和原回执在所属 Session 的一个有界事务内发布。旧格式读、原位写、接手续行分别判断。失去可选实现仍可使用其他分面；证据不足时仅停止依赖它的操作。访问旧登记时，在线运行报告与只读预检分别标识。
 
 ## 服务与可选 facets
 
