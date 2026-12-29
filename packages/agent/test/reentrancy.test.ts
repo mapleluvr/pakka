@@ -28,15 +28,19 @@ test("queued observer replacement cannot run before actual core handoff", { time
 			user = host.connect("user", ["input.submit"]);
 		await user.submit({ key: "start", text: "START" });
 		await entered.promise;
+		const states: string[] = [];
 		host.subscribe((event) => {
+			if (event.type === "receipt" && event.receipt.key === "reentrant") states.push(event.receipt.state);
 			if (event.type === "receipt" && event.receipt.key === "reentrant" && event.receipt.state === "queued")
 				replacement = host.newSession();
 		});
 		const queued = await user.submit({ key: "reentrant", text: "STALE", mode: "followUp" });
 		assert.ok(replacement);
-		assert.equal(user.receipt(queued.id)?.state, "unknown");
+		assert.equal(queued.state, "queued");
+		assert.equal(user.receipt(queued.id)?.reason, "Cancelled before persistence");
 		release.resolve();
 		await replacement;
+		assert.deepEqual(states, ["queued", "unknown", "released"]);
 		assert.equal(user.receipt(queued.id)?.state, "released");
 		assert.equal(f.requests.length, 1, "cancelled input never dispatched before replacement");
 	} finally {

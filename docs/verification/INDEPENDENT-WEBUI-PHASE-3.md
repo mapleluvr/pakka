@@ -2,7 +2,7 @@
 
 ## 对象与结论
 
-阶段 2 基线为 Pakka `ed05a2f202df5fd77b7c919b5eb8e545fde06e99` 与独立前端 `977b138c074fcc17a16ba4ad00bfc7ca76b3332b`。本轮补齐静态应用归档命令和 [固定配对](../../integrations/webui/README.md)，完成 [phase-3](../../openspec/changes/plan-independent-webui/phase-3.md) 的独立构建、两个前端候选及启动前不兼容拒绝。阶段 3 的 5.1–5.2 已通过；这不表示阶段 4–5、默认交付或发行已完成。
+阶段 2 基线为 Pakka `ed05a2f202df5fd77b7c919b5eb8e545fde06e99` 与独立前端 `977b138c074fcc17a16ba4ad00bfc7ca76b3332b`。本轮补齐静态应用归档命令和 [固定配对](../../product/README.md)，完成 [phase-3](../../openspec/changes/plan-independent-webui/phase-3.md) 的独立构建、两个前端候选及启动前不兼容拒绝。阶段 3 的 5.1–5.2 已通过；这不表示阶段 4–5、默认交付或发行已完成。
 
 当前完整应用：`pakka-webui-app-0.1.0-bc3c6f49f4e6e11b.tgz`，1,184,383 字节，SHA-256 `bc3c6f49f4e6e11b2ffbc947e35df1b0504f552726e715c752d4fba345f68482`；manifest 为 `418033338b02ad0f6dec8ab24dcbbf3278b9d71b8f8454197418f9669d396e15`。共 637 声明资产、639 归档成员，包含六项上游许可文件。内容、成员集合和全部资产 hash 已核对；SDK 仍单独交付。
 

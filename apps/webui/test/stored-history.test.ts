@@ -158,6 +158,13 @@ test("Stored history HTTP: an unloaded original Session is readable without taki
 		const beforeDatabase = await readFile(childFile);
 		const beforeWal = await readFile(childFile + "-wal");
 
+		// A read grant survives owner unavailability. No receipt or work fact is asserted without that owner.
+		const probe = { op: "primary-work.read" as const, target: fork, receiptId: "retained-input" };
+		const unavailable = await viewer.service(probe);
+		assert.equal(unavailable.kind, "primary-work");
+		if (unavailable.kind !== "primary-work") throw Error("Wrong result");
+		assert.deepEqual(unavailable.inspection, { status: "unavailable" });
+		await assert.rejects(viewer.service({ ...probe, target: parent }), { code: "FORBIDDEN" });
 		const resolved = await viewer.service({ op: "resource.resolve", reference: address(fork) });
 		assert.equal(resolved.kind, "resource");
 		if (resolved.kind !== "resource") throw Error("Wrong result");

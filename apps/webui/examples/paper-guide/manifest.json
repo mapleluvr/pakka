@@ -1,0 +1,12 @@
+{
+	"api": 1,
+	"id": "paper-guide",
+	"version": "1.0.0",
+	"title": "Paper guide",
+	"facets": {
+		"agent": "agent.mjs"
+	},
+	"commands": [],
+	"interfaces": [],
+	"actions": []
+}

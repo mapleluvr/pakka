@@ -11,9 +11,9 @@
 
 SDK 保持 `pi-durable@1.4.0-pakka.1`，其归档 SHA-256 为 `7fd9f3310dfa003a9077139a25faf93567922a065461fa3767dd5a1066efa891`，Pi AI/Chord/Telemetry 及 Durable 必需的 pi-codemode 为 1.4.0。没有修改 SDK 补丁或手改安装依赖。Windows、Node 24.18.0，独立临时 profile、真实 localhost OpenAI-completions provider；不读取用户凭据、不调用付费模型。
 
-工作起点为 Host `5dcc4cd`、Dynamite `279eb83`。固定工作副本在[source manifest](evidence/compressor-conversation-isolation/source-manifest.json)逐文件记录；两个归档的全部自身 dist 文件与当时构建输出逐字节相同。安装消费独立的 tgz、compiled exports 与公开 declarations，没有 workspace link、根 overrides 或生产 oracle。机器身份在[新配对](../../integrations/dynamite/compresser-conversation-pairing.json)。
+工作起点为 Host `5dcc4cd`、Dynamite `279eb83`。固定工作副本在[source manifest](evidence/compressor-conversation-isolation/source-manifest.json)逐文件记录；两个归档的全部自身 dist 文件与当时构建输出逐字节相同。安装消费独立的 tgz、compiled exports 与公开 declarations，没有 workspace link、根 overrides 或生产 oracle。机器身份在[新配对](../../docs/archive/integrations/dynamite/compresser-conversation-pairing.json)。
 
-[上一版 aggregate-policy 试行](COMPRESSER-SESSION-TRIAL-ISOLATION.md)及其[机器配对](../../integrations/dynamite/compresser-trial-pairing.json)保留原范围；Dynamite 的 [0.4.0 pairing](../../../pakka-dynamite/integrations/pakka/0.4.0-pairing.json)保留原字节。旧版的共享封存不是新契约的验收。早一轮安装通过的 Dynamite 归档 `b695629fcd0e68a7f7b0158f125be2b92ef05f979a58b40eee4f2aec0ef89954` 仅对应当时包内文档；改正当前验证链接后重新打包，并以表中最终字节完整重跑 68 项，未沿用旧安装结果。
+[上一版 aggregate-policy 试行](COMPRESSER-SESSION-TRIAL-ISOLATION.md)及其[机器配对](../../docs/archive/integrations/dynamite/compresser-trial-pairing.json)保留原范围；Dynamite 的 [0.4.0 pairing](https://github.com/mapleluvr/pakka-dynamite/blob/9a687f625099e524711a441b0c119e70974e3788/integrations/pakka/0.4.0-pairing.json)保留原字节。旧版的共享封存不是新契约的验收。早一轮安装通过的 Dynamite 归档 `b695629fcd0e68a7f7b0158f125be2b92ef05f979a58b40eee4f2aec0ef89954` 仅对应当时包内文档；改正当前验证链接后重新打包，并以表中最终字节完整重跑 68 项，未沿用旧安装结果。
 
 ## 结果
 

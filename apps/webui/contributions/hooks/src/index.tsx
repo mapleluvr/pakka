@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Button } from "@astryxdesign/core/Button";
 import type { ExtensionServiceBinding } from "@pakka/client/extensions";
 import type { UiViewProps } from "@pakka/webui-sdk";
+import { useInlinePanelFocus } from "../../shared/src/inline-panel-focus.ts";
 import * as data from "./data.ts";
 import * as requests from "./requests.ts";
 import { Setup } from "./Setup.tsx";
@@ -28,12 +29,24 @@ function Admissions({
 	hook,
 	signal,
 	close,
+	fallbackFocusRef,
+	triggerFocusRef,
 }: {
 	bindings: ExtensionServiceBinding;
 	hook: data.Hook;
 	signal: AbortSignal;
 	close(): void;
+	fallbackFocusRef: RefObject<HTMLElement | null>;
+	triggerFocusRef?: RefObject<HTMLElement | null>;
 }) {
+	const panelRef = useRef<HTMLElement>(null);
+	useInlinePanelFocus({
+		open: true,
+		panelRef,
+		fallbackRef: fallbackFocusRef,
+		triggerRef: triggerFocusRef,
+		targetKey: hook.id,
+	});
 	const [rows, setRows] = useState<readonly data.Admission[] | null>(null),
 		[problem, setProblem] = useState("");
 	const [revision, setRevision] = useState(0),
@@ -56,7 +69,19 @@ function Admissions({
 	const pages = Math.max(1, Math.ceil((rows?.length ?? 0) / 20)),
 		current = Math.min(page, pages - 1);
 	return (
-		<section className="hook-panel hook-stack" aria-label={"接纳记录 " + hook.id}>
+		<section
+			ref={panelRef}
+			tabIndex={-1}
+			className="hook-panel hook-stack"
+			aria-label={"接纳记录 " + hook.id}
+			onKeyDown={(event) => {
+				if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+					event.preventDefault();
+					event.stopPropagation();
+					close();
+				}
+			}}
+		>
 			<div className="hook-heading">
 				<h3>接纳记录</h3>
 				<div className="hook-actions">
@@ -128,8 +153,10 @@ export function Hooks({ ui, bindings }: UiViewProps<ExtensionServiceBinding>) {
 	const root = useRef<HTMLElement>(null),
 		form = useRef<HTMLFormElement>(null);
 	const setupFocus = useRef<HTMLButtonElement | null>(null),
-		confirmationFocus = useRef<HTMLButtonElement | null>(null);
+		confirmationFocus = useRef<HTMLButtonElement | null>(null),
+		admissionsFocus = useRef<HTMLButtonElement | null>(null);
 	const confirmationRoot = useRef<HTMLElement>(null),
+		listHeading = useRef<HTMLHeadingElement>(null),
 		locks = useRef(new Set<string>());
 	const [pending, setPending] = useState(() => requests.read(key, target));
 	const [draft, setDraft] = useState<data.Create>(() => {
@@ -188,9 +215,13 @@ export function Hooks({ ui, bindings }: UiViewProps<ExtensionServiceBinding>) {
 		)
 			setSetup(null);
 	}, [view, readProblem, setup, target]);
-	useEffect(() => {
-		if (confirmation && visible) confirmationRoot.current?.focus();
-	}, [confirmation, visible]);
+	useInlinePanelFocus({
+		open: Boolean(visible && view?.canManage && confirmation),
+		panelRef: confirmationRoot,
+		fallbackRef: listHeading,
+		triggerRef: confirmationFocus,
+		targetKey: confirmation ? `${confirmation.hook.id}:${confirmation.action}` : null,
+	});
 	useEffect(() => {
 		if (!visible || signal.aborted) return;
 		const controller = new AbortController(),
@@ -234,11 +265,9 @@ export function Hooks({ ui, bindings }: UiViewProps<ExtensionServiceBinding>) {
 		pending === "unreadable" || pendingFor(slot) || busy.includes(slot) || Boolean(readProblem);
 	function hideSetup() {
 		setSetup(null);
-		if (setupFocus.current?.isConnected) setupFocus.current.focus({ preventScroll: true });
 	}
 	function hideConfirmation() {
 		setConfirmation(null);
-		if (confirmationFocus.current?.isConnected) confirmationFocus.current.focus({ preventScroll: true });
 	}
 	function notice(original: requests.Pending, text: string) {
 		setNotices((previous) => ({
@@ -545,6 +574,13 @@ export function Hooks({ ui, bindings }: UiViewProps<ExtensionServiceBinding>) {
 							tabIndex={-1}
 							className="hook-pending hook-stack"
 							aria-label={confirmation.action === "rotate" ? "确认轮换密钥" : "确认移除 Webhook"}
+							onKeyDown={(event) => {
+								if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing) {
+									event.preventDefault();
+									event.stopPropagation();
+									hideConfirmation();
+								}
+							}}
 						>
 							<h2>{confirmation.action === "rotate" ? "轮换密钥？" : "移除 Webhook？"}</h2>
 							<p>
@@ -575,7 +611,9 @@ export function Hooks({ ui, bindings }: UiViewProps<ExtensionServiceBinding>) {
 					)}
 					<section className="hook-stack" aria-label="Webhook 清单">
 						<div className="hook-heading">
-							<h2>Webhook 清单</h2>
+							<h2 ref={listHeading} tabIndex={-1}>
+								Webhook 清单
+							</h2>
 							<label className="hook-stack hook-tight">
 								搜索已读取 Webhook
 								<input
@@ -646,7 +684,14 @@ export function Hooks({ ui, bindings }: UiViewProps<ExtensionServiceBinding>) {
 											/>
 										</>
 									)}
-									<Button label="接纳记录" variant="ghost" onClick={() => setAdmissions(row.id)} />
+									<Button
+										label="接纳记录"
+										variant="ghost"
+										onClick={(event) => {
+											admissionsFocus.current = event.currentTarget;
+											setAdmissions(row.id);
+										}}
+									/>
 								</div>
 								<details>
 									<summary>Webhook 身份</summary>
@@ -659,6 +704,8 @@ export function Hooks({ ui, bindings }: UiViewProps<ExtensionServiceBinding>) {
 										hook={selectedSetup}
 										signal={signal}
 										close={hideSetup}
+										fallbackFocusRef={listHeading}
+										triggerFocusRef={setupFocus}
 									/>
 								)}
 								{visible && selectedAdmissions?.id === row.id && (
@@ -668,6 +715,8 @@ export function Hooks({ ui, bindings }: UiViewProps<ExtensionServiceBinding>) {
 										hook={selectedAdmissions}
 										signal={signal}
 										close={() => setAdmissions(null)}
+										fallbackFocusRef={listHeading}
+										triggerFocusRef={admissionsFocus}
 									/>
 								)}
 							</article>

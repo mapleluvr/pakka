@@ -22,6 +22,7 @@ import {
 	facetKey,
 	hash,
 	prepareFacets,
+	providersCurrent,
 	refuse,
 } from "./extension-source.ts";
 import type { AcceptedFacet, ExtensionSource } from "./extension-source.ts";
@@ -40,6 +41,7 @@ interface FacetLifecycleOptions {
 	readonly runtime: Runtime;
 	readonly people: PocketPeople;
 	readonly sources: readonly ExtensionSource[];
+	readonly mods: readonly AcceptedFacet[];
 	readonly hasService: (name: string) => boolean;
 	readonly legacy: {
 		readonly disabled: readonly string[];
@@ -154,11 +156,12 @@ export async function createFacetLifecycle(options: FacetLifecycleOptions) {
 		entry: AcceptedFacet,
 		enabled: boolean,
 		initialization: FacetState["initialization"],
+		artifact = entry.hash,
 	): FacetState => ({
 		schema: 1,
 		extension: entry.view.manifest.id,
 		facet: entry.view.facet,
-		hash: entry.hash,
+		hash: artifact,
 		generation: entry.view.generation,
 		enabled,
 		initialization,
@@ -225,17 +228,26 @@ export async function createFacetLifecycle(options: FacetLifecycleOptions) {
 			}
 		}
 	}
+	function bindProviders(entry: AcceptedFacet) {
+		entry.providers = entry.dependencies?.map((key) => ({
+			key,
+			generation: entries.get(key)!.view.generation,
+		}));
+	}
 	function serialize<T>(key: string, effect: () => Promise<T>): Promise<T> {
-		const operation = (lanes.get(key) ?? Promise.resolve()).then(effect);
+		// Reserve the consumer and all direct, mandatory provider lanes together.
+		// No nested acquisition; unrelated controls never wait for this activation.
+		const keys = new Set([key, ...(entries.get(key)?.dependencies ?? [])]);
+		const operation = Promise.all(Array.from(keys, (k) => lanes.get(k))).then(effect);
 		const tail = operation.then(
 			() => {},
 			() => {},
 		);
-		lanes.set(key, tail);
+		for (const k of keys) lanes.set(k, tail);
 		active.add(operation);
 		void tail.then(() => {
 			active.delete(operation);
-			if (lanes.get(key) === tail) lanes.delete(key);
+			for (const k of keys) if (lanes.get(k) === tail) lanes.delete(k);
 		});
 		return operation;
 	}
@@ -252,7 +264,17 @@ export async function createFacetLifecycle(options: FacetLifecycleOptions) {
 			entries.set(facetKey(id, entry.view.facet), entry);
 		}
 	}
+	for (const entry of options.mods) {
+		if (installationIds.has(entry.view.manifest.id)) return refuse("CONFLICT");
+		collision(entry);
+		entries.set(facetKey(entry.view.manifest.id, entry.view.facet), entry);
+	}
 	async function initialize(entry: AcceptedFacet) {
+		if (entry.dependencies?.some((key) => entries.get(key)?.view.phase !== "ready")) {
+			entry.view = frozen({ ...entry.view, phase: "unknown" });
+			return;
+		}
+		bindProviders(entry);
 		const before = await saved(entry, live);
 		const enabled = before.value?.enabled ?? !options.legacy.disabled.includes(entry.view.manifest.id);
 		const uncertain = before.value
@@ -262,7 +284,13 @@ export async function createFacetLifecycle(options: FacetLifecycleOptions) {
 					(row) => row.extension === entry.view.manifest.id && row.state !== "ready",
 				);
 		const needsActivation = enabled && !uncertain;
-		const beginning = state(entry, enabled, uncertain ? "unknown" : needsActivation ? "loading" : "ready");
+		// Keep the identity of the unconfirmed attempt across repeated restarts.
+		const beginning = state(
+			entry,
+			enabled,
+			uncertain ? "unknown" : needsActivation ? "loading" : "ready",
+			uncertain ? before.value?.hash : entry.hash,
+		);
 		await commit(
 			{
 				reads: [{ key: before.key, version: before.version }],
@@ -282,7 +310,7 @@ export async function createFacetLifecycle(options: FacetLifecycleOptions) {
 					await commit(
 						{
 							reads: [{ key: current.key, version: current.version }],
-							writes: [{ key: current.key, data: data(state(entry, enabled, "unknown")) }],
+							writes: [{ key: current.key, data: data(state(entry, enabled, "unknown", beginning.hash)) }],
 							append: [],
 						},
 						owned,
@@ -316,7 +344,14 @@ export async function createFacetLifecycle(options: FacetLifecycleOptions) {
 			);
 		}
 	}
-	const initialized = await Promise.allSettled([...entries.values()].map(initialize));
+	const initialized = await Promise.allSettled([...entries.values()].filter((e) => !e.mod).map(initialize));
+	// Fixed contributions follow the topological plan; a failed provider cannot authorize a dependent module.
+	if (!initialized.some((r) => r.status === "rejected"))
+		for (const mod of options.mods) {
+			const [result] = await Promise.allSettled([initialize(mod)]);
+			initialized.push(result);
+			if (result.status === "rejected") break;
+		}
 	const errors = initialized.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
 	if (errors.length) {
 		closed = true;
@@ -342,11 +377,26 @@ export async function createFacetLifecycle(options: FacetLifecycleOptions) {
 			}
 			const previous = entries.get(key);
 			if (!previous || previous.view.generation !== change.expectedGeneration) return refuse("CONFLICT");
+			const replacement = previous.mod && change.action === "reload";
+			if (
+				change.action !== "disable" &&
+				previous.dependencies?.some((key) => entries.get(key)?.view.phase !== "ready")
+			)
+				return refuse();
+			if (
+				(previous.mod || change.action === "disable") &&
+				[...entries.values()].some((row) => row.view.phase === "ready" && row.dependencies?.includes(key))
+			)
+				return refuse("CONFLICT");
 			const before = await saved(previous, check);
 			if (!before.value || before.value.generation !== previous.view.generation) return refuse("CONFLICT");
 			if (change.action === "enable" && before.value.initialization !== "ready") return refuse("CONFLICT");
+			// For locked contributions "reload" is explicit recovery on the new, already
+			// verified installation only. Never consult the directory for a replacement.
+			if (replacement && (before.value.initialization === "ready" || before.value.hash === previous.hash))
+				return refuse("UNSUPPORTED");
 			let next: AcceptedFacet;
-			if (change.action === "reload") {
+			if (change.action === "reload" && !previous.mod) {
 				[next] = await prepareFacets(previous.source, change.facet);
 				if (
 					!next ||
@@ -363,6 +413,15 @@ export async function createFacetLifecycle(options: FacetLifecycleOptions) {
 			if (entries.get(key) !== previous) return refuse("CONFLICT");
 			const enabled =
 				change.action === "disable" ? false : change.action === "enable" ? true : before.value.enabled;
+			if (enabled) bindProviders(next);
+			const publishing = () => {
+				check();
+				if (enabled && !providersCurrent(next, entries)) return refuse("CONFLICT");
+			};
+			const artifact =
+				change.action === "disable" && before.value.initialization !== "ready"
+					? before.value.hash
+					: next.hash;
 			const unknown: ExtensionControlReceipt = frozen({ ...change, actorId: person.id, state: "unknown" });
 			collision(next, key);
 			reservations.set(key, next);
@@ -374,13 +433,13 @@ export async function createFacetLifecycle(options: FacetLifecycleOptions) {
 							{ key: prior.key, version: prior.version },
 						],
 						writes: [
-							{ key: before.key, data: data(state(next, enabled, "loading")) },
+							{ key: before.key, data: data(state(next, enabled, "loading", artifact)) },
 							{ key: prior.key, data: data(unknown) },
 						],
 						append: [],
 						work: [{ key: prior.key, state: "unknown" }],
 					},
-					check,
+					publishing,
 				);
 			} catch (error) {
 				if (error instanceof Error && "code" in error && error.code === "conflict") return refuse("CONFLICT");
@@ -395,7 +454,7 @@ export async function createFacetLifecycle(options: FacetLifecycleOptions) {
 			let receipt: ExtensionControlReceipt = unknown;
 			try {
 				await activate(next, enabled, change.action === "reload", () => {
-					check();
+					publishing();
 					if (entries.get(key) !== next) return refuse();
 				});
 				check();
@@ -427,13 +486,13 @@ export async function createFacetLifecycle(options: FacetLifecycleOptions) {
 							{ key: operation.key, version: operation.version },
 						],
 						writes: [
-							{ key: latest.key, data: data(state(next, enabled, initialization)) },
+							{ key: latest.key, data: data(state(next, enabled, initialization, artifact)) },
 							{ key: operation.key, data: data(done) },
 						],
 						append: [],
 						work: [{ key: operation.key, state: null }],
 					},
-					check,
+					publishing,
 				);
 				next.view = frozen({ ...next.view, phase: publication.phase });
 				receipt = done;
@@ -443,7 +502,7 @@ export async function createFacetLifecycle(options: FacetLifecycleOptions) {
 				await commit(
 					{
 						reads: [{ key: latest.key, version: latest.version }],
-						writes: [{ key: latest.key, data: data(state(next, enabled, "unknown")) }],
+						writes: [{ key: latest.key, data: data(state(next, enabled, "unknown", artifact)) }],
 						append: [],
 					},
 					owned,

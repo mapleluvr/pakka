@@ -164,6 +164,17 @@ test("Input recovery: exact original lookup survives response loss and Session r
 		const history = await peer.request({ op: "input.history", target: a.ref });
 		const admitted = history.page.items[0]!.receipt;
 		await terminal.request({ op: "wait", id: admitted.id, sessionId: a.ref.sessionId });
+		const caps = await peer.request({ op: "capabilities" });
+		assert.ok(caps.capabilities.features.includes("primary-work.read"));
+		const inspection = { op: "primary-work.read" as const, target: admitted.target, receiptId: admitted.id };
+		const { inspection: originalWork } = await peer.request(inspection);
+		assert.equal(originalWork.status, "found");
+		if (originalWork.status !== "found") throw Error("Missing primary work");
+		assert.equal(originalWork.attemptCount, 1);
+		assert.equal(originalWork.attempts[0]?.status, "response");
+		assert.equal(originalWork.eligibility.reason, "settled");
+		assert.equal(JSON.stringify(originalWork).includes(original.input.text), false);
+		const pinned = { ...inspection, workId: originalWork.workId };
 		const changed = await peer.request({
 			op: "conversation-configuration.write",
 			change: {
@@ -178,6 +189,12 @@ test("Input recovery: exact original lookup survives response loss and Session r
 			(await peer.request({ op: "input.history", target: currentRef })).page.items[0]?.receipt.id,
 			admitted.id,
 		);
+		// The new model binding authorizes the read; only the original receipt target identifies the input.
+		await assert.rejects(services.request({ ...pinned, target: currentRef }), { code: "FORBIDDEN" });
+		await assert.rejects(services.request({ ...pinned, target: b.ref }), { code: "FORBIDDEN" });
+		await assert.rejects(services.request({ ...pinned, receiptId: original.input.requestId }), {
+			code: "FORBIDDEN",
+		});
 		const found = await services.request({ op: "input.lookup", original });
 		assert.ok(found.receipt);
 		assert.deepEqual(found.target, a.ref);
@@ -210,6 +227,16 @@ test("Input recovery: exact original lookup survives response loss and Session r
 		const after = await services.request({ op: "input.lookup", original });
 		assert.equal(after.receipt?.id, found.receipt.id);
 		assert.equal(after.receipt?.status, "done");
+		const checked = await services.request(pinned);
+		assert.equal(checked.actorId, personId);
+		assert.equal(checked.inspection.status, "found");
+		if (checked.inspection.status !== "found") throw Error("Missing reopened work");
+		assert.equal(checked.inspection.workId, originalWork.workId);
+		assert.equal(checked.inspection.entryId, after.receipt?.entryId);
+		assert.deepEqual(checked.inspection.attempts, originalWork.attempts);
+		assert.deepEqual((await services.request({ ...pinned, workId: crypto.randomUUID() })).inspection, {
+			status: "unlinked",
+		});
 		const inputs = await services.request({ op: "input.history", target: currentRef });
 		assert.equal(inputs.page.items[0]?.receipt.id, found.receipt.id);
 		assert.equal(inputs.page.items[0]?.preview, original.input.text);
@@ -239,6 +266,7 @@ test("Input recovery: exact original lookup survives response loss and Session r
 		await assert.rejects(services.request({ op: "input.history", target: currentRef }), {
 			code: "UNAUTHORIZED",
 		});
+		await assert.rejects(services.request(pinned), { code: "UNAUTHORIZED" });
 		assert.equal(submits, 2); // One accepted input, one rejected stale command.
 		assert.equal(m.f.requests.length, 1);
 	} finally {

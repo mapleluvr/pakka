@@ -1,7 +1,6 @@
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import { lstat, mkdir, open, rename, unlink } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
 	InMemoryCredentialStore,
 	InMemoryModelsStore,
@@ -13,6 +12,8 @@ import type { Runtime, RuntimeRecord, JsonObject } from "@pakka/agent";
 import type { PocketAuthority, PocketPeople } from "@pakka/server/pocket";
 import {
 	decodeModelConfigurationChange,
+	decodeModelConfigurationOriginal,
+	type ModelConfigurationOriginal,
 	decodeModelConfigurationReceipt,
 	decodeWebUiCommand,
 	decodeWebUiResult,
@@ -31,18 +32,29 @@ import {
 	publicModelDocument,
 	type ModelFileSnapshot,
 } from "./model-configuration-file.ts";
+import { fetchProviderModelIds } from "./provider-model-discovery.ts";
+import { ensureBuiltinProviders, untrustedProviders } from "./provider-routes.ts";
+import { changedCustomRoutes, credentialStatuses, providerConfig } from "./model-credentials.ts";
 import { WebUiServiceRefusal } from "./service-refusal.ts";
 
 export interface ModelConnections {
-	read(actor: PocketAuthority): Promise<ModelConfigurationView>;
-	validate(actor: PocketAuthority, change: ModelConfigurationChange): Promise<boolean>;
+	read(actor: PocketAuthority, credentials?: boolean): Promise<ModelConfigurationView>;
+	validate(
+		actor: PocketAuthority,
+		change: ModelConfigurationChange,
+	): Promise<{ valid: boolean; lookupProof?: string }>;
 	write(actor: PocketAuthority, change: ModelConfigurationChange): Promise<ModelConfigurationReceipt>;
 	lookup(
 		actor: PocketAuthority,
-		original: ModelConfigurationChange,
+		original: ModelConfigurationOriginal,
 	): Promise<ModelConfigurationReceipt | null>;
 	reload(actor: PocketAuthority): Promise<"ready" | "unavailable">;
 	catalog(actor: PocketAuthority, query: ModelCatalogQuery): Promise<ModelCatalogPage>;
+	listProviderModels(
+		actor: PocketAuthority,
+		provider: string,
+		signal?: AbortSignal,
+	): Promise<readonly string[]>;
 	refreshCatalog(
 		actor: PocketAuthority,
 		input: { readonly allowNetwork: boolean; readonly provider?: string },
@@ -81,10 +93,37 @@ function version(record: RuntimeRecord, meta: Meta, file: ModelFileSnapshot): st
 	// The browser's opaque revision must not become a dictionary oracle for redacted credentials.
 	return `${record.version}.${createHmac("sha256", meta.seal).update(file.digest).digest("hex")}`;
 }
+// Only the actor and an opaque, request-specific commitment enter the ledger.
+// A public proof is a query identifier, never a grant or a reusable secret digest.
+function originalRequest(
+	input: ModelConfigurationChange,
+	actorId: string,
+	seal: string,
+): ModelConfigurationOriginal {
+	if (!input.credentials) return input;
+	const lookupProof = createHmac("sha256", seal)
+		.update(
+			JSON.stringify([
+				"provider-credentials.v1",
+				actorId,
+				input.requestId,
+				input.expectedVersion,
+				input.edits,
+				input.credentials,
+			]),
+		)
+		.digest("hex");
+	return { requestId: input.requestId, lookupProof };
+}
+function fingerprint(input: ModelConfigurationOriginal) {
+	return "lookupProof" in input
+		? "credentials." + input.lookupProof
+		: hash([input.expectedVersion, input.edits]);
+}
 function operation(
 	record: RuntimeRecord,
 	actorId: string,
-	input: ModelConfigurationChange,
+	input: ModelConfigurationOriginal,
 ): ModelConfigurationReceipt | null {
 	if (record.version === 0 && record.data === null) return null;
 	const data = record.data;
@@ -95,8 +134,7 @@ function operation(
 		Object.keys(data).sort().join(",") !== "actorId,fingerprint,receipt,schema"
 	)
 		throw new Error("Invalid configuration operation record");
-	if (data.fingerprint !== hash([input.expectedVersion, input.edits]))
-		throw new WebUiServiceRefusal("CONFLICT");
+	if (data.fingerprint !== fingerprint(input)) throw new WebUiServiceRefusal("CONFLICT");
 	const receipt = decodeModelConfigurationReceipt(data.receipt);
 	if (receipt.actorId !== actorId || receipt.requestId !== input.requestId)
 		throw new Error("Configuration operation identity mismatch");
@@ -104,18 +142,18 @@ function operation(
 }
 function operationData(
 	actorId: string,
-	input: ModelConfigurationChange,
+	input: ModelConfigurationOriginal,
 	receipt: ModelConfigurationReceipt,
 ): JsonObject {
 	return {
 		schema: 1,
 		actorId,
-		fingerprint: hash([input.expectedVersion, input.edits]),
+		fingerprint: fingerprint(input),
 		receipt: { ...receipt },
 	};
 }
 
-/** Native configuration adapter. It neither owns a model registry nor accepts browser credential/callback changes. */
+/** Native configuration adapter. Provider Auth and the Pi model registry remain independent. */
 export async function createModelConnections({
 	runtime,
 	people,
@@ -153,13 +191,14 @@ export async function createModelConnections({
 			ready,
 		);
 	}
-	metadata(await records.get("configuration", ready), sourceId);
+	const { seal } = metadata(await records.get("configuration", ready), sourceId);
 	let loadedDigest: string | null = null;
 	try {
 		loadedDigest = (await readModelFile(path)).digest;
 	} catch {
 		/* Invalid native files do not prevent the rest of the workbench from starting. */
 	}
+	let projectionRevision = "";
 	let rows: readonly ModelCatalogItem[] = [],
 		catalogStatus: "ready" | "unavailable" = "unavailable";
 	function authority(actor: PocketAuthority, manage = false) {
@@ -196,16 +235,46 @@ export async function createModelConnections({
 			throw new WebUiServiceRefusal("CONFLICT");
 		return { record, meta, file, version: version(record, meta, file) };
 	}
-	async function prepareFile(file: ModelFileSnapshot) {
+	async function prepareFile(file: ModelFileSnapshot, before: ModelFileSnapshot, check: () => void) {
+		for (const id of await untrustedProviders(file.document)) {
+			if (
+				JSON.stringify(providerConfig(file.document, id)) !==
+				JSON.stringify(providerConfig(before.document, id))
+			)
+				throw new WebUiServiceRefusal("FORBIDDEN");
+		}
+		const routes = changedCustomRoutes(before.document, file.document);
+		if (routes.length) {
+			const previous = publicModelDocument(before.document).protectedPaths;
+			const retained = publicModelDocument(file.document).protectedPaths;
+			for (const id of routes) {
+				const forProvider = (p: readonly (string | number)[]) => p[0] === "providers" && p[1] === id;
+				if (previous.some(forProvider) && retained.some(forProvider))
+					throw new WebUiServiceRefusal("FORBIDDEN");
+			}
+		}
+		check();
 		await mkdir(dirname(path), { recursive: true, mode: 0o700 });
 		await assertPlainPath(dirname(path));
 		await privateDirectory(staging);
 		const temporary = join(staging, "candidate-" + randomUUID() + ".json");
-		await writePrivateText(temporary, file.content);
-		return temporary;
+		if (routes.length) await source.ensureReady();
+		check();
+		const release = routes.length ? await source.holdUncredentialedRoutes?.(routes) : () => {};
+		if (!release) throw new WebUiServiceRefusal("FORBIDDEN");
+		try {
+			check();
+			await writePrivateText(temporary, file.content);
+			return { temporary, release };
+		} catch (error) {
+			release();
+			await removeTemporary(temporary);
+			throw error;
+		}
 	}
 	async function validateFile(temporary: string): Promise<boolean> {
 		const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(10000)]);
+		const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
 		const candidate = await ModelRuntime.create({
 			modelsPath: temporary,
 			credentials: new InMemoryCredentialStore(),
@@ -280,6 +349,7 @@ export async function createModelConnections({
 			);
 		owner.check();
 		rows = next;
+		projectionRevision = source.bind(owner).catalog({ limit: 1 }).revision;
 	}
 	async function reloadNative(owner: { id: string; check(): void }): Promise<"ready" | "unavailable"> {
 		owner.check();
@@ -301,9 +371,11 @@ export async function createModelConnections({
 		}
 	}
 	return Object.freeze({
-		read: async (actor: PocketAuthority): Promise<ModelConfigurationView> => {
-			const owner = authority(actor, true),
-				state = await current(owner.check);
+		read: async (actor: PocketAuthority, credentials = false): Promise<ModelConfigurationView> => {
+			const owner = authority(actor, true);
+			await source.ensureReady?.();
+			owner.check();
+			const state = await current(owner.check);
 			const visible = publicModelDocument(state.file.document);
 			const result = decodeWebUiResult({
 				kind: "model-configuration",
@@ -312,6 +384,7 @@ export async function createModelConnections({
 					source: "models.json",
 					document: visible.document,
 					protectedPaths: visible.protectedPaths,
+					...(credentials ? { credentials: await credentialStatuses(state.file.document) } : {}),
 					load: loadedDigest === state.file.digest && nativeReady(owner) ? "ready" : "unavailable",
 				},
 			});
@@ -324,18 +397,21 @@ export async function createModelConnections({
 				owner = authority(actor, true),
 				state = await current(owner.check);
 			if (state.version !== input.expectedVersion) throw new WebUiServiceRefusal("CONFLICT");
+			await ensureBuiltinProviders();
 			const candidate = editModelFile(state.file, input),
-				temporary = await prepareFile(candidate);
+				{ temporary, release } = await prepareFile(candidate, state.file, owner.check);
 			try {
 				const valid = await validateFile(temporary);
 				if ((await current(owner.check)).version !== state.version) throw new WebUiServiceRefusal("CONFLICT");
-				return valid;
+				const original = originalRequest(input, owner.id, seal);
+				return valid && "lookupProof" in original ? { valid, lookupProof: original.lookupProof } : { valid };
 			} finally {
+				release();
 				await removeTemporary(temporary);
 			}
 		},
-		lookup: async (actor: PocketAuthority, raw: ModelConfigurationChange) => {
-			const input = decodeModelConfigurationChange(raw),
+		lookup: async (actor: PocketAuthority, raw: ModelConfigurationOriginal) => {
+			const input = decodeModelConfigurationOriginal(raw),
 				owner = authority(actor, true);
 			return operation(await records.get(key(owner.id, input.requestId), owner.check), owner.id, input);
 		},
@@ -343,15 +419,17 @@ export async function createModelConnections({
 			serial(async () => {
 				const input = decodeModelConfigurationChange(raw),
 					owner = authority(actor, true),
-					operationKey = key(owner.id, input.requestId);
+					operationKey = key(owner.id, input.requestId),
+					original = originalRequest(input, owner.id, seal);
 				const previousRecord = await records.get(operationKey, owner.check),
-					previous = operation(previousRecord, owner.id, input);
+					previous = operation(previousRecord, owner.id, original);
 				if (previous) return previous;
 				const state = await current(owner.check);
 				if (state.meta.pending) throw new WebUiServiceRefusal("UNKNOWN");
 				if (state.version !== input.expectedVersion) throw new WebUiServiceRefusal("CONFLICT");
+				await ensureBuiltinProviders();
 				const candidate = editModelFile(state.file, input),
-					temporary = await prepareFile(candidate);
+					{ temporary, release } = await prepareFile(candidate, state.file, owner.check);
 				const lockPath = join(staging, "writer.lock");
 				let lock: Awaited<ReturnType<typeof open>> | undefined,
 					prepared = false;
@@ -383,7 +461,7 @@ export async function createModelConnections({
 							],
 							writes: [
 								{ key: "configuration", data: metaData({ ...state.meta, pending: operationKey }) },
-								{ key: operationKey, data: operationData(owner.id, input, unknown) },
+								{ key: operationKey, data: operationData(owner.id, original, unknown) },
 							],
 							append: [],
 						},
@@ -419,7 +497,7 @@ export async function createModelConnections({
 							],
 							writes: [
 								{ key: "configuration", data: metaData({ ...meta, pending: null }) },
-								{ key: operationKey, data: operationData(owner.id, input, receipt) },
+								{ key: operationKey, data: operationData(owner.id, original, receipt) },
 							],
 							append: [],
 						},
@@ -431,6 +509,7 @@ export async function createModelConnections({
 					if (prepared) throw new WebUiServiceRefusal("UNKNOWN");
 					throw error;
 				} finally {
+					release();
 					await removeTemporary(temporary);
 					if (lock) {
 						const held = await lock.stat();
@@ -446,7 +525,9 @@ export async function createModelConnections({
 		catalog: async (actor: PocketAuthority, query: ModelCatalogQuery): Promise<ModelCatalogPage> => {
 			decodeWebUiCommand({ op: "model-catalog.read", query });
 			const owner = authority(actor);
-			if (nativeReady(owner) && catalogStatus !== "ready") {
+			await source.ensureReady?.();
+			owner.check();
+			if (nativeReady(owner) && projectionRevision !== source.bind(owner).catalog({ limit: 1 }).revision) {
 				publishCatalog(owner);
 				catalogStatus = "ready";
 			}
@@ -476,6 +557,24 @@ export async function createModelConnections({
 			owner.check();
 			return result.page;
 		},
+		listProviderModels: (actor: PocketAuthority, provider: string, requestSignal?: AbortSignal) => serial(async () => {
+			const owner = authority(actor, true);
+			const grant = people.lease(actor, "extensions.install", { ttlMs: 15000 });
+			try {
+				const signal = AbortSignal.any([grant.signal, lifetime.signal, AbortSignal.timeout(12000), ...(requestSignal ? [requestSignal] : [])]);
+				const check = () => { signal.throwIfAborted(); grant.check(); owner.check(); };
+				await source.ensureReady();
+				check();
+				const file = await readModelFile(path);
+				const untrusted = await untrustedProviders(file.document);
+				check();
+				if (loadedDigest !== file.digest || !nativeReady(owner) || untrusted.includes(provider)) throw new WebUiServiceRefusal("CONFLICT");
+				const configs = file.document.providers as Record<string, { api?: string }> | undefined;
+				const ids = await fetchProviderModelIds(source.models(), provider, configs && Object.hasOwn(configs,provider) ? configs[provider]?.api : undefined, signal, check);
+				check();
+				return ids;
+			} finally { grant.close(); }
+		}),
 		refreshCatalog: (
 			actor: PocketAuthority,
 			input: { readonly allowNetwork: boolean; readonly provider?: string },
@@ -483,18 +582,27 @@ export async function createModelConnections({
 			serial(async () => {
 				decodeWebUiCommand({ op: "model-catalog.refresh", ...input });
 				const owner = authority(actor, true);
+				await source.ensureReady?.();
+				owner.check();
 				if (input.provider && !source.models().getProvider(input.provider))
 					throw new WebUiServiceRefusal("INVALID_REQUEST");
-				const result = await source.models().refresh({
-					allowNetwork: input.allowNetwork,
-					force: input.allowNetwork,
-					...(input.provider ? { providers: [input.provider] } : {}),
-					signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(10000)]),
-				});
-				owner.check();
-				catalogStatus = result.aborted || result.errors.size ? "unavailable" : "ready";
-				if (catalogStatus === "ready") publishCatalog(owner);
-				return catalogStatus;
+				const grant = people.lease(actor, "extensions.install", { ttlMs: 30000 });
+				try {
+					const refresh = source.refreshCatalog ?? ((input) => source.models().refresh(input));
+					const result = await refresh({
+						allowNetwork: input.allowNetwork && process.env.PI_OFFLINE === undefined,
+						force: input.allowNetwork,
+						...(input.provider ? { providers: [input.provider] } : {}),
+						signal: AbortSignal.any([grant.signal, lifetime.signal, AbortSignal.timeout(10000)]),
+					});
+					grant.check();
+					owner.check();
+					catalogStatus = result.aborted || result.errors.size ? "unavailable" : "ready";
+					if (catalogStatus === "ready") publishCatalog(owner);
+					return catalogStatus;
+				} finally {
+					grant.close();
+				}
 			}),
 		close: async () => {
 			if (closed) return;

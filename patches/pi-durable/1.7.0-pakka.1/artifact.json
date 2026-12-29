@@ -1,0 +1,9 @@
+{
+	"filename": "earendil-works-pi-durable-1.7.0-pakka.1.tgz",
+	"sha256": "823d098b3132cdf42099521c78af7f35f3c4f4090cdeaa9a97756fedfda6f37c",
+	"upstreamCommit": "fb0fe823539f6d04850f6e34748c01f01f212e1f",
+	"upstreamVersion": "1.7.0",
+	"patchedVersion": "1.7.0-pakka.1",
+	"sourcePatchSha256": "6468bd69792d605e08bad42612bdabb90e0a67657b704f278c17afa436539179",
+	"buildLockSha256": "9f392b95ba8f410e2da59e7c263bb9d6c1371cfda81d4d0b0455950a4e803196"
+}

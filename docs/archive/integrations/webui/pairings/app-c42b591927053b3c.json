@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "frontend": {
+    "schema": 1,
+    "application": {
+      "name": "@pakka/webui-app",
+      "version": "0.1.0"
+    },
+    "archive": {
+      "file": "../app/pakka-webui-app-0.1.0-c42b591927053b3c.tgz",
+      "sha256": "c42b591927053b3c5ae2e697dce5e32fa1dd1644154c1c896f6b43a66db7d96d",
+      "bytes": 1370718
+    },
+    "manifestSha256": "cddead509dbd937c5ea068919ee346390017d247519d00845db12d85a6ffb24f",
+    "assetSchema": 2,
+    "requires": {
+      "services": 7,
+      "workbench": 3,
+      "extensions": 3
+    },
+    "runtime": {
+      "id": "react19-astryx0.7.15",
+      "sdk": "0.1.0",
+      "packages": {
+        "react": "19.3.1",
+        "react-dom": "19.3.1",
+        "@astryxdesign/core": "0.7.15",
+        "@astryxdesign/theme-neutral": "0.7.15",
+        "@stylexjs/stylex": "0.19.2",
+        "lucide-react": "1.73.0"
+      }
+    },
+    "entry": "/",
+    "files": 716,
+    "repository": "https://github.com/mapleluvr/pakka-webui",
+    "sourceBase": "62a9730f76bbecc8a6a496d5e8d77c653b6aef9d",
+    "workingTreeInputsSha256": "42b3a99f4ddfa4dba7b3610f41e8349f1be75d3fbe06e7ce4ddaf0194dd8e93e"
+  },
+  "backend": {
+    "sourceBase": "4cc20686d8a2a33ec4500ddef03c1d1c7ea85fc9",
+    "source": "Fixed frontend: shared field input state, current-value removal and Notebook editing position",
+    "nodeMajor": 24
+  },
+  "mode": "default-fixed-frontend",
+  "contract": "../../../docs/reference/WEBUI-SERVICES.md"
+}

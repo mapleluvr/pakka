@@ -117,3 +117,14 @@ WebUI SHALL 能够只消费声明的公开客户端、协议、UI SDK 与固定�
 - **WHEN** 用户显式保存个人默认，或有配置权限者编辑提供商/模型参数
 - **THEN** 个人默认可跨设备使用，不修改已有 Conversation 或覆盖 MAS/工作流的显式选择；实例配置编辑使用有校验、冲突和回执的公开服务
 - **AND** 常用参数通过可视化页面编辑，高级能力保留适用的原生继承/覆盖语义，已存秘密不回填普通表单
+
+#### Scenario: Instance credentials and recovery
+
+- **WHEN** 个人模式本人或多人模式全局管理员创建或编辑 Provider
+- **THEN** 节点 SHALL 按当前权限校验并保存字面量 API Key 和允许的逐项 header 操作，保持普通编辑、Provider Auth 和内置连接的保护边界
+- **AND** 节点 SHALL 拒绝目标变化时迁移原凭据；读取只提供配置状态与安全名称，回执及重开核对不传递秘密
+
+#### Scenario: Authority or capability unavailable
+
+- **WHEN** 能力缺失、授权撤销或响应在保存后丢失
+- **THEN** 消费端 SHALL 禁止无依据的写入或重放，并在原主体有权时以原请求和非秘密校验标识核对结果

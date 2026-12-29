@@ -6,12 +6,12 @@
 
 ## 形成与实施入口
 
-- [proposal](../../openspec/changes/add-bounded-lazy-observation/proposal.md)
-- [design](../../openspec/changes/add-bounded-lazy-observation/design.md)
-- [tasks](../../openspec/changes/add-bounded-lazy-observation/tasks.md)
-- [Conversation Runtime delta](../../openspec/changes/add-bounded-lazy-observation/specs/conversation-runtime/spec.md)
-- [Authenticated Apps delta](../../openspec/changes/add-bounded-lazy-observation/specs/authenticated-mas-apps/spec.md)
-- [Frontend delta](../../openspec/changes/add-bounded-lazy-observation/specs/devin-frontend/spec.md)
+- [proposal](../../openspec/changes/archive/2026-12-01-add-bounded-lazy-observation/proposal.md)
+- [design](../../openspec/changes/archive/2026-12-01-add-bounded-lazy-observation/design.md)
+- [tasks](../../openspec/changes/archive/2026-12-01-add-bounded-lazy-observation/tasks.md)
+- [Conversation Runtime delta](../../openspec/changes/archive/2026-12-01-add-bounded-lazy-observation/specs/conversation-runtime/spec.md)
+- [Authenticated Apps delta](../../openspec/changes/archive/2026-12-01-add-bounded-lazy-observation/specs/authenticated-mas-apps/spec.md)
+- [Frontend delta](../../openspec/changes/archive/2026-12-01-add-bounded-lazy-observation/specs/devin-frontend/spec.md)
 
 ## 呈现范围校准
 

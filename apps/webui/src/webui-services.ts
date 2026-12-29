@@ -2,6 +2,7 @@ import { POCKET_VERSION } from "@pakka/protocol/pocket";
 import type { Runtime } from "@pakka/agent";
 import {
 	PocketInputLookupUnsupported,
+	PocketWorkDenied,
 	type PocketAuthority,
 	type PocketPeople,
 	type PocketWorkspace,
@@ -17,12 +18,14 @@ import {
 import type { ManagedSessions } from "./sessions.ts";
 import type { ProductModelSource } from "./product-models.ts";
 import { createModelConnections } from "./model-connections.ts";
+import { createModelReference } from "./model-reference.ts";
 import { createPersonModelDefaults, type PersonModelDefaults } from "./model-defaults.ts";
 import { WebUiServiceRefusal } from "./service-refusal.ts";
 import { createResourceHistory } from "./resource-history.ts";
 import { executeSessionBudget } from "./session-budget.ts";
 import { executePeople } from "./people-service.ts";
 import { executeConversationConfiguration } from "./conversation-configuration.ts";
+import { createPresetService } from "./agent-presets.ts";
 import { createConversationNotebook } from "./conversation-notebook.ts";
 import { executeCollaboration } from "./collaboration-service.ts";
 import { EXTENSION_VERSION } from "@pakka/protocol/extension-rpc";
@@ -35,6 +38,7 @@ export interface WebUiServices {
 
 /** Service composition only: browser UI instances do not own these persistent services. */
 export async function createWebUiServices(options: {
+	readonly materialApi?: 1;
 	readonly runtime: Runtime;
 	readonly people: PocketPeople;
 	readonly workspace: PocketWorkspace;
@@ -49,6 +53,13 @@ export async function createWebUiServices(options: {
 	const models = options.models
 		? await createModelConnections({ runtime, people, source: options.models })
 		: undefined;
+	const presets = createPresetService({
+		runtime,
+		people,
+		workspace: options.workspace,
+		runtimeFor: (ref) => (ref.sessionId === runtime.view().sessionId ? runtime : sessions!.runtimeFor(ref)),
+	});
+	const reference = createModelReference();
 	const history = createResourceHistory({ runtime, people, sessions });
 	const notebook =
 		options.collaboration &&
@@ -126,6 +137,14 @@ export async function createWebUiServices(options: {
 						command,
 					);
 					break;
+				case "agent-presets.read":
+				case "agent-presets.write":
+				case "agent-presets.lookup":
+				case "conversation-profile.read":
+				case "conversation-profile.write":
+				case "conversation-profile.lookup":
+					result = await presets(actor, command, signal);
+					break;
 				case "conversation-configuration.read":
 				case "conversation-configuration.write":
 				case "conversation-configuration.lookup":
@@ -159,13 +178,17 @@ export async function createWebUiServices(options: {
 						command,
 					);
 					break;
+				case "primary-work.read":
 				case "input.history":
 				case "input.lookup": {
 					const target = command.op === "input.lookup" ? command.original.target : command.target;
 					const authorize = () => {
 						signal?.throwIfAborted();
 						try {
-							people.check(actor, "read", people.resourceId(target));
+							// A granted but unloaded Session can only report unavailability. The owner
+							// requires live membership as well before returning any work evidence.
+							if (command.op === "primary-work.read") people.checkReadGrant(actor, target);
+							else people.check(actor, "read", people.resourceId(target));
 						} catch {
 							throw new WebUiServiceRefusal("FORBIDDEN");
 						}
@@ -173,7 +196,17 @@ export async function createWebUiServices(options: {
 					authorize();
 					try {
 						const client = options.workspace.bind(actor);
-						if (command.op === "input.lookup") {
+						if (command.op === "primary-work.read") {
+							const inspection = await client.primaryWork(command, authorize);
+							result = {
+								kind: "primary-work",
+								target,
+								actorId: people.current(actor).id,
+								receiptId: command.receiptId,
+								...(command.cursor ? { cursor: command.cursor } : {}),
+								inspection,
+							};
+						} else if (command.op === "input.lookup") {
 							const input = command.original.input;
 							const receipt = await client.inputReceipt(target, input);
 							result = { kind: "input-operation", target, requestId: input.requestId, receipt };
@@ -187,6 +220,7 @@ export async function createWebUiServices(options: {
 						authorize();
 					} catch (error) {
 						authorize();
+						if (error instanceof PocketWorkDenied) throw new WebUiServiceRefusal("FORBIDDEN");
 						if (error instanceof PocketInputLookupUnsupported) throw new WebUiServiceRefusal("UNSUPPORTED");
 						throw error;
 					}
@@ -203,17 +237,32 @@ export async function createWebUiServices(options: {
 								...(options.collaboration && !people.mode().personal ? ["collaboration"] : []),
 								...(notebook ? ["notebook"] : []),
 								...(options.notifications ? ["notification.lookup"] : []),
+								"host-management.enrollment",
 								"conversation-configuration",
+								"agent-presets",
+								"conversation-profile",
 								"people.invite.lookup",
 								"people.operations",
 								"session-budget",
 								"input.lookup",
 								"input.history",
+								"primary-work.read",
+								"modAdmissionApi:1",
+								...(options.materialApi === 1 ? ["materialApi:1"] : []),
 								"resource.resolve",
 								"resource.history",
 								"resource.content",
 								"model-defaults",
-								...(models ? ["model-connections", "model-catalog"] : []),
+								...(models
+									? [
+											"model-connections",
+											"model-connections.credentials",
+											"model-catalog",
+											"model-reference",
+											"provider-accounts",
+											"provider-models.list",
+										]
+									: []),
 							],
 						},
 					};
@@ -231,12 +280,15 @@ export async function createWebUiServices(options: {
 					result = await history.content(actor, command.reference, command.content, command.range, signal);
 					break;
 				case "model-connections.read":
-					result = { kind: "model-configuration", configuration: await modelService().read(actor) };
+					result = {
+						kind: "model-configuration",
+						configuration: await modelService().read(actor, command.credentials),
+					};
 					break;
 				case "model-connections.validate":
 					result = {
 						kind: "model-validation",
-						valid: await modelService().validate(actor, command.change),
+						...(await modelService().validate(actor, command.change)),
 						validator: "pi-coding-agent-model-runtime",
 					};
 					break;
@@ -254,6 +306,23 @@ export async function createWebUiServices(options: {
 					break;
 				case "model-connections.reload":
 					result = { kind: "model-reload", load: await modelService().reload(actor) };
+					break;
+				case "model-reference.read": {
+					modelService();
+					const check = () => {
+						current(actor);
+						people.check(actor, "extensions.install");
+					};
+					result = { kind: "model-reference", page: await reference.read(command.query, check, signal) };
+					break;
+				}
+				case "provider-models.list":
+					result = {
+						kind: "provider-models",
+						provider: command.provider,
+						ids: await modelService().listProviderModels(actor, command.provider, signal),
+					};
+					people.check(actor, "extensions.install");
 					break;
 				case "model-catalog.read":
 					result = { kind: "model-catalog", page: await modelService().catalog(actor, command.query) };
@@ -282,12 +351,16 @@ export async function createWebUiServices(options: {
 			}
 			try {
 				current(actor);
+				if (command.op.startsWith("model-connections.")) people.check(actor, "extensions.install");
 			} catch (error) {
 				if (
 					[
 						"notebook.write",
 						"collaboration.write",
 						"conversation-configuration.write",
+						"conversation-profile.read",
+						"conversation-profile.write",
+						"agent-presets.write",
 						"people.write",
 						"session-budget.write",
 						"model-connections.write",
@@ -303,6 +376,7 @@ export async function createWebUiServices(options: {
 		close: async () => {
 			if (closed) return;
 			closed = true;
+			reference.close();
 			await history.close();
 			await models?.close();
 		},

@@ -25,4 +25,4 @@ Book 服务仍归 Dynamite；图书馆适配仍在 `@pakka/memo/dynamite`。没�
 
 随后八阶段复审确认上述两个修正，但双方仍 BLOCK：具体工单归属在异步 head 快照取得后撤销时，该旧快照仍可发布回执。主会话用双服务实例和真实原生快照独立复现；同一 fixture 加入目标撤销、无关工单变更和作者自身可读三个向量。修正由 RSI 协调其管理的归属写入与在途发布，只保存当前操作；最终同步检查同时核验当前身份和所依赖的归属快照。没有新增上游接口或持久读回执，提交后的 unknown、原效果核对和执行 CAS 仍分开。定向回归 8/8、核心＋RSI 56 文件 150/150、严格检查、RSI 构建和仓库外固定安装消费 4/4 通过。归属修正候选完成原八阶段复审 `4f134eb3`，双方均为 OK with notes、无分歧，未发现本轮六文件修正的新增或残留合格问题。复审后在同一安装包补测 writer 先在途、reader 后登记，以及写入拒绝/CAS 冲突/异常后的后续 handler 发布，6/6、0 模型请求；产品源码保持冻结。既有 RSI lookup/工具外层同类窗口仍只有源码迹象，另留待补查，不借局部 verdict 宣称整个 RSI 或 release 放行。固定结果和受限本地证据包见[验证摘要](../verification/REVIEWED-PUBLICATION.md)。
 
-首批实现的构建、严格检查、核心＋Memo/RSI/History 影响域和明确 HTTP 文件已通过；Dynamite 完整源码回归 417/417。这些结果对应各自固定候选；RSI 后续修正结果与独立复审在[所属任务](../../openspec/changes/fix-reviewed-publication/tasks.md)接续。旧全仓 Node 子进程崩溃和历次 reviewer 结论不被重写为通过。
+首批实现的构建、严格检查、核心＋Memo/RSI/History 影响域和明确 HTTP 文件已通过；Dynamite 完整源码回归 417/417。这些结果对应各自固定候选；RSI 后续修正结果与独立复审在[所属任务](../../openspec/changes/archive/2026-12-01-fix-reviewed-publication/tasks.md)接续。旧全仓 Node 子进程崩溃和历次 reviewer 结论不被重写为通过。

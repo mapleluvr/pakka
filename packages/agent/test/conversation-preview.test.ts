@@ -4,10 +4,95 @@ import { createHash } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createSession, type ConversationId } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { createRuntime } from "../src/index.ts";
+import { createRuntime, readStoredConversation } from "../src/index.ts";
 import { runtimeFixture } from "./runtime-fixture.ts";
 
 const allow = () => {};
+
+test("oversized argument cards retain original references and page past both byte and node limits", async () => {
+	const m = await runtimeFixture();
+	const ref = m.runtime.view().conversations[0]!;
+	const file = m.runtime.root().view().sessionFile;
+	let runtime = m.runtime;
+	try {
+		await runtime.close();
+		const session = createSession(await openNodeSqliteStorage(file));
+		await session.commit(async (tx) => {
+			const id = Number(ref.conversationId) as ConversationId;
+			for (const count of [5000, 20000, 3000]) {
+				await tx.appendEntry(id, {
+					kind: "pi.assistant",
+					model: [
+						{
+							role: "assistant",
+							timestamp: 1,
+							stopReason: "toolUse",
+							content: Array.from({ length: count === 3000 ? 60 : 1 }, (_, i) => ({
+								type: "toolCall" as const,
+								id: "call-" + count + (i ? "-" + i : ""),
+								name: "wide",
+								arguments: { rows: Array(i ? 2 : count).fill("abcdef") },
+							})),
+							api: "openai-completions",
+							provider: "test",
+							model: "test",
+							usage: {
+								input: 0,
+								output: 0,
+								totalTokens: 0,
+								cacheRead: 0,
+								cacheWrite: 0,
+								cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+							},
+						},
+					],
+					data: {},
+				});
+			}
+			await tx.appendEntry(id, { kind: "pakka.test-wide", data: { rows: Array(20000).fill(1) } });
+		}, BACKGROUND_CONTEXT);
+		await session.close(BACKGROUND_CONTEXT);
+		runtime = await createRuntime({ ...m.config, observation: "lazy", reopenSessionFile: file });
+		const pageOptions = { maxBytes: 16384, limit: 1 };
+		const reference = { sessionId: ref.sessionId, conversationId: ref.conversationId };
+		const stored = async (beforeEntryId?: string) => {
+			const result = await readStoredConversation(
+				{ reference, sessionFile: file, check: allow },
+				{ kind: "page", options: { ...pageOptions, beforeEntryId } },
+			);
+			assert.equal(result.kind, "page");
+			assert.ok(Buffer.byteLength(JSON.stringify(result.page)) <= 16384);
+			return result.page;
+		};
+		const newest = await runtime.previewConversation(ref, allow, pageOptions);
+		assert.equal(newest.entries[0]?.kind, "pakka.preview-truncated");
+		assert.deepEqual((await stored()).entries, newest.entries);
+		let beforeEntryId = newest.olderBeforeId;
+		assert.ok(beforeEntryId);
+		for (const count of [3000, 20000, 5000]) {
+			const page = await runtime.previewConversation(ref, allow, {
+				limit: 1,
+				maxBytes: 16384,
+				beforeEntryId,
+			});
+			assert.ok(Buffer.byteLength(JSON.stringify(page)) <= 16384);
+			assert.deepEqual((await stored(beforeEntryId)).entries, page.entries);
+			const parts = page.entries[0]!.messages[0]!.content;
+			assert.ok(Array.isArray(parts));
+			assert.equal(parts[0].id, "call-" + count);
+			const original = parts[0].contentReference;
+			assert.equal(original.previewComplete, false);
+			assert.equal(original.byteLength, JSON.stringify({ rows: Array(count).fill("abcdef") }).length);
+			const chunk = await runtime.readContent(ref, original, { offset: 0, length: 32 }, allow);
+			assert.match(chunk.text, /abcdef/);
+			beforeEntryId = page.olderBeforeId;
+			if (count === 20000) assert.ok(beforeEntryId);
+		}
+	} finally {
+		await runtime.close();
+		await m.close();
+	}
+});
 
 test("Conversation preview: large tool text and original image stay readable without putting either whole body in a page", async () => {
 	const m = await runtimeFixture();

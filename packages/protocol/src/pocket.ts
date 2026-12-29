@@ -101,7 +101,15 @@ export type PocketPart = (
 			readonly arguments: PocketJsonObject;
 	  }
 ) & { readonly contentReference?: PocketContentReference };
+export interface PocketModelCall {
+	readonly model: string | null;
+	readonly provider: string | null;
+	readonly timestamp: number | null;
+	readonly inherited: boolean;
+	readonly usage: PocketSnapshot["usage"] | null;
+}
 export interface PocketMessage {
+	readonly call?: PocketModelCall;
 	readonly role: "user" | "assistant" | "toolResult";
 	readonly content: string | readonly PocketPart[];
 	readonly toolCallId?: string;
@@ -365,7 +373,10 @@ export type PocketOriginalCommand =
 			readonly profile: string;
 			readonly entryId: string;
 	  };
+export type PocketDirectoryCreation = { readonly parent: string; readonly name: string };
 export type PocketCommand =
+	| { readonly op: "creation.directory.create"; readonly input: PocketDirectoryCreation }
+	| { readonly op: "directory.create"; readonly target: AgentRef; readonly input: PocketDirectoryCreation }
 	| { readonly op: "navigation.read" }
 	| { readonly op: "navigation.update"; readonly input: PocketNavigationUpdate }
 	| { readonly op: "navigation.lookup"; readonly original: PocketNavigationUpdate }
@@ -466,6 +477,7 @@ export interface PocketRequest {
 	readonly requestId: string;
 	readonly command: PocketCommand;
 }
+export type PocketHelloResponse = Extract<PocketResult, { kind: "hello" }>;
 export type PocketResult =
 	| { readonly kind: "navigation"; readonly view: PocketPersonalNavigation }
 	| { readonly kind: "navigation.updated"; readonly receipt: PocketNavigationReceipt }
@@ -484,6 +496,10 @@ export type PocketResult =
 	  }
 	| {
 			readonly kind: "hello";
+			readonly nodeId?: string;
+			readonly bootId?: string;
+			readonly fingerprint?: string;
+			readonly displayName?: string;
 			readonly versions: readonly [typeof POCKET_VERSION];
 			readonly person: PocketPerson;
 			readonly sessionId: string;
@@ -513,6 +529,7 @@ export type PocketResult =
 	| { readonly kind: "configuration"; readonly configuration: PocketConfiguration }
 	| { readonly kind: "directories"; readonly target: AgentRef; readonly view: PocketDirectoryView }
 	| { readonly kind: "creation.directories"; readonly view: PocketDirectoryView }
+	| { readonly kind: "directory.created"; readonly path: string; readonly target?: AgentRef }
 	| { readonly kind: "notification"; readonly target: AgentRef; readonly status: PocketNotificationStatus }
 	| { readonly kind: "credential"; readonly status: PocketCredentialStatus }
 	| { readonly kind: "collaboration"; readonly snapshot: PocketCollaborationView }
@@ -672,6 +689,14 @@ const part = (v: unknown): v is PocketPart => {
 			return false;
 	}
 };
+const modelCall = (v: unknown): v is PocketModelCall =>
+	shape(v, ["model", "provider", "timestamp", "inherited", "usage"]) &&
+	(v.model === null || string(v.model, 512)) &&
+	(v.provider === null || string(v.provider, 512)) &&
+	(v.timestamp === null ||
+		(typeof v.timestamp === "number" && Number.isFinite(v.timestamp) && v.timestamp >= 0)) &&
+	typeof v.inherited === "boolean" &&
+	(v.usage === null || isPocketUsage(v.usage));
 const message = (v: unknown): v is PocketMessage => {
 	if (
 		!record(v) ||
@@ -685,7 +710,12 @@ const message = (v: unknown): v is PocketMessage => {
 	if (v.role === "user") return shape(v, ["role", "content"], ["contentReference"]);
 	if (v.role === "assistant")
 		return (
-			shape(v, ["role", "content"], ["stopReason", "errorMessage", "contentReference", "errorReference"]) &&
+			shape(
+				v,
+				["role", "content"],
+				["stopReason", "errorMessage", "contentReference", "errorReference", "call"],
+			) &&
+			(v.call === undefined || modelCall(v.call)) &&
 			(v.errorMessage === undefined || string(v.errorMessage)) &&
 			(v.stopReason === undefined ||
 				["stop", "length", "toolUse", "error", "aborted"].includes(v.stopReason as string))
@@ -1211,6 +1241,15 @@ function command(v: unknown): v is PocketCommand {
 				!!v.name.trim() &&
 				!/[\x00-\x1f\x7f]/.test(v.name)
 			);
+		case "creation.directory.create":
+		case "directory.create":
+			return (
+				shape(v, v.op === "directory.create" ? ["op", "target", "input"] : ["op", "input"]) &&
+				(v.op !== "directory.create" || ref(v.target)) &&
+				shape(v.input, ["parent", "name"]) &&
+				configurationText(v.input.parent, 8192) &&
+				configurationText(v.input.name, 255)
+			);
 		case "configure.agent":
 			return shape(v, ["op", "target", "change"]) && ref(v.target) && configurationChange(v.change);
 		case "creation.directories":
@@ -1320,7 +1359,7 @@ function command(v: unknown): v is PocketCommand {
 				ref(v.target) &&
 				shape(v.input, ["requestId", "text", "mode"]) &&
 				identity(v.input.requestId) &&
-				string(v.input.text, 65536) &&
+				typeof v.input.text === "string" &&
 				!!v.input.text.trim() &&
 				["prompt", "steer", "followUp"].includes(v.input.mode as string)
 			);
@@ -1447,7 +1486,17 @@ function result(v: unknown): v is PocketResult {
 			);
 		case "hello":
 			return (
-				shape(v, ["kind", "versions", "person", "sessionId"], ["nativeModels"]) &&
+				shape(
+					v,
+					["kind", "versions", "person", "sessionId"],
+					["nativeModels", "nodeId", "bootId", "fingerprint", "displayName"],
+				) &&
+				(v.nodeId === undefined ||
+					(typeof v.nodeId === "string" && /^node_[A-Za-z0-9_-]{22}$/.test(v.nodeId))) &&
+				(v.bootId === undefined || identity(v.bootId)) &&
+				(v.fingerprint === undefined ||
+					(typeof v.fingerprint === "string" && /^ed25519-sha256:[0-9a-f]{64}$/.test(v.fingerprint))) &&
+				(v.displayName === undefined || (typeof v.displayName === "string" && v.displayName.length <= 128)) &&
 				(v.nativeModels === undefined || typeof v.nativeModels === "boolean") &&
 				Array.isArray(v.versions) &&
 				v.versions.length === 1 &&
@@ -1520,6 +1569,12 @@ function result(v: unknown): v is PocketResult {
 				shape(v.status, ["version", "configured"]) &&
 				integer(v.status.version) &&
 				typeof v.status.configured === "boolean"
+			);
+		case "directory.created":
+			return (
+				shape(v, ["kind", "path"], ["target"]) &&
+				configurationText(v.path, 8192) &&
+				(v.target === undefined || ref(v.target))
 			);
 		case "creation.directories":
 			return shape(v, ["kind", "view"]) && directoryView(v.view);

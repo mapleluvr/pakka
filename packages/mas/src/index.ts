@@ -481,7 +481,7 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 				await catalog.stop(ref, () => owner(ref, "retire"));
 				return change(found.key, "retired", () => owner(ref, "retire"));
 			},
-			configure: async (ref: ConversationRef, profile: string, requestId?: string) => {
+			configure: async (ref: ConversationRef, profile: string, requestId?: string, expectedCwd?: string) => {
 				const saved = dto(ref);
 				await refresh();
 				owner(saved, "configure");
@@ -490,6 +490,7 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 					profile,
 					() => owner(saved, "configure"),
 					requestId === undefined ? undefined : { requestId, principal: configurationPrincipal },
+					expectedCwd,
 				);
 				revision.bump();
 				await refresh();
@@ -499,6 +500,7 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 				ref: ConversationRef,
 				change: import("@pakka/agent").ConversationConfigurationChange,
 				requestId?: string,
+				expectedCwd?: string,
 			) => {
 				const saved = dto(ref),
 					selection = dto(change);
@@ -509,6 +511,7 @@ export async function createMas(options: MasOptions): Promise<Mas> {
 					selection,
 					() => owner(saved, "configure"),
 					requestId === undefined ? undefined : { requestId, principal: configurationPrincipal },
+					expectedCwd,
 				);
 				revision.bump();
 				await refresh();

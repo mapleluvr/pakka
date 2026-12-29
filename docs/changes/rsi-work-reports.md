@@ -2,11 +2,11 @@
 
 ## 采用范围
 
-采用[原工作报告需求](../requirements/RSI-WORK-REPORTS.md)中的服务切片：可信原工作关联、独立报告与修订、独立状态操作，以及保存后的可选 MAS 交接。对象与权限契约见[RSI state](../state/rsi.md)、[API](../reference/RSI-API.md)和[操作指南](../guides/RSI-WORK-REPORTS.md)。
+采用[原工作报告需求](../state/domain-repositories.md)中的服务切片：可信原工作关联、独立报告与修订、独立状态操作，以及保存后的可选 MAS 交接。对象与权限契约见[RSI state](../state/domain-repositories.md)、[API](../state/domain-repositories.md)和[操作指南](../state/domain-repositories.md)。
 
 实现位于 `pakka/rsi-work-reports`，以已推送参考提交 `170aa15` 为基线。2026-11-14 用户授权提交、推送本分支并向 `dev` 创建 PR；它仍是代码评审候选，不是正式 SDK 冻结、发布基线或远端 WebUI 重构的强制迁移要求，不包含自动合并或 npm 发布。原参考分支的性质见[参考记录](history-reference-branches.md)。
 
-形成材料包括[提案](../../openspec/changes/separate-rsi-work-reports/proposal.md)、[设计](../../openspec/changes/separate-rsi-work-reports/design.md)、[任务](../../openspec/changes/separate-rsi-work-reports/tasks.md)及[独立报告场景](../../openspec/changes/separate-rsi-work-reports/specs/rsi-work-reports/spec.md)。现有工单场景仍位于[持久工单 delta](../../openspec/changes/persist-rsi-ticket-records/specs/rsi-tickets/spec.md)，MAS 通信依赖见[主规范](../../openspec/specs/same-session-mas/spec.md)。
+形成材料包括[提案](../../openspec/changes/archive/2026-12-01-separate-rsi-work-reports/proposal.md)、[设计](../../openspec/changes/archive/2026-12-01-separate-rsi-work-reports/design.md)、[任务](../../openspec/changes/archive/2026-12-01-separate-rsi-work-reports/tasks.md)及[独立报告场景](../../openspec/changes/archive/2026-12-01-separate-rsi-work-reports/specs/rsi-work-reports/spec.md)。现有工单场景仍位于[持久工单 delta](../../openspec/changes/archive/2026-12-01-persist-rsi-ticket-records/specs/rsi-tickets/spec.md)，MAS 通信依赖见[主规范](../../openspec/specs/same-session-mas/spec.md)。
 
 PR 前成功 fetch 确认 `origin/dev` 为 `cc1cdd8aead42cd0afe018c75973f09fd369184d`，尚未包含 `0a4e286` 与 `170aa15` 两笔 History 参考提交。本分支到 `dev` 的完整 PR 范围会包含这两笔前置，不只包含本轮 RSI delta。它们承载宿主历史能力、Memo 适配和限定授权整改；依赖与验证范围在 PR 中分别说明。Dynamite/EI 工作分支不由这个 Pakka PR 提交或合并。
 

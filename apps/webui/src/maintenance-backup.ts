@@ -5,7 +5,7 @@ import { join, dirname, relative, resolve, isAbsolute, sep } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Transform } from "node:stream";
 import { createInterface } from "node:readline";
-import { openStorageMaintenance } from "@pakka/agent";
+import { inspectStorageCompatibility, openStorageMaintenance } from "@pakka/agent";
 import type { StorageMaintenance } from "@pakka/agent";
 import { backupProducer, decodeBackupProducer, type BackupProducer } from "./maintenance-producer.ts";
 import { maintenanceGateFile, productMaintenanceGate, type MaintenanceTarget } from "./maintenance.ts";
@@ -171,6 +171,32 @@ export async function declaredRoots(target: MaintenanceTarget): Promise<string[]
 		throw new Error("Overlapping backup storage roots");
 	return roots;
 }
+/** Read the same domain inventory as the backup writer without acquiring any exclusive claims. */
+export async function inspectBackupReader(target: MaintenanceTarget) {
+	let control = false,
+		allLegacy = true;
+	const roots = await declaredRoots(target);
+	for (const root of roots) {
+		let found = false;
+		for await (const item of walk(root)) {
+			if (item.directory || !(await storageDescriptor(item.path, item.relative))) continue;
+			const storageDir = dirname(item.path);
+			const primary = storageDir === dirname(target.sessionFile);
+			const info = await inspectStorageCompatibility(
+				primary ? { storageDir, expectedSessionId: target.sessionId } : { storageDir, inventory: true },
+			);
+			if (primary) control = info.kind === "runtime";
+			found = true;
+			// The fixed Pi pairing reads schemas 2 and 3. Only 2 is also readable
+			// by every earlier reopenProtocol:1 executor (including Pi 1.7).
+			if (info.requiresWriterMigration !== true) allLegacy = false;
+		}
+		if (!found) throw Error("Missing storage in a declared root");
+	}
+	if (!control) throw Error("Original backup control Session unavailable");
+	return { allLegacy };
+}
+
 export async function createProductBackup(
 	target: MaintenanceTarget,
 	destination: string,
@@ -203,6 +229,8 @@ export async function createProductBackup(
 				const folder = dirname(item.path),
 					owner = await openStorageMaintenance({
 						storageDir: folder,
+						inspection: "isolated-snapshot",
+						...(folder === dirname(target.sessionFile) ? { expectedSessionId: target.sessionId } : {}),
 						stores:
 							folder === dirname(target.sessionFile)
 								? [{ namespace: "pocket.sessions", maxBytes: 65536 }]
@@ -229,7 +257,7 @@ export async function createProductBackup(
 		const registry = await control.snapshot("pocket.sessions");
 		if (registry.version) {
 			const value = registry.data;
-			if (value.schema !== 1 || !Array.isArray(value.registrations))
+			if ((value.schema !== 1 && value.schema !== 2) || !Array.isArray(value.registrations))
 				throw new Error("Invalid managed Session registry");
 			for (const raw of value.registrations) {
 				const row = record(raw);

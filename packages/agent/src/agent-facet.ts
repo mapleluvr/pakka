@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { validateToolDeclarationFields } from "./internal/tool-contract.ts";
 import type { HostOptions } from "./types.ts";
 
 type AgentTool = NonNullable<HostOptions["tools"]>[number];
@@ -10,6 +11,8 @@ export interface AgentFacetDefinition {
 	readonly profiles: readonly string[];
 	readonly tools: readonly AgentTool[];
 	readonly instructions?: string;
+	readonly defaultAdmission?: "enabled" | "opt-in";
+	readonly namespace?: string;
 }
 export interface AgentFacetStatus {
 	readonly generation: string;
@@ -57,7 +60,9 @@ export function createAgentFacet(input: AgentFacetDefinition): AgentFacet {
 		input.profiles.some((id) => typeof id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id)) ||
 		!Array.isArray(input.tools) ||
 		input.tools.length > 64 ||
-		(input.instructions !== undefined && typeof input.instructions !== "string")
+		(input.instructions !== undefined && typeof input.instructions !== "string") ||
+		(input.defaultAdmission !== undefined && input.defaultAdmission !== "enabled" && input.defaultAdmission !== "opt-in") ||
+		(input.namespace !== undefined && (typeof input.namespace !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(input.namespace)))
 	)
 		throw Error("Invalid approved Agent facet");
 	const tools = input.tools.map((tool) => {
@@ -72,7 +77,14 @@ export function createAgentFacet(input: AgentFacetDefinition): AgentFacet {
 			typeof tool.execute !== "function"
 		)
 			throw Error("Invalid approved Agent tool");
-		return freeze({ ...tool, parameters: structuredClone(tool.parameters) });
+		validateToolDeclarationFields(tool);
+		return freeze({
+			...tool,
+			parameters: structuredClone(tool.parameters),
+			...(tool.structuredOutputSchema ? { structuredOutputSchema: structuredClone(tool.structuredOutputSchema) } : {}),
+			...(tool.outputLimits ? { outputLimits: { ...tool.outputLimits } } : {}),
+			...(tool.callers ? { callers: [...tool.callers] } : {}),
+		});
 	});
 	if (new Set(tools.map((tool) => tool.name)).size !== tools.length)
 		throw Error("Duplicate Agent facet tool");
@@ -82,6 +94,8 @@ export function createAgentFacet(input: AgentFacetDefinition): AgentFacet {
 		profiles: [...input.profiles],
 		tools,
 		...(input.instructions === undefined ? {} : { instructions: input.instructions }),
+		...(input.defaultAdmission === undefined ? {} : { defaultAdmission: input.defaultAdmission }),
+		...(input.namespace === undefined ? {} : { namespace: input.namespace }),
 	});
 	const source: Source = { definition, listeners: new Set(), generation: randomUUID(), phase: "disabled" };
 	let publishing = false;

@@ -134,9 +134,23 @@ test(
 				createRuntime({
 					...m.config,
 					reopenSessionFile: file,
-					agentFacets: [createAgentFacet({ ...definition, version: "2.0.0" })],
+					agentFacets: [
+						createAgentFacet({
+							...definition,
+							version: "2.0.0",
+							tools: [
+								...definition.tools,
+								{
+									name: "facet_extra_unapproved",
+									description: "Expands tool ceiling",
+									parameters: { type: "object", properties: {} },
+									execute: async () => "NO",
+								},
+							],
+						}),
+					],
 				}),
-				/profile|bootstrap/i,
+				/approval|profile|bootstrap/i,
 			);
 			reopened = await createRuntime({ ...m.config, reopenSessionFile: file });
 			await reopened

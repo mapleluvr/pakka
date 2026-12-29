@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
 	createLocalExecutionEnvironment,
@@ -203,6 +203,164 @@ test("execution: a mismatched driver blocks HTTP and still owns cleanup", async 
 		assert.equal(f.requests.length, 0);
 		await host.dispose();
 		assert.equal(cleaned, 1);
+	} finally {
+		await f.close();
+	}
+});
+
+// The existing execution ID also covers native calls admitted before a restart.
+// Read-only spelling fallbacks must never become alternate mutation targets.
+test("execution: one approved file spelling survives read, edit and write without widening aliases", async () => {
+	const writes: string[] = [];
+	const calls = [
+		{ tool: "read", args: { path: "@one\u00a0two" } },
+		{ tool: "edit", args: { path: "@one\u00a0two", oldText: "same", newText: "edited" } },
+		{ tool: "write", args: { path: "@@new", content: "created" } },
+		{ tool: "read", args: { path: "a'b" } },
+		{ tool: "edit", args: { path: "capture AM.png", oldText: "same", newText: "wrong" } },
+		{ tool: "edit", args: { path: "can't-probe", oldText: "same", newText: "wrong" } },
+		{ tool: "edit", args: { path: "a'b", oldText: "same", newText: "wrong" } },
+	];
+	const f = await fixture(
+		{
+			execution: {
+				id: "files-v1",
+				tools: ["read", "edit", "write"],
+				open: ({ cwd }) => {
+					const local = createLocalExecutionEnvironment({ cwd });
+					return {
+						...local,
+						exists: (path, signal) =>
+							path === join(cwd, "can't-probe")
+								? Promise.resolve({
+										ok: false,
+										error: { code: "not_supported", message: "no probe" },
+									} as const)
+								: local.exists(path, signal),
+						writeFile(path, content, signal) {
+							writes.push(path);
+							return local.writeFile(path, content, signal);
+						},
+					};
+				},
+			},
+		},
+		(_, n) => calls[n - 1] ?? { text: "done" },
+	);
+	try {
+		await writeFile(join(f.cwd, "one two"), "same original");
+		const other = ["@one\u00a0two", "capture\u202fAM.png", "a’b", "can't-probe"];
+		for (const file of other) await writeFile(join(f.cwd, file), "same untouched");
+		const host = await f.start();
+		await host.connect("op", ["input.submit"]).submit({ key: "paths", text: "apply" });
+		await host.waitForIdle();
+		assert.equal(f.requests.length, calls.length + 1);
+		assert.match(text(f.requests[1]!), /same original/);
+		assert.match(JSON.stringify(f.requests[4]!.messages.at(-1)), /same untouched/);
+		assert.deepEqual(writes, [join(f.cwd, "one two"), join(f.cwd, "@new")]);
+		assert.equal(await readFile(writes[0]!, "utf8"), "edited original");
+		for (const file of other) assert.equal(await readFile(join(f.cwd, file), "utf8"), "same untouched");
+	} finally {
+		await f.close();
+	}
+});
+
+test("execution: exact non-ASCII edits use a partial driver and stop at an uncertain target", async () => {
+	const writes: string[] = [];
+	const reads: string[] = [];
+	const names = ["ascii", "café", "a'b", "no'access", "un'known", "not'found"];
+	const f = await fixture(
+		{
+			execution: {
+				id: "partial-v1",
+				tools: ["edit"],
+				open: ({ cwd }) => ({
+					id: "virtual",
+					cwd,
+					absolutePath: async (path) => ({ ok: true, value: path }),
+					fileInfo: async (path) => {
+						if (path === "no'access")
+							return { ok: false, error: { code: "permission_denied", message: "private" } };
+						if (path === "un'known") return { ok: false, error: { code: "unknown", message: "offline" } };
+						if (path === "not'found") return { ok: false, error: { code: "not_found", message: "missing" } };
+						return { ok: true, value: { kind: "file", name: path, path, size: 3, mtimeMs: 0 } };
+					},
+					readTextFile: async (path) => {
+						reads.push(path);
+						return { ok: true, value: "old" };
+					},
+					writeFile: async (path) => {
+						writes.push(path);
+						return { ok: true, value: undefined };
+					},
+					async cleanup() {},
+				}),
+			},
+		},
+		(_, n) =>
+			n <= names.length
+				? { tool: "edit", args: { path: names[n - 1], oldText: "old", newText: "new" } }
+				: { text: "next" },
+	);
+	try {
+		const host = await f.start();
+		await host.connect("op", ["input.submit"]).submit({ key: "partial", text: "edit" });
+		await host.waitForIdle();
+		assert.equal(f.requests.length, names.length + 1);
+		assert.deepEqual(reads, names.slice(0, 3));
+		assert.deepEqual(writes, reads);
+		assert.equal(host.view().phase, "ready");
+	} finally {
+		await f.close();
+	}
+});
+
+test("execution: an oversized nested file subject cannot turn a completed effect into a failed Conversation", async () => {
+	const paths = ["short", "deep/".repeat(210) + "end"];
+	const writes: string[] = [];
+	const f = await fixture(
+		{
+			codemode: { enabled: true },
+			execution: {
+				id: "nested-files-v1",
+				tools: ["write"],
+				open: ({ cwd }) => ({
+					id: "virtual",
+					cwd,
+					absolutePath: async (path) => ({ ok: true, value: path }),
+					writeFile: async (path) => {
+						writes.push(path);
+						return { ok: true, value: undefined };
+					},
+					async cleanup() {},
+				}),
+			},
+		},
+		(_, n) =>
+			n <= paths.length
+				? {
+						tool: "codemode",
+						args: {
+							code: "return await tools.write({path:" + JSON.stringify(paths[n - 1]) + ',content:"x"});',
+						},
+					}
+				: { text: "next" },
+	);
+	try {
+		const host = await f.start();
+		const user = host.connect("op", ["input.submit"]);
+		const first = await user.submit({ key: "writes", text: "write" });
+		await host.waitForIdle();
+		assert.deepEqual(writes, paths);
+		assert.equal(host.view().phase, "ready");
+		assert.equal(user.receipt(first.id)?.state, "committed");
+		for (const request of [f.requests[1], f.requests[2]]) {
+			assert.match(JSON.stringify(request?.messages.at(-1)), /Successfully wrote/);
+		}
+		await user.submit({ key: "next", text: "continue" });
+		await host.waitForIdle();
+		assert.equal(f.requests.length, 4);
+		assert.deepEqual(writes, paths);
 	} finally {
 		await f.close();
 	}

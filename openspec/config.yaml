@@ -11,7 +11,8 @@ context: |
   and passing local checks. A dev-to-main release PR needs explicit authority.
   Never commit or push directly to main.
   OpenSpec owns complete proposal/design/tasks/specs and archive lifecycle.
-  docs/changes summarizes and fully cites every related change and spec.
+  Retained docs/changes summaries fully cite related changes and specs.
+  Absorbed summaries retire after the development guide's re-entry check.
   State describes expectations; verification records retain key results
   and a whole local evidence-bundle SHA-256 only. Raw evidence stays in
   local bundles, never GitHub uploads; cloud storage belongs to the operator.

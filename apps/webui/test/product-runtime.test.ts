@@ -3,19 +3,21 @@ import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { startPocket } from "../src/bootstrap.ts";
-import { createLocalProduct } from "../src/product-runtime.ts";
+// Full product composition consumes the build-owned extension index and fixed plugin packages.
+import { createLocalProduct } from "../dist/product-runtime.js";
 import { isolated, configuration } from "./product-model-fixture.ts";
 import { text, type Answer, type Payload } from "../../../packages/agent/test/fixture.ts";
 
 async function local(reply?: (payload: Payload, n: number) => Answer) {
 	const p = await isolated(reply);
-	await configuration(p.agentDir, p.f.endpoint);
-	const options = await createLocalProduct({ cwd: p.f.cwd, dataDir: p.f.dataDir, agentDir: p.agentDir });
+	let options: Awaited<ReturnType<typeof createLocalProduct>> | undefined;
 	let app: Awaited<ReturnType<typeof startPocket>> | undefined;
 	try {
+		await configuration(p.agentDir, p.f.endpoint);
+		options = await createLocalProduct({ cwd: p.f.cwd, dataDir: p.f.dataDir, agentDir: p.agentDir });
 		app = await startPocket(options);
 	} catch (error) {
-		await options.modelConfiguration?.close();
+		await options?.modelConfiguration?.close();
 		await p.f.close();
 		throw error;
 	}
@@ -30,6 +32,59 @@ async function local(reply?: (payload: Payload, n: number) => Answer) {
 		},
 	};
 }
+
+// The product must not apply an operator's hard ceiling to a different endpoint, including after a catalog edit.
+test("primary capacity follows the complete trusted route at product startup", async () => {
+	const p = await isolated();
+	const options = { cwd: p.f.cwd, dataDir: p.f.dataDir, agentDir: p.agentDir, deferModels: true };
+	const route = { provider: "alpha", model: "reasoner", api: "openai-completions", baseUrl: p.f.endpoint };
+	const policy = { encoding: "o200k_base", hardInputTokens: 28_000 };
+	const rows = [
+		{ ...route, ...policy },
+		{ ...route, model: "second", encoding: "cl100k_base" },
+	];
+	const file = "pakka-primary-capacity.json";
+	const save = (routes: unknown) => writeFile(join(p.agentDir, file), JSON.stringify({ routes }));
+	async function snapshot() {
+		const product = await createLocalProduct(options);
+		try {
+			return product.runtime.primaryCapacity;
+		} finally {
+			await product.modelConfiguration?.close();
+		}
+	}
+	try {
+		await writeFile(join(p.f.cwd, file), JSON.stringify({ routes: rows }));
+		assert.equal((await snapshot())?.(route), undefined);
+		await save(rows);
+		const resolve = await snapshot();
+		assert.ok(resolve);
+		assert.deepEqual(resolve(route), policy);
+		assert.ok(Object.isFrozen(resolve(route)));
+		assert.deepEqual(resolve({ ...route, model: "second" }), { encoding: "cl100k_base" });
+		for (const field of ["provider", "model", "api", "baseUrl"] as const)
+			assert.equal(resolve({ ...route, [field]: route[field] + "-other" }), undefined);
+		await save([rows[0], rows[0]]);
+		assert.deepEqual(resolve(route), policy);
+		for (const invalid of [
+			[{ ...rows[0], baseUrl: "https://user:must-not-escape@example.org/" }],
+			[rows[0], rows[0]],
+			[{ ...rows[0], hardInputTokens: 0 }],
+			[{ ...rows[0], encoding: "unknown" }],
+			[{ ...rows[0], apiKey: "must-not-escape" }],
+		]) {
+			await save(invalid);
+			const deny = await snapshot();
+			assert.throws(() => deny?.(route), { message: "Invalid pakka-primary-capacity.json" });
+		}
+		await writeFile(join(p.agentDir, file), '{"routes":[],"routes":[]}');
+		const duplicate = await snapshot();
+		assert.throws(() => duplicate?.(route), { message: "Invalid pakka-primary-capacity.json" });
+		assert.equal(p.f.requests.length, 0);
+	} finally {
+		await p.f.close();
+	}
+});
 
 // Missing native registration, wrong cwd, or an inherited host secret each breaks a real observable result.
 test("built-in local product performs native file edits and shell work without inheriting model secrets", async () => {

@@ -37,6 +37,11 @@ test("WebUI directories: authorized browsing, independent changes and revocation
 		assert.deepEqual(view.places, [child]);
 		await assert.rejects(client.directories(ref, { path: outside }), /denied|directory/i);
 		await assert.rejects(client.directories(ref, { path: join(m.f.cwd, "escape") }), /denied|directory/i);
+		assert.equal(
+			await client.createDirectory(ref, { parent: m.f.cwd, name: "created" }),
+			join(m.f.cwd, "created"),
+		);
+		await assert.rejects(client.createDirectory(ref, { parent: outside, name: "denied" }), /FORBIDDEN/);
 		ref = await client.configureAgent(ref, { model: "alternate-model" });
 		assert.deepEqual((await client.configuration(ref)).current, { model: "alternate-model", cwd: m.f.cwd });
 		ref = await client.configureAgent(ref, { cwd: child });
@@ -62,6 +67,7 @@ test("WebUI directories: authorized browsing, independent changes and revocation
 			limited = workspace.bind(viewer);
 		assert.equal((await limited.configuration(ref)).canConfigure, false);
 		await assert.rejects(limited.directories(ref, {}), /denied/i);
+		await assert.rejects(limited.createDirectory(ref, { parent: m.f.cwd, name: "viewer-denied" }), /denied/i);
 		await assert.rejects(limited.configureAgent(ref, { cwd: m.f.cwd }), /denied/i);
 		await people.revokePerson(actor, viewer.person.id);
 		await assert.rejects(limited.configuration(ref), /denied/i);

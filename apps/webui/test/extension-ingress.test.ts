@@ -51,6 +51,7 @@ async function setup(paused = false, timeoutMs = 1000) {
 					calls++;
 					assert.deepEqual(request.path, ["delivery"]);
 					assert.equal(request.headers.cookie, undefined);
+					assert.equal(request.headers.authorization, undefined);
 					const expected = createHmac("sha256", "SYNTHETIC-INCOMING-SECRET")
 						.update(request.body)
 						.digest("hex");
@@ -122,7 +123,12 @@ test(
 		const m = await setup();
 		try {
 			const bytes = Buffer.from([0x7b, 0xff, 0x00, 0x7d]);
-			const response = await m.post(bytes, { headers: { Cookie: m.admin.cookies } });
+			const response = await m.post(bytes, {
+				headers: {
+					Cookie: m.admin.cookies,
+					Authorization: "Bearer " + /pakka_pocket=([^;]+)/.exec(m.admin.cookies)![1],
+				},
+			});
 			assert.equal(response.status, 202);
 			assert.deepEqual(await response.json(), { accepted: true });
 			assert.deepEqual(await readFile(m.effect), bytes);

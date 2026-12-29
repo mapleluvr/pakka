@@ -76,7 +76,7 @@
 - 两份真实 tarball 安装进新的仓库外消费者；公开声明、原 installed Host smoke 和完整 **73/73** 集成矩阵通过，矩阵记录 **461 次 loopback HTTP、0 个 provider 错误、0 skip/todo/cancelled**。Root Runtime 另在同一真实安装归档的全新数据命名空间通过，重开零 dispatch，预算及独立 namespace 保留。
 - 安装 driver 的修正保留原断言：复制 Storage 查询 helper，并启用公开 parent-URL resolver；合法 append 等待 Promise。跨 scope 的身份检查仍同步拒绝。Root Host 7 次请求和 Runtime 3 次请求另行记录，不计入上面的 461 次矩阵计数。
 - 初次冷缓存安装在公开 native compiler 的 registry 下载阶段超时。交付重跑使用显式隔离的公开包缓存；只导入指定 registry 的精确公共 tarball，不导入用户 npm 配置或模型凭据。消费者、安装树、profile、数据和实际请求仍独立。
-- 固定组合见 [SQLite pairing](../../../../integrations/dynamite/sqlite-persistence-pairing.json)：agent SHA-256 `3cd81e13ed3dc173e4108a472a5ce5c45c0e90ca7c7520cd6afd04c60b770c82`；Dynamite SHA-256 `67a13e72b644c2f8163ad720d486703f608fdf1c59dfb5f65b290c4186574a30`。两份验证归档构建时源码为 workingTree，基线分别 ec173fd 与 5ec402f；随后保存的实现提交见[源码关联](../../../../integrations/dynamite/sqlite-persistence-source-commits.json)，原发布配对保持固定身份。
+- 固定组合见 [SQLite pairing](../../../../docs/archive/integrations/dynamite/sqlite-persistence-pairing.json)：agent SHA-256 `3cd81e13ed3dc173e4108a472a5ce5c45c0e90ca7c7520cd6afd04c60b770c82`；Dynamite SHA-256 `67a13e72b644c2f8163ad720d486703f608fdf1c59dfb5f65b290c4186574a30`。两份验证归档构建时源码为 workingTree，基线分别 ec173fd 与 5ec402f；随后保存的实现提交见[源码关联](../../../../docs/archive/integrations/dynamite/sqlite-persistence-source-commits.json)，原发布配对保持固定身份。
 
 实施与已选检查闭合；实现已保存为 Pakka `7030287` 与 Dynamite `2810097`。操作者要求推送分支变更；发布目标分别为 `plan/dynamite-persistence-mode` 与 `feat/dynamite-sqlite-persistence`，main 合并由后续指令决定。预期和接口分别在 [state](../../../../docs/state/dynamite-persistence.md) 与 [Strategy API](../../../../docs/reference/STRATEGY-API.md)。
 

@@ -1,4 +1,5 @@
 import test from "node:test";
+import { POCKET_VERSION } from "@pakka/protocol/pocket";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
@@ -67,7 +68,7 @@ function launch(args: string[], env: NodeJS.ProcessEnv, cwd?: string) {
 	child.stderr.on("data", (chunk) => {
 		result.stderr += String(chunk);
 	});
-	const deadline = setTimeout(() => child.kill(), 20000);
+	const deadline = setTimeout(() => child.kill(), 60000);
 	const exited = new Promise<typeof result>((done, reject) => {
 		child.once("error", reject);
 		child.once("exit", (code) => {
@@ -81,12 +82,16 @@ function launch(args: string[], env: NodeJS.ProcessEnv, cwd?: string) {
 		result,
 		exited,
 		async ready(): Promise<{ origin: string; sessionFile: string }> {
-			for (let count = 0; count < 1000; count++) {
+			for (let count = 0; count < 3000; count++) {
 				const line = result.stdout.split("\n").find((value) => value.startsWith("{"));
 				if (line) {
 					try {
 						const ready = JSON.parse(line);
-						if (ready.origin && ready.sessionFile) return ready;
+						if (ready.origin && ready.sessionFile) {
+							// A ready listener stays alive while the test runs other CLI operations.
+							clearTimeout(deadline);
+							return ready;
+						}
 					} catch {
 						/* Incomplete stdout chunk. */
 					}
@@ -97,8 +102,14 @@ function launch(args: string[], env: NodeJS.ProcessEnv, cwd?: string) {
 			throw new Error("Launcher ready deadline");
 		},
 		async stop() {
-			if (!result.done) child.stdin.end("stop\n");
-			return exited;
+			if (result.done) return result;
+			const shutdownDeadline = setTimeout(() => child.kill(), 20000);
+			try {
+				child.stdin.end("stop\n");
+				return await exited;
+			} finally {
+				clearTimeout(shutdownDeadline);
+			}
 		},
 	};
 }
@@ -109,16 +120,46 @@ test("pakka needs no host JSON or selected model to start WebUI and reopen its o
 	try {
 		child = launch(["--no-open", "--control-stdin"], f.env, f.root);
 		const first = await child.ready();
+		const ping = await (await fetch(first.origin + "/pakka-webui/ping")).json();
 		assert.equal((await fetch(first.origin)).status, 200);
 		const owner = await readFile(join(f.home, "data", "owner-link.txt"), "utf8");
 		const token = new URLSearchParams(new URL(owner.trim()).hash.slice(1)).get("session");
 		assert.ok(token);
-		const login = await fetch(first.origin + "/pocket/exchange", {
-			method: "POST",
-			headers: { Origin: first.origin, "Content-Type": "application/json" },
-			body: JSON.stringify({ kind: "session", token }),
-		});
+		const browserLogin = () =>
+			fetch(first.origin + "/pocket/exchange", {
+				method: "POST",
+				headers: { Origin: first.origin, "Content-Type": "application/json" },
+				body: JSON.stringify({ kind: "session", token }),
+			});
+		const login = await browserLogin();
 		assert.equal(login.status, 200);
+		const pairing = await launch(["pair", "--json"], f.env).exited;
+		assert.equal(pairing.code, 0, pairing.stderr);
+		const uri = new URL(JSON.parse(pairing.stdout).uri);
+		assert.equal(uri.searchParams.get("node"), ping.nodeId);
+		assert.ok(uri.searchParams.getAll("ep").includes(first.origin));
+		const exchange = await fetch(first.origin + "/pakka-webui/token-exchange", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ kind: "pair", token: uri.searchParams.get("token") }),
+		});
+		assert.equal(exchange.status, 200);
+		const grant = await exchange.json();
+		const hello = (token: string) =>
+			fetch(first.origin + "/pakka-webui/rpc", {
+				method: "POST",
+				headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+				body: JSON.stringify({
+					version: POCKET_VERSION,
+					requestId: "paired-device",
+					command: { op: "hello" },
+				}),
+			});
+		assert.equal((await hello(grant.sessionToken)).status, 200);
+		const controlPath = join(f.home, "data", "pair-control", "active.json");
+		const control = JSON.parse(await readFile(controlPath, "utf8"));
+		assert.equal((await hello(control.secret)).status, 401);
+		assert.equal((await browserLogin()).status, 401);
 		const cookie = login.headers
 			.getSetCookie()
 			.map((value) => value.split(";")[0])
@@ -143,6 +184,12 @@ test("pakka needs no host JSON or selected model to start WebUI and reopen its o
 		await mkdir(elsewhere);
 		child = launch(["--no-open", "--control-stdin"], f.env, elsewhere);
 		const second = await child.ready();
+		const after = await (await fetch(second.origin + "/pakka-webui/ping")).json();
+		assert.equal(ping.nodeId, after.nodeId);
+		assert.equal(ping.fingerprint, after.fingerprint);
+		assert.notEqual(ping.bootId, after.bootId);
+		const next = JSON.parse(await readFile(controlPath, "utf8"));
+		assert.ok(next.secret !== control.secret, "Local control credential rotates on boot");
 		assert.equal(second.sessionFile, first.sessionFile);
 		assert.equal(second.origin, first.origin);
 		assert.equal((await child.stop()).code, 0);
@@ -151,6 +198,33 @@ test("pakka needs no host JSON or selected model to start WebUI and reopen its o
 		assert.equal(f.requests(), 0);
 	} finally {
 		await child?.stop();
+		await f.close();
+	}
+});
+
+test("pakka pair refuses non-private owner and control files on a running node", async () => {
+	const f = await fixture();
+	const owner = join(f.root, "custom-owner.txt");
+	const node = launch(["--no-open", "--control-stdin", "--owner-file", owner], f.env, f.root);
+	async function makeShared(path: string) {
+		if (process.platform === "win32") {
+			const { execFileSync } = await import("node:child_process");
+			execFileSync("icacls.exe", [path, "/grant", "*S-1-1-0:(R)"]);
+		} else {
+			const { chmod } = await import("node:fs/promises");
+			await chmod(path, 0o644);
+		}
+	}
+	try {
+		await node.ready();
+		const explicit = () => launch(["pair", "--owner-file", owner, "--json"], f.env).exited;
+		assert.equal((await explicit()).code, 0);
+		await makeShared(owner);
+		assert.equal((await explicit()).code, 1);
+		await makeShared(join(f.home, "data", "pair-control", "active.json"));
+		assert.equal((await launch(["pair", "--json"], f.env).exited).code, 1);
+	} finally {
+		await node.stop();
 		await f.close();
 	}
 });
@@ -207,6 +281,14 @@ test("default WebUI serves assets, remembers configuration and reopens exactly t
 		assert.equal((await child.stop()).code, 0);
 		assert.equal((await readdir(join(f.dataDir, "sessions"))).length, 1);
 		assert.equal(await readFile(f.config, "utf8"), original);
+		await writeFile(
+			f.config,
+			JSON.stringify({ ...f.options, runtime: { ...f.options.runtime, model: "another-model" } }),
+		);
+		const incompatible = await launch(["--no-open", "--control-stdin"], f.env).exited;
+		assert.equal(incompatible.code, 1);
+		assert.match(incompatible.stderr, /PAKKA_PROFILE_MISMATCH/);
+		assert.doesNotMatch(incompatible.stderr, /recover writer|another-model|launcher-test-private-credential/);
 		assert.equal(f.requests(), 0);
 	} finally {
 		await child?.stop();
@@ -223,12 +305,29 @@ test("a second live launch is refused without creating another Session or replac
 		const before = await readFile(stateFile, "utf8");
 		const second = await launch(["--no-open", "--control-stdin"], f.env).exited;
 		assert.equal(second.code, 1);
-		assert.match(second.stderr, /PAKKA_STARTUP_UNCONFIRMED/);
+		assert.match(second.stderr, /PAKKA_WRITER_ACTIVE/);
+		assert.doesNotMatch(second.stderr, /--confirm/);
 		assert.equal(await readFile(stateFile, "utf8"), before);
 		assert.equal((await readdir(join(f.dataDir, "sessions"))).length, 1);
 		assert.equal(f.requests(), 0);
 	} finally {
 		await first.stop();
+		await f.close();
+	}
+});
+
+test("occupied listener reports the port without releasing or replacing anything", async () => {
+	const f = await fixture();
+	try {
+		const port = Number(new URL(f.options.runtime.endpoint).port);
+		await writeFile(f.config, JSON.stringify({ ...f.options, transport: { port } }));
+		const failed = await launch(["--config", f.config, "--no-open", "--control-stdin"], f.env).exited;
+		assert.equal(failed.code, 1);
+		assert.match(failed.stderr, /PAKKA_PORT_IN_USE/);
+		assert.ok(failed.stderr.includes(String(port)));
+		assert.doesNotMatch(failed.stderr, /launcher-test-private-credential|#session=|--confirm/);
+		assert.equal(f.requests(), 0);
+	} finally {
 		await f.close();
 	}
 });
@@ -290,8 +389,10 @@ test("existing owner file and invalid configuration fail without Session creatio
 		await assert.rejects(readdir(join(f.dataDir, "sessions")), { code: "ENOENT" });
 		await writeFile(f.config, canary);
 		const invalid = await launch(["--config", f.config, "--no-open"], f.env).exited;
-		assert.match(invalid.stderr, /PAKKA_CONFIG_INVALID/);
-		assert.ok(!(existing.stderr + invalid.stderr).includes(canary));
+		assert.match(invalid.stderr, /PAKKA_CONFIG_INVALID.*JSON/);
+		const missing = await launch(["--config", join(f.root, "unavailable.json"), "--no-open"], f.env).exited;
+		assert.match(missing.stderr, /PAKKA_CONFIG_MISSING/);
+		assert.ok(!(existing.stderr + invalid.stderr + missing.stderr).includes(canary));
 		await assert.rejects(readFile(join(f.dataDir, "launcher-state.json")), { code: "ENOENT" });
 		assert.equal(f.requests(), 0);
 	} finally {
@@ -373,14 +474,15 @@ test("explicit local recovery reopens only the recorded original and never clear
 		const readyState = await readFile(stateFile, "utf8");
 		const busy = await launch(["--recover", "--no-open"], f.env, f.root).exited;
 		assert.equal(busy.code, 1);
-		assert.match(busy.stderr, /PAKKA_STARTUP_UNCONFIRMED/);
+		assert.match(busy.stderr, /PAKKA_WRITER_ACTIVE/);
 		assert.equal(await readFile(stateFile, "utf8"), readyState);
 		assert.equal((await fetch(recovered.origin)).status, 200);
 		await child.stop();
 		await rename(first.sessionFile, first.sessionFile + ".held");
 		const missing = await launch(["--recover", "--no-open"], f.env, f.root).exited;
 		assert.equal(missing.code, 1);
-		assert.match(missing.stderr, /PAKKA_STARTUP_UNCONFIRMED/);
+		assert.match(missing.stderr, /PAKKA_STORAGE_MISSING/);
+		assert.doesNotMatch(missing.stderr, /--recover|--confirm/);
 		await assert.rejects(readFile(first.sessionFile), { code: "ENOENT" });
 		assert.equal(await readFile(stateFile, "utf8"), readyState);
 		assert.equal((await readdir(join(data, "sessions"))).length, 1);

@@ -4,7 +4,7 @@ Webhook 是可选的普通 Backend/Client/WebUI 贡献。人类在明确的 Conv
 
 ## 宿主组装
 
-从 `@pakka/webui/workflows` 导入公开 root 与 service，把下面字段合入宿主选定的 ESM 配置；运行入口仍是本地 `--config-module`，浏览器不能选择模块或任意目录。完整可运行组装见 [仓库外 CLI 消费者](../../scripts/consumer-pocket-hooks.mjs)。
+从 `@pakka/webui/workflows` 导入公开 root 与 service，把下面字段合入宿主选定的 ESM 配置；运行入口仍是本地 `--config-module`，浏览器不能选择模块或任意目录。完整可运行组装见 [仓库外 CLI 消费者](../../consumer/pocket-hooks.mjs)。
 
 ```js
 import { workspaceHooksExtensionRoot, workspaceHooksService } from "@pakka/webui/workflows";

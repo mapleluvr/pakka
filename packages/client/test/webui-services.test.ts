@@ -7,6 +7,146 @@ import { createWebUiServiceClient } from "../src/webui.ts";
 import { PocketRemoteError } from "../src/pocket.ts";
 import { WEBUI_SERVICE_API, decodeWebUiRequest } from "@pakka/protocol/webui";
 
+test("Work inspection: check the original person, receipt, target, pinned work and exact page", async () => {
+	const target = {
+		key: "work",
+		sessionId: "session",
+		conversationId: "1",
+		incarnation: "original",
+		profile: "default",
+	};
+	const cursor = { workId: "work-1", revision: "r1", beforeAttempt: 1, beforeGroup: 0 };
+	const query = {
+		op: "primary-work.read" as const,
+		target,
+		receiptId: "receipt",
+		workId: cursor.workId,
+		cursor,
+	};
+	const attempt = {
+		position: 1,
+		attemptId: "a",
+		retryOf: null,
+		status: "unknown",
+		reason: "transport",
+		inputTokens: null,
+		outputTokens: null,
+		providerInputTokens: null,
+	};
+	const inspection = {
+		status: "found",
+		workId: cursor.workId,
+		revision: cursor.revision,
+		entryId: "1",
+		unresolved: true,
+		eligibility: { status: "denied", reason: "unresolved" },
+		attemptCount: 17,
+		groupCount: 0,
+		attempts: [attempt],
+		toolGroups: [],
+	};
+	const result = {
+		kind: "primary-work",
+		target,
+		actorId: "person",
+		receiptId: query.receiptId,
+		cursor,
+		inspection,
+	};
+	let response: unknown = result;
+	let calls = 0;
+	const client = createWebUiServiceClient({
+		endpoint: "http://127.0.0.1/pakka-webui/services",
+		personId: () => "person",
+		serverId: () => "server",
+		fetch: async (_url, init) => {
+			calls++;
+			const { requestId } = decodeWebUiRequest(JSON.parse(String(init?.body)));
+			return Response.json({ api: WEBUI_SERVICE_API, requestId, serverId: "server", result: response });
+		},
+	});
+	assert.deepEqual(await client.request(query), result);
+	for (const bad of [
+		{ actorId: "other" },
+		{ receiptId: "other" },
+		{ target: { ...target, incarnation: "current" } },
+		{ cursor: undefined },
+		{ cursor: { ...cursor, revision: "r2" }, inspection: { ...inspection, revision: "r2" } },
+		{ inspection: { ...inspection, workId: "work-2" } },
+		{ inspection: { ...inspection, inputs: [] } },
+		{ inspection: { ...inspection, attempts: [{ ...attempt, requestId: "secret" }] } },
+		{ inspection: { ...inspection, attempts: [{ ...attempt, status: "sent" }] } },
+		{ inspection: { ...inspection, attempts: [{ ...attempt, position: 2 }] } },
+		{ inspection: { ...inspection, attempts: Array(17).fill(attempt) } },
+		{ inspection: { ...inspection, nextCursor: cursor } },
+		{
+			inspection: { ...inspection, unresolved: false, eligibility: { status: "denied", reason: "settled" } },
+		},
+		{ inspection: { ...inspection, attemptCount: 1 } },
+		{ inspection: { ...inspection, eligibility: { status: "continue", reason: "local-refusal" } } },
+	]) {
+		response = { ...result, ...bad };
+		const before = calls;
+		await assert.rejects(client.request(query), { code: "UNKNOWN" });
+		assert.equal(calls, before + 1);
+	}
+	const before = calls;
+	for (const bad of [
+		{ receiptId: "" },
+		{ actorId: "other" },
+		{ workId: "other" },
+		{ cursor: { ...cursor, beforeGroup: -1 } },
+	]) {
+		await assert.rejects(client.request({ ...query, ...bad }));
+	}
+	assert.equal(calls, before);
+	response = result;
+	const controller = new AbortController();
+	const late = client.request(query, { signal: controller.signal });
+	controller.abort();
+	await assert.rejects(late, { code: "UNKNOWN" });
+});
+
+test("Provider credentials: old peers cannot silently accept a credential read or validation", async () => {
+	let calls = 0;
+	const client = createWebUiServiceClient({
+		endpoint: "http://127.0.0.1/pakka-webui/services",
+		personId: () => "person",
+		serverId: () => "server",
+		fetch: async (_url, init) => {
+			calls++;
+			const { requestId, command } = decodeWebUiRequest(JSON.parse(String(init?.body)));
+			const result =
+				command.op === "model-connections.read"
+					? {
+							kind: "model-configuration",
+							configuration: {
+								source: "models.json",
+								version: "v",
+								document: {},
+								protectedPaths: [],
+								load: "ready",
+							},
+						}
+					: { kind: "model-validation", validator: "pi-coding-agent-model-runtime", valid: true };
+			return Response.json({ api: WEBUI_SERVICE_API, requestId, serverId: "server", result });
+		},
+	});
+	const change = {
+		requestId: "credential-test",
+		expectedVersion: "v",
+		edits: [],
+		credentials: { provider: "example", apiKey: { action: "set" as const, value: "synthetic-key" } },
+	};
+	assert.equal((await client.request({ op: "model-connections.read" })).configuration.load, "ready");
+	await assert.rejects(client.request({ op: "model-connections.read", credentials: true }), {
+		code: "UNKNOWN",
+	});
+	await assert.rejects(client.request({ op: "model-connections.validate", change }), { code: "UNKNOWN" });
+	await assert.rejects(client.request({ op: "model-connections.lookup", original: change }));
+	assert.equal(calls, 3);
+});
+
 test("WebUI notification client: exact original, Person and browser subscription are correlated without retry", async () => {
 	const target = {
 		key: "main",
@@ -467,6 +607,58 @@ test("WebUI people client: correlates actor, request and exact permission intent
 		for (mode of ["actor", "request", "role", "target", "scope", "empty-actor"])
 			await assert.rejects(client.request(query), { code: "UNKNOWN", outcome: "unknown" });
 		assert.equal(calls, 8);
+	} finally {
+		await new Promise<void>((resolve, reject) => {
+			server.close((error) => (error ? reject(error) : resolve()));
+			server.closeAllConnections();
+		});
+	}
+});
+
+test("Model reference client: only publishes the requested query, provider, offset and revision", async () => {
+	const query = { query: "local", provider: "test", offset: 1, revision: "fixed" };
+	let override: Partial<typeof query> = {},
+		calls = 0;
+	const server = createServer(async (request, response) => {
+		const parts: Buffer[] = [];
+		for await (const part of request) parts.push(part);
+		const envelope = decodeWebUiRequest(JSON.parse(Buffer.concat(parts).toString("utf8")));
+		calls++;
+		response.setHeader("Content-Type", "application/json");
+		response.end(
+			JSON.stringify({
+				api: WEBUI_SERVICE_API,
+				requestId: envelope.requestId,
+				serverId: "server",
+				result: {
+					kind: "model-reference",
+					page: {
+						...query,
+						...override,
+						status: "ready",
+						piVersion: "1.7.0",
+						fetchedAt: 1,
+						total: 1,
+						providers: ["test"],
+						models: [],
+						nextOffset: null,
+					},
+				},
+			}),
+		);
+	});
+	const listening = await listenHttp(server, { host: "127.0.0.1" });
+	try {
+		const client = createWebUiServiceClient({
+			endpoint: `http://127.0.0.1:${listening.port}/pakka-webui/services`,
+			personId: () => "person",
+			serverId: () => "server",
+		});
+		const read = () => client.request({ op: "model-reference.read", query });
+		assert.equal((await read()).page.revision, "fixed");
+		for (override of [{ query: "other" }, { provider: "elsewhere" }, { offset: 0 }, { revision: "other" }])
+			await assert.rejects(read(), { code: "UNKNOWN", outcome: "unknown" });
+		assert.equal(calls, 5);
 	} finally {
 		await new Promise<void>((resolve, reject) => {
 			server.close((error) => (error ? reject(error) : resolve()));

@@ -1,0 +1,14 @@
+{
+	"api": 1,
+	"id": "paper-guide",
+	"version": "1.0.0",
+	"provides": [
+		{
+			"key": "paper/measurements",
+			"version": 1,
+			"facet": "agent"
+		}
+	],
+	"requires": [],
+	"actions": []
+}

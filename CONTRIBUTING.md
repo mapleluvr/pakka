@@ -4,7 +4,7 @@ Pakka 的日常贡献在独立工作分支完成，通过 PR 汇入 `dev`；阶�
 
 ## 开始工作
 
-1. 阅读 [OVERVIEW](docs/OVERVIEW.md)、相关 [state](docs/state/README.md) 和所属 OpenSpec tasks。已有 `docs/.temp/active-plan.md` 时接续其中的本机安排；缺失时从已跟踪任务恢复。
+1. 阅读 [OVERVIEW](docs/OVERVIEW.md)、相关 [state](docs/state/) 和所属 OpenSpec tasks。已有 `docs/.temp/active-plan.md` 时接续其中的本机安排；缺失时从已跟踪任务恢复。
 2. 确认当前分支、工作树和已有改动。新任务成功 fetch 后从最新 `origin/dev` 建立独立分支，如 `pakka/<task-slug>`；已有专属分支继续承载原任务。
 3. 使用 Node 24+、npm 11，按 [README](README.md#安装与构建) 安装与构建。项目代码、SDK、权限和持久化要求见 [AGENTS](AGENTS.md) 及 [开发规范](docs/development/README.md)。
 

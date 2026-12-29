@@ -89,6 +89,44 @@ test("Product model configuration: absent selection and credentials do not preve
 	}
 });
 
+test('Native provider route isolation preserves other providers and restores normal catalog after correction',async()=>{
+ const {f,agentDir}=await isolated();let source:Awaited<ReturnType<typeof openProductModels>>|undefined;
+ try{await configuration(agentDir,f.endpoint);const path=join(agentDir,'models.json'),original=JSON.parse(await readFile(path,'utf8'));const copy=structuredClone(original);copy.providers.openai={baseUrl:f.endpoint};await writeFile(path,JSON.stringify(copy));source=await openProductModels({agentDir,cwd:f.cwd});const c=source.bind({id:'owner',check:allow,signal:new AbortController().signal});const rows=await c.auth.accounts();assert.equal(rows.find(p=>p.id==='openai')?.source,'connection_review');assert.equal(c.catalog({provider:'openai'}).total,0);assert.throws(()=>c.auth.prepare('openai','oauth'));assert.equal(c.catalog({provider:'alpha'}).total,1);await writeFile(path,JSON.stringify(original));await c.refresh();assert.ok(c.catalog({provider:'openai'}).total>0);assert.ok(!(await c.auth.accounts()).find(p=>p.id==='openai'&&p.source==='connection_review'));assert.equal(f.requests.length,0);
+ }finally{await source?.close();await f.close();}
+});
+
+test("Pi subscriptions registered by the application retain their native connection boundary", async () => {
+	const { f, agentDir } = await isolated();
+	let source: Awaited<ReturnType<typeof openProductModels>> | undefined;
+	try {
+		await configuration(agentDir, f.endpoint);
+		const path = join(agentDir, "models.json");
+		const original = await readFile(path, "utf8");
+		const provider = "google-ai-ultra";
+		const config = JSON.parse(original);
+		config.providers[provider] = { baseUrl: f.endpoint };
+		await writeFile(path, JSON.stringify(config));
+		source = await openProductModels({ agentDir, cwd: f.cwd });
+		const control = source.bind({ id: "owner", check: allow, signal: new AbortController().signal });
+		const account = async () => (await control.auth.accounts()).find((row) => row.id === provider);
+		assert.equal((await account())?.source, "connection_review");
+		assert.equal((await account())?.builtin, true);
+		assert.equal(control.catalog({ provider }).total, 0);
+		assert.throws(() => control.auth.prepare(provider, "oauth"));
+		assert.equal(control.catalog({ provider: "alpha" }).total, 1);
+
+		await writeFile(path, original);
+		await control.refresh();
+		assert.equal((await account())?.builtin, true);
+		assert.notEqual((await account())?.source, "connection_review");
+		assert.ok(control.catalog({ provider }).total > 0);
+		assert.equal(f.requests.length, 0);
+	} finally {
+		await source?.close();
+		await f.close();
+	}
+});
+
 test("Product model configuration: malformed native input is diagnosed without disclosure and recovers through refresh", async () => {
 	const { f, agentDir } = await isolated();
 	let source: Awaited<ReturnType<typeof openProductModels>> | undefined;
@@ -239,6 +277,15 @@ test("Product model authentication: native OAuth prompts and notifications retai
 	const { f, agentDir } = await isolated();
 	let source: Awaited<ReturnType<typeof openProductModels>> | undefined;
 	const scope = new AbortController();
+	const expires = Date.now() + 3_600_000;
+	let started!: () => void,
+		release!: () => void;
+	const refreshing = new Promise<void>((resolve) => {
+		started = resolve;
+	});
+	const rotated = new Promise<void>((resolve) => {
+		release = resolve;
+	});
 	try {
 		source = await openProductModels({ agentDir, cwd: f.cwd });
 		const native = source.models();
@@ -263,12 +310,14 @@ test("Product model authentication: native OAuth prompts and notifications retai
 								type: "oauth",
 								access: "local-access-secret",
 								refresh: "local-refresh-secret",
-								expires: 4102444800000,
+								expires,
 								accountId: "local-account",
 							};
 						},
 						async refresh(credential) {
-							return credential;
+							started();
+							await rotated;
+							return { ...credential, refresh: "local-rotated", expires: expires + 7_200_000 };
 						},
 						async toAuth(credential) {
 							return { apiKey: credential.access };
@@ -293,7 +342,7 @@ test("Product model authentication: native OAuth prompts and notifications retai
 				type: "oauth",
 				access: "local-access-secret",
 				refresh: "local-refresh-secret",
-				expires: 4102444800000,
+				expires,
 				accountId: "local-account",
 			},
 		});
@@ -302,8 +351,23 @@ test("Product model authentication: native OAuth prompts and notifications retai
 			/local-access-secret|local-refresh-secret|synthetic-confirmation-code/,
 		);
 		assert.doesNotMatch(JSON.stringify(control.status()), /local-only|example.invalid/);
+
+		// The old caller stops, but a rotation already started must reach the file before close returns.
+		const result = native.getAuth("local-oauth", { minOAuthValidityMs: 7_200_000 }).then(
+			() => "granted",
+			(error: Error) => error.name,
+		);
+		assert.equal(await Promise.race([refreshing.then(() => "refreshing"), result]), "refreshing");
+		const closing = [source.close(), source.close()];
+		assert.equal(await Promise.race([result, ...closing.map((p) => p.then(() => "closed"))]), "AbortError");
+		release();
+		await Promise.all(closing);
+		const saved = JSON.parse(await readFile(join(agentDir, "auth.json"), "utf8"));
+		assert.equal(saved["local-oauth"].refresh, "local-rotated");
+		await assert.rejects(native.getAuth("local-oauth"), { name: "AbortError" });
 		assert.equal(f.requests.length, 0);
 	} finally {
+		release();
 		scope.abort();
 		await source?.close();
 		await f.close();

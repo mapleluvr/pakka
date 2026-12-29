@@ -1,0 +1,7 @@
+/** Private same-origin provider interaction; version 2 envelope, bound person/server headers. */
+export interface ProviderAccount { id:string; name:string; builtin:boolean; configured:boolean; source?:string; stored?:'api_key'|'oauth'; methods: readonly {type:'oauth'|'api_key';name:string}[] }
+export type ProviderPrompt={id:string;message:string} & ({type:'text'|'secret'|'manual_code';placeholder?:string}|{type:'select';options:readonly {id:string;label:string;description?:string}[]});
+export type ProviderNotice={type:'info';message:string;links?:readonly {url:string;label?:string}[]}|{type:'progress';message:string}|{type:'auth_url';url:string;instructions?:string}|{type:'device_code';userCode:string;verificationUri:string};
+export interface ProviderFlow {id:string;provider:string;type:'oauth'|'api_key';phase:'prepared'|'running'|'waiting'|'complete'|'cancelled'|'unconfirmed';prompt?:ProviderPrompt;events:readonly ProviderNotice[]}
+export type ProviderCommand = {op:'providers'}|{op:'defaults';provider:string;model:string}|{op:'auth.prepare';provider:string;type:'api_key'|'oauth'}|{op:'auth.start'|'auth.state'|'auth.cancel';id:string}|{op:'auth.answer';id:string;promptId:string;value:string}|{op:'auth.logout';provider:string};
+export type ProviderResult = {kind:'providers';providers:readonly ProviderAccount[]}|{kind:'defaults';contextWindow?:number;maxTokens?:number}|{kind:'auth';flow:ProviderFlow}|{kind:'updated'};

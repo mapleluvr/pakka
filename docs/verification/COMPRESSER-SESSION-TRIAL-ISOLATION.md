@@ -9,9 +9,9 @@ This is the final first-trial library subject, replacing the initial functional 
 | @pakka/agent | 0.6.0 | 575ec96324ab29542f855c402ee0091f5c27df2aa190c29e8b73dde66024600a |
 | @pakka/dynamite | 0.4.0 | eb70791592f8981727d3b26f36a7095e05daa90e8d885abfd9d1e1b302f05242 |
 
-Durable remains the unchanged 1.4.0-pakka.1 archive, SHA-256 7fd9f3310dfa003a9077139a25faf93567922a065461fa3767dd5a1066efa891; AI/Chord/Telemetry and required Codemode remain 1.4.0. [Current pair](../../integrations/dynamite/compresser-trial-pairing.json), [source manifest](evidence/compresser-session-isolation/source-manifest.json) and [installed identity](evidence/compresser-session-isolation/archive-identity.json) bind this replacement.
+Durable remains the unchanged 1.4.0-pakka.1 archive, SHA-256 7fd9f3310dfa003a9077139a25faf93567922a065461fa3767dd5a1066efa891; AI/Chord/Telemetry and required Codemode remain 1.4.0. [Current pair](../../docs/archive/integrations/dynamite/compresser-trial-pairing.json), [source manifest](evidence/compresser-session-isolation/source-manifest.json) and [installed identity](evidence/compresser-session-isolation/archive-identity.json) bind this replacement.
 
-The [initial record](COMPRESSER-SESSION-TRIAL.md), [initial pair](../../integrations/dynamite/compresser-trial-initial-pairing.json) and all original raw evidence retain their bytes and scope. Those functional gates passed but did not cover this disclosure; they are not silently reused as replacement-package acceptance.
+The [initial record](COMPRESSER-SESSION-TRIAL.md), [initial pair](../../docs/archive/integrations/dynamite/compresser-trial-initial-pairing.json) and all original raw evidence retain their bytes and scope. Those functional gates passed but did not cover this disclosure; they are not silently reused as replacement-package acceptance.
 
 ## Defect, boundary and evidence
 

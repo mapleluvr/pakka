@@ -19,6 +19,7 @@ export interface ExecutionFailure {
 	readonly message: string;
 	readonly path?: string;
 	readonly spillPath?: string;
+	readonly effectState?: "none" | "unknown";
 }
 export type ExecutionResult<T> =
 	| Readonly<{ ok: true; value: T }>

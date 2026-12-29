@@ -5,7 +5,7 @@ import { inferencePolicy, target } from "./strategy-fixture.ts";
 import { runtimeFixture, runtimeLimits } from "./runtime-fixture.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
-import { blockSqliteWrites, readNativeDocument } from "./native-storage.ts";
+import { blockSqliteWrites, readNativeDocument, commitNativeBatch } from "./native-storage.ts";
 
 const allow = () => {};
 
@@ -30,13 +30,10 @@ async function legacyPolicyFixture(file: string, version: 1 | 2): Promise<void> 
 		const value = structuredClone(document.value);
 		delete value.policyVersion;
 		if (version === 1) delete value.strategyAttempts;
-		await storage.commit(
-			[
-				{ type: "document.retire", id: policy.id },
-				{ type: "document.change", id: runtime.id, content: { kind: "base", version, value } },
-			],
-			BACKGROUND_CONTEXT,
-		);
+		await commitNativeBatch(storage, [
+			{ type: "document.retire", id: policy.id },
+			{ type: "document.change", id: runtime.id, content: { kind: "base", version, value } },
+		]);
 	} finally {
 		await storage.close(BACKGROUND_CONTEXT);
 	}
@@ -89,7 +86,7 @@ test("Runtime budget: missing declared policy cannot be mistaken for a legacy up
 				BACKGROUND_CONTEXT,
 			);
 			assert.ok(policy);
-			await storage.commit([{ type: "document.retire", id: policy.id }], BACKGROUND_CONTEXT);
+			await commitNativeBatch(storage, [{ type: "document.retire", id: policy.id }]);
 		} finally {
 			await storage.close(BACKGROUND_CONTEXT);
 		}
@@ -101,7 +98,7 @@ test("Runtime budget: missing declared policy cannot be mistaken for a legacy up
 });
 
 // An exact whole-profile equality gate would reject this harmless extension.
-test("Runtime evolution: additional profiles preserve existing identities and cannot replace old definitions", async () => {
+test("Runtime evolution: additional profiles preserve identities across declaration edits and reject destination changes", async () => {
 	const m = await runtimeFixture();
 	let reopened: Runtime | undefined;
 	try {
@@ -125,12 +122,16 @@ test("Runtime evolution: additional profiles preserve existing identities and ca
 		await assert.rejects(
 			createRuntime({
 				...m.config,
-				profiles: [{ id: "research", systemPrompt: "DIFFERENT CAPABILITY" }],
+				profiles: [{ id: "research", model: "different-fixed-model" }],
 				reopenSessionFile: before.sessionFile,
 			}),
 			/profile|mismatch|migration/i,
 		);
-		reopened = await createRuntime({ ...m.config, profiles, reopenSessionFile: before.sessionFile });
+		reopened = await createRuntime({
+			...m.config,
+			profiles: [{ id: "research", systemPrompt: "REVISED INSTRUCTIONS" }],
+			reopenSessionFile: before.sessionFile,
+		});
 		assert.ok(reopened.view().conversations.some((ref) => ref.conversationId === peer.conversationId));
 		assert.equal((await reopened.budgetHistory({}, allow)).items.length, 1);
 		assert.equal(m.f.requests.length, 0);

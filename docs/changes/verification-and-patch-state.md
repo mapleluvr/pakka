@@ -12,9 +12,9 @@
 
 ## 被调整分工的原变更与基线
 
-- [organize-project-documentation change](../../openspec/changes/organize-project-documentation/)。
-- [proposal](../../openspec/changes/organize-project-documentation/proposal.md)。
-- [design](../../openspec/changes/organize-project-documentation/design.md)。
-- [tasks](../../openspec/changes/organize-project-documentation/tasks.md)。
-- 全部 delta／当前基线：[project-documentation](../../openspec/changes/organize-project-documentation/specs/project-documentation/spec.md)。
+- [organize-project-documentation change](../../openspec/changes/archive/2026-12-01-organize-project-documentation/)。
+- [proposal](../../openspec/changes/archive/2026-12-01-organize-project-documentation/proposal.md)。
+- [design](../../openspec/changes/archive/2026-12-01-organize-project-documentation/design.md)。
+- [tasks](../../openspec/changes/archive/2026-12-01-organize-project-documentation/tasks.md)。
+- 全部 delta／当前基线：[project-documentation](../../openspec/changes/archive/2026-12-01-organize-project-documentation/specs/project-documentation/spec.md)。
 - 该 capability 尚在活动 change 中，相关主 spec 尚未建立；归档合并时同步这些引用。

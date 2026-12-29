@@ -5,6 +5,7 @@ import type { ExtensionServiceBinding } from "@pakka/client/extensions";
 import type { UiViewProps } from "@pakka/webui-sdk";
 import * as data from "./data.ts";
 import { LessonCard, LessonEditor, type Draft, type Confirmation } from "./Lesson.tsx";
+import { useInlinePanelFocus } from "../../shared/src/inline-panel-focus.ts";
 
 const names = {
 	add: "添加记忆",
@@ -34,7 +35,9 @@ export function Memory({ ui, bindings }: UiViewProps<ExtensionServiceBinding>) {
 		[ui, bindings, lifetime],
 	);
 	const element = useRef<HTMLElement>(null),
-		lock = useRef(false);
+		lock = useRef(false),
+		confirmationRoot = useRef<HTMLElement>(null),
+		listHeading = useRef<HTMLHeadingElement>(null);
 	const [visible, setVisible] = useState(false),
 		[revision, setRevision] = useState(0);
 	const [pending, setPending] = useState(() => data.pending(key, target));
@@ -54,6 +57,12 @@ export function Memory({ ui, bindings }: UiViewProps<ExtensionServiceBinding>) {
 	const [search, setSearch] = useState(""),
 		[filter, setFilter] = useState("all"),
 		[page, setPage] = useState(0);
+	useInlinePanelFocus({
+		open: Boolean(visible && view?.canWrite && confirmation),
+		panelRef: confirmationRoot,
+		fallbackRef: listHeading,
+		targetKey: confirmation ? `${confirmation.id}:${confirmation.action}` : null,
+	});
 	useEffect(() => () => lifetime.abort(), [lifetime]);
 	useEffect(() => data.watch(key, () => setPending(data.pending(key, target))), [key, target]);
 	useEffect(() => {
@@ -325,10 +334,28 @@ export function Memory({ ui, bindings }: UiViewProps<ExtensionServiceBinding>) {
 								act={act}
 								update={(next) => setEdits((previous) => ({ ...previous, [id]: next }))}
 								discard={() => removeDraft(id)}
+								fallbackFocusRef={listHeading}
 							/>
 						))}
 					{view.canWrite && confirmation && (
-						<section className="memory-pending memory-stack" aria-label="确认记忆操作">
+						<section
+							ref={confirmationRoot}
+							tabIndex={-1}
+							className="memory-pending memory-stack"
+							aria-label="确认记忆操作"
+							onKeyDown={(event) => {
+								if (
+									event.key === "Escape" &&
+									!event.defaultPrevented &&
+									!event.nativeEvent.isComposing &&
+									!busy
+								) {
+									event.preventDefault();
+									event.stopPropagation();
+									setConfirmation(null);
+								}
+							}}
+						>
 							<h2>{confirmation.action === "remove" ? "忘记此条记忆？" : "撤回此建议？"}</h2>
 							<p>{confirmation.text}</p>
 							<div className="memory-actions">
@@ -357,7 +384,9 @@ export function Memory({ ui, bindings }: UiViewProps<ExtensionServiceBinding>) {
 					)}
 					<section className="memory-stack" aria-label="记忆清单">
 						<div className="memory-heading">
-							<h2>记忆清单</h2>
+							<h2 ref={listHeading} tabIndex={-1}>
+								记忆清单
+							</h2>
 							<small className="memory-muted">
 								已批准容量：每项目 {view.limits.project} · 本 Session 全局 {view.limits.global}
 							</small>

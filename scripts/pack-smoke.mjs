@@ -1,10 +1,23 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { writeReleaseManifest } from "./pack-release.mjs";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import {
+	copyFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const consumerSource = join(root, "consumer");
 const consumer = realpathSync.native(mkdtempSync(join(tmpdir(), "pakka-packed-consumer-")));
 let workspace;
 try {
@@ -13,32 +26,38 @@ try {
 	throw new Error("Invalid workspace package metadata", { cause });
 }
 const sdkArchive = workspace.devDependencies["@pakka/webui-sdk"];
-if (!sdkArchive.startsWith("file:integrations/webui/sdk/"))
-	throw new Error("Expected fixed WebUI SDK archive");
+if (!sdkArchive.startsWith("file:product/vendor/")) throw new Error("Expected fixed WebUI SDK archive");
 copyFileSync(join(root, sdkArchive.slice(5)), join(consumer, "pakka-webui-sdk.tgz"));
+
+// Verify fixed product built-in WebUI extension archives without introducing reverse core dependencies.
+const productExtensions = JSON.parse(readFileSync(join(root, "product/extensions.json"), "utf8"));
+assert.ok(
+	Array.isArray(productExtensions) && productExtensions.length > 0,
+	"Expected product/extensions.json entries",
+);
+for (const item of productExtensions) {
+	const archivePath = join(root, "product/vendor", item.archive);
+	assert.equal(createHash("sha256").update(readFileSync(archivePath)).digest("hex"), item.sha256);
+}
+assert.ok(existsSync(join(root, "apps/webui/dist/extensions")), "Expected built WebUI default extensions");
+
+const coreNames = ["agent", "mas", "protocol", "client", "cli", "server", "webui"];
 const versions = Object.fromEntries(
-	["agent", "mas", "mas-devpack", "protocol", "client", "cli", "server", "webui", "rsi", "memo"].map(
-		(name) => {
-			try {
-				return [
-					name,
-					JSON.parse(
-						readFileSync(
-							join(
-								root,
-								["server", "cli", "webui"].includes(name) ? "apps" : "packages",
-								name,
-								"package.json",
-							),
-							"utf8",
-						),
-					).version,
-				];
-			} catch (error) {
-				throw new Error("Invalid " + name + " package metadata", { cause: error });
-			}
-		},
-	),
+	coreNames.map((name) => {
+		try {
+			return [
+				name,
+				JSON.parse(
+					readFileSync(
+						join(root, ["server", "cli", "webui"].includes(name) ? "apps" : "packages", name, "package.json"),
+						"utf8",
+					),
+				).version,
+			];
+		} catch (error) {
+			throw new Error("Invalid " + name + " package metadata", { cause: error });
+		}
+	}),
 );
 const artifacts = join(root, "artifacts", "package-smoke");
 mkdirSync(artifacts, { recursive: true });
@@ -62,8 +81,6 @@ function run(name, args, cwd) {
 		cwd,
 		env,
 		encoding: "utf8",
-		// Cold installs of the bundled native cohort can exceed three minutes on Windows.
-		// Keep functional consumers bounded separately; do not retry a failed operation.
 		timeout: name.startsWith("install") || name === "maintenance" ? 600000 : 180000,
 		maxBuffer: 4 * 1024 * 1024,
 	});
@@ -96,12 +113,7 @@ run(
 	[npmCli, "pack", "--ignore-scripts", "--pack-destination", consumer],
 	join(root, "packages", "mas"),
 );
-run(
-	"pack-devpack",
-	[npmCli, "pack", "--ignore-scripts", "--pack-destination", consumer],
-	join(root, "packages", "mas-devpack"),
-);
-for (const name of ["protocol", "client", "cli", "server", "webui", "rsi", "memo"])
+for (const name of ["protocol", "client", "cli", "server", "webui"])
 	run(
 		"pack-" + name,
 		[npmCli, "pack", "--ignore-scripts", "--pack-destination", consumer],
@@ -119,13 +131,10 @@ writeFileSync(
 				"@pakka/agent": `file:./pakka-agent-${versions.agent}.tgz`,
 				"@pakka/mas": `file:./pakka-mas-${versions.mas}.tgz`,
 				"@pakka/server": `file:./pakka-server-${versions.server}.tgz`,
-				"@pakka/mas-devpack": `file:./pakka-mas-devpack-${versions["mas-devpack"]}.tgz`,
 				"@pakka/protocol": `file:./pakka-protocol-${versions.protocol}.tgz`,
 				"@pakka/client": `file:./pakka-client-${versions.client}.tgz`,
 				"@pakka/cli": `file:./pakka-cli-${versions.cli}.tgz`,
 				"@pakka/webui": `file:./pakka-webui-${versions.webui}.tgz`,
-				"@pakka/rsi": `file:./pakka-rsi-${versions.rsi}.tgz`,
-				"@pakka/memo": `file:./pakka-memo-${versions.memo}.tgz`,
 			},
 			devDependencies: {
 				typescript: "7.0.2",
@@ -140,44 +149,14 @@ writeFileSync(
 		2,
 	),
 );
-copyFileSync(join(root, "scripts", "consumer-smoke.mjs"), join(consumer, "smoke.mjs"));
-copyFileSync(
-	join(root, "scripts", "consumer-native-storage.mjs"),
-	join(consumer, "consumer-native-storage.mjs"),
-);
-copyFileSync(join(root, "scripts", "consumer-types.ts"), join(consumer, "consumer-types.ts"));
-copyFileSync(join(root, "scripts", "consumer-rsi.mjs"), join(consumer, "rsi.mjs"));
-copyFileSync(join(root, "packages", "rsi", "examples", "workbench.mjs"), join(consumer, "rsi-workbench.mjs"));
-copyFileSync(join(root, "scripts", "consumer-runtime.mjs"), join(consumer, "runtime.mjs"));
-copyFileSync(join(root, "scripts", "consumer-execution.mjs"), join(consumer, "execution.mjs"));
-copyFileSync(join(root, "scripts", "consumer-mas.mjs"), join(consumer, "mas.mjs"));
-copyFileSync(join(root, "scripts", "consumer-broker.mjs"), join(consumer, "broker.mjs"));
-copyFileSync(join(root, "scripts", "consumer-devpack.mjs"), join(consumer, "devpack.mjs"));
-copyFileSync(join(root, "scripts", "consumer-apps.mjs"), join(consumer, "apps.mjs"));
-copyFileSync(join(root, "scripts", "consumer-launcher.mjs"), join(consumer, "launcher.mjs"));
-copyFileSync(join(root, "scripts", "consumer-maintenance.mjs"), join(consumer, "maintenance.mjs"));
-copyFileSync(join(root, "scripts", "consumer-product.mjs"), join(consumer, "product.mjs"));
-copyFileSync(join(root, "scripts", "consumer-pocket-services.mjs"), join(consumer, "pocket-services.mjs"));
-copyFileSync(join(root, "scripts", "consumer-mas-board.mjs"), join(consumer, "mas-board.mjs"));
-copyFileSync(join(root, "scripts", "consumer-pocket-workflows.mjs"), join(consumer, "pocket-workflows.mjs"));
-copyFileSync(
-	join(root, "scripts", "consumer-pocket-controlled.mjs"),
-	join(consumer, "pocket-controlled.mjs"),
-);
-copyFileSync(join(root, "scripts", "consumer-webui-http.mjs"), join(consumer, "consumer-webui-http.mjs"));
-copyFileSync(join(root, "scripts", "consumer-pocket-product.mjs"), join(consumer, "pocket-product.mjs"));
-copyFileSync(join(root, "scripts", "consumer-pocket-schedules.mjs"), join(consumer, "pocket-schedules.mjs"));
-copyFileSync(join(root, "scripts", "consumer-pocket-memory.mjs"), join(consumer, "pocket-memory.mjs"));
-copyFileSync(join(root, "scripts", "consumer-pocket-hooks.mjs"), join(consumer, "pocket-hooks.mjs"));
-copyFileSync(
-	join(root, "scripts", "consumer-pocket-notifications.mjs"),
-	join(consumer, "pocket-notifications.mjs"),
-);
+for (const entry of readdirSync(consumerSource, { withFileTypes: true })) {
+	if (entry.isFile() && entry.name !== "headless.mjs" && entry.name !== "tsconfig.json")
+		copyFileSync(join(consumerSource, entry.name), join(consumer, entry.name));
+}
 mkdirSync(join(consumer, "tls"));
 for (const asset of ["key.pem", "cert.pem"])
 	copyFileSync(join(root, "apps", "webui", "test", "tls", asset), join(consumer, "tls", asset));
 copyFileSync(join(root, "apps/webui/test/browser.ts"), join(consumer, "pocket-browser.ts"));
-copyFileSync(join(root, "scripts", "consumer-browser.ts"), join(consumer, "consumer-browser.ts"));
 writeFileSync(
 	join(consumer, "tsconfig.browser.json"),
 	JSON.stringify({
@@ -190,7 +169,7 @@ writeFileSync(
 			types: [],
 			lib: ["ES2022", "DOM"],
 		},
-		files: ["consumer-browser.ts"],
+		files: ["browser.ts"],
 	}),
 );
 run(
@@ -198,10 +177,10 @@ run(
 	[npmCli, "install", "--ignore-scripts", "--no-audit", "--no-fund", "--registry=https://registry.npmjs.org"],
 	consumer,
 );
-// A separate sibling install must not resolve optional browser peers from this full consumer's node_modules.
+// A separate sibling install must not resolve optional browser peers or downstream domain packages.
 const headless = realpathSync.native(mkdtempSync(join(tmpdir(), "pakka-headless-consumer-")));
 const headlessDependencies = {};
-for (const name of ["agent", "mas", "mas-devpack", "rsi", "memo", "protocol"]) {
+for (const name of ["agent", "mas", "protocol", "client", "server"]) {
 	const archive = `pakka-${name}-${versions[name]}.tgz`;
 	copyFileSync(join(consumer, archive), join(headless, archive));
 	headlessDependencies["@pakka/" + name] = "file:./" + archive;
@@ -215,7 +194,7 @@ writeFileSync(
 		dependencies: headlessDependencies,
 	}),
 );
-copyFileSync(join(root, "scripts", "consumer-devpack-headless.mjs"), join(headless, "headless.mjs"));
+copyFileSync(join(consumerSource, "headless.mjs"), join(headless, "headless.mjs"));
 run(
 	"install-headless",
 	[
@@ -229,7 +208,7 @@ run(
 	],
 	headless,
 );
-console.log(run("devpack-headless", [join(headless, "headless.mjs")], headless));
+console.log(run("headless-composition", [join(headless, "headless.mjs")], headless));
 writeFileSync(join(artifacts, "headless-consumer-path.txt"), headless + "\n");
 run(
 	"declarations",
@@ -241,7 +220,7 @@ run(
 		"NodeNext",
 		"--target",
 		"ES2022",
-		"consumer-types.ts",
+		"types.ts",
 	],
 	consumer,
 );
@@ -254,24 +233,25 @@ writeFileSync(
 	join(consumer, "dependency-tree.json"),
 	run("dependency-tree", [npmCli, "ls", "--all", "--json"], consumer),
 );
-console.log(run("rsi", [join(consumer, "rsi.mjs")], consumer));
-console.log(run("smoke", [join(consumer, "smoke.mjs")], consumer));
-console.log(run("runtime", [join(consumer, "runtime.mjs")], consumer));
-console.log(run("execution", [join(consumer, "execution.mjs")], consumer));
-console.log(run("mas", [join(consumer, "mas.mjs")], consumer));
-console.log(run("broker", [join(consumer, "broker.mjs")], consumer));
-console.log(run("devpack", [join(consumer, "devpack.mjs")], consumer));
-console.log(run("apps", [join(consumer, "apps.mjs")], consumer));
-console.log(run("launcher", [join(consumer, "launcher.mjs")], consumer));
-console.log(run("maintenance", [join(consumer, "maintenance.mjs")], consumer));
-console.log(run("product", [join(consumer, "product.mjs")], consumer));
-console.log(run("pocket-services", [join(consumer, "pocket-services.mjs")], consumer));
-console.log(run("pocket-product", [join(consumer, "pocket-product.mjs")], consumer));
-console.log(run("mas-board", [join(consumer, "mas-board.mjs")], consumer));
-console.log(run("pocket-workflows", [join(consumer, "pocket-workflows.mjs")], consumer));
-console.log(run("pocket-controlled", [join(consumer, "pocket-controlled.mjs")], consumer));
-console.log(run("pocket-notifications", [join(consumer, "pocket-notifications.mjs")], consumer));
-console.log(run("pocket-schedules", [join(consumer, "pocket-schedules.mjs")], consumer));
-console.log(run("pocket-memory", [join(consumer, "pocket-memory.mjs")], consumer));
-console.log(run("pocket-hooks", [join(consumer, "pocket-hooks.mjs")], consumer));
+for (const probe of [
+	"smoke",
+	"runtime",
+	"execution",
+	"mas",
+	"broker",
+	"apps",
+	"launcher",
+	"maintenance",
+	"product",
+	"pocket-services",
+	"pocket-product",
+	"pocket-workflows",
+	"pocket-controlled",
+	"pocket-notifications",
+	"pocket-schedules",
+	"pocket-memory",
+	"pocket-hooks",
+]) {
+	console.log(run(probe, [join(consumer, probe + ".mjs")], consumer));
+}
 writeFileSync(join(artifacts, "consumer-path.txt"), consumer + "\n");

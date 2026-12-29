@@ -10,7 +10,7 @@
 - `npm run smoke:package` 从实际归档安装空 consumer，完整运行通过。独立 headless 安装不带入 React、Astryx 或 WebUI；仓库外消费公开 React SDK 类型通过。维护升级/回退检查使用 Node 24 release manifest。
 - 安装消费者覆盖真实 Runtime/执行、MAS/Broker、DevPack、RSI、默认 launcher、产品、协作/文件/Git、Memory、Webhook、定时输入、审批/受管浏览器和通知。全部通过；服务结果与实际 UI 结果分别保留。
 
-默认构建先核对归档/manifest 摘要、完整成员与每项资产，再将固定字节放入 Node 包。安装和启动无需前端 checkout；启动前兼容性和字节校验继续有效。精确配对及替换方式见 [integrations/webui](../../integrations/webui/README.md)。
+默认构建先核对归档/manifest 摘要、完整成员与每项资产，再将固定字节放入 Node 包。安装和启动无需前端 checkout；启动前兼容性和字节校验继续有效。精确配对及替换方式见 [integrations/webui](../../product/README.md)。
 
 ## 默认启动与真实页面
 

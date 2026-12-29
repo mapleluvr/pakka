@@ -1,3 +1,4 @@
+import { isAbsolute, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import {
 	StoredHistoryReadRefusal,
@@ -19,7 +20,13 @@ import type {
 	PocketWorkspace,
 	PocketWorkspaceClient,
 } from "@pakka/server/pocket";
-import { resolveDirectory, listDirectories } from "@pakka/server/pocket";
+import {
+	resolveDirectory,
+	listDirectories,
+	createDirectory,
+	directoryWithin,
+	type DirectoryCreation,
+} from "@pakka/server/pocket";
 
 export type ManagedSession = PocketManagedSession;
 export interface SessionCreation {
@@ -28,6 +35,7 @@ export interface SessionCreation {
 	readonly cwd: string;
 }
 interface Registration extends SessionCreation {
+	bootstrap?: { cwd: string; cwdRoots: string[] };
 	id: string;
 	actorId: string;
 	fingerprint: string;
@@ -51,6 +59,7 @@ export interface ManagedSessions {
 		actor: PocketAuthority,
 		input: { readonly path?: string; readonly places?: readonly string[] },
 	): Promise<PocketDirectoryView>;
+	createDirectory(actor: PocketAuthority, input: DirectoryCreation): Promise<string>;
 	create(actor: PocketAuthority, input: SessionCreation): Promise<ManagedSession>;
 	lookup(actor: PocketAuthority, input: SessionCreation): Promise<ManagedSession | null>;
 	/** Explicitly reopen the original confirmed storage; never initialize or replace it. */
@@ -69,11 +78,11 @@ const name = (value: unknown): value is string =>
 	typeof value === "string" && !!value.trim() && value.length <= 80 && !/[\x00-\x1f\x7f]/.test(value);
 const uuid = (value: unknown): value is string =>
 	typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value);
-function decode(data: JsonObject, version: number): Registration[] {
+export function decodeSessionRegistrations(data: JsonObject, version: number): Registration[] {
 	if (version === 0 && Object.keys(data).length === 0) return [];
 	if (
 		Object.keys(data).sort().join(",") !== "registrations,schema" ||
-		data.schema !== 1 ||
+		(data.schema !== 1 && data.schema !== 2) ||
 		!Array.isArray(data.registrations) ||
 		data.registrations.length > 31
 	)
@@ -84,7 +93,10 @@ function decode(data: JsonObject, version: number): Registration[] {
 			!raw ||
 			typeof raw !== "object" ||
 			Array.isArray(raw) ||
-			Object.keys(raw).sort().join(",") !== "actorId,cwd,fingerprint,id,name,requestId,status" ||
+			Object.keys(raw)
+				.filter((key) => !(data.schema === 2 && key === "bootstrap"))
+				.sort()
+				.join(",") !== "actorId,cwd,fingerprint,id,name,requestId,status" ||
 			!uuid(raw.id) ||
 			!id(raw.actorId) ||
 			!id(raw.requestId) ||
@@ -97,7 +109,25 @@ function decode(data: JsonObject, version: number): Registration[] {
 			!["ready", "unknown"].includes(String(raw.status))
 		)
 			throw Error("Invalid managed Session registration");
+		const fixed = raw.bootstrap;
+		const path = (v: unknown): v is string =>
+			typeof v === "string" && v.length <= 8192 && isAbsolute(v) && !/[\x00-\x1f\x7f]/.test(v);
+		if (
+			fixed !== undefined &&
+			(!fixed ||
+				typeof fixed !== "object" ||
+				Array.isArray(fixed) ||
+				Object.keys(fixed).sort().join(",") !== "cwd,cwdRoots" ||
+				!path(fixed.cwd) ||
+				!Array.isArray(fixed.cwdRoots) ||
+				!fixed.cwdRoots.length ||
+				fixed.cwdRoots.length > 64 ||
+				!fixed.cwdRoots.every(path) ||
+				!directoryWithin(fixed.cwd, fixed.cwdRoots))
+		)
+			throw Error("Invalid managed Session bootstrap");
 		rows.push({
+			...(fixed === undefined ? {} : { bootstrap: { cwd: fixed.cwd, cwdRoots: [...fixed.cwdRoots] } }),
 			id: raw.id,
 			actorId: raw.actorId,
 			requestId: raw.requestId,
@@ -117,8 +147,9 @@ function decode(data: JsonObject, version: number): Registration[] {
 
 function registryData(rows: readonly Registration[]): JsonObject {
 	return {
-		schema: 1,
+		schema: 2,
 		registrations: rows.map((row) => ({
+			...(row.bootstrap ? { bootstrap: row.bootstrap } : {}),
 			id: row.id,
 			actorId: row.actorId,
 			requestId: row.requestId,
@@ -128,6 +159,21 @@ function registryData(rows: readonly Registration[]): JsonObject {
 			status: row.status,
 		})),
 	};
+}
+
+/** Legacy registrations lack a fixed bootstrap. Only a direct identity may be pinned;
+ * an external selection can remain readable on the strength of its original roots. */
+export async function legacyDirectoryIdentity(
+	cwd: string,
+	defaultCwd: string | undefined,
+	childRoots: readonly string[],
+	parentRoots: readonly string[],
+) {
+	const canonical = await resolveDirectory(cwd, null);
+	if (resolve(cwd) === canonical && defaultCwd === canonical) return { canonical, pin: true };
+	if (!directoryWithin(canonical, parentRoots) && childRoots.includes(canonical))
+		return { canonical, pin: false };
+	return undefined;
 }
 
 /** Explicit Session directory: one public Runtime and one writer for each registered storage. */
@@ -140,6 +186,8 @@ export async function createManagedSessions(options: {
 		readonly id: string;
 		readonly cwd: string;
 		readonly reopen: boolean;
+		readonly check?: () => void;
+		readonly cwdRoots?: readonly string[];
 	}) => Promise<Runtime>;
 	readonly workspaceFor: (runtime: Runtime) => PocketWorkspace;
 	/** Trusted source locator/reader; the Session directory validates registration and grant first. */
@@ -179,7 +227,7 @@ export async function createManagedSessions(options: {
 	};
 	const currentRows = async () => {
 		const saved = await store.snapshot();
-		const rows = decode(saved.data, saved.version);
+		const rows = decodeSessionRegistrations(saved.data, saved.version);
 		if (rows.some((row) => row.id === rootId)) throw Error("Managed Session registry aliases its controller");
 		return { version: saved.version, rows };
 	};
@@ -196,7 +244,36 @@ export async function createManagedSessions(options: {
 		check();
 		let opened: Runtime | undefined;
 		try {
-			opened = await options.open({ id: row.id, cwd: row.cwd, reopen: true });
+			opened = await options.open({ id: row.id, cwd: row.cwd, ...row.bootstrap, reopen: true, check });
+			check();
+			if (!row.bootstrap) {
+				// The legacy opener verified the original provenance, profile and roots fingerprints.
+				// A mutable Conversation configuration is not evidence of its bootstrap directory.
+				const cwdRoots = [...opened.directoryRoots()];
+				const identity = await legacyDirectoryIdentity(
+					row.cwd,
+					opened.profileChoices().find((p) => p.id === "default")?.cwd,
+					cwdRoots,
+					runtime.directoryRoots(options.profiles),
+				);
+				check();
+				if (!identity) throw Error("Legacy Session directory identity unavailable");
+				if (identity.pin) {
+					const { canonical } = identity;
+					const saved = await currentRows();
+					check();
+					const current = saved.rows.find((value) => value.id === row.id);
+					if (JSON.stringify(current) !== JSON.stringify(row)) throw Error("Session registration changed");
+					const data = registryData(
+						saved.rows.map((value) =>
+							value.id === row.id ? { ...value, bootstrap: { cwd: canonical, cwdRoots } } : value,
+						),
+					);
+					// A full legacy registry stays readable without rewriting or raising its bound.
+					if (Buffer.byteLength(JSON.stringify(data)) <= 65536)
+						await store.compareAndSet(saved.version, data, check);
+				}
+			}
 			check();
 			remember(row, opened);
 		} catch {
@@ -205,9 +282,31 @@ export async function createManagedSessions(options: {
 			check();
 		}
 	};
-	for (const row of (await currentRows()).rows) {
-		// Unconfirmed initialization never re-enters native creation or clears a writer lock.
-		if (row.status === "ready") await openConfirmed(row, () => {});
+	const readyRows = (await currentRows()).rows.filter((row) => row.status === "ready");
+	if (readyRows.length > 1 && readyRows.every((row) => row.bootstrap)) {
+		const openedRows = await Promise.all(
+			readyRows.map(async (row) => {
+				try {
+					return await options.open({ id: row.id, cwd: row.cwd, ...row.bootstrap, reopen: true });
+				} catch {
+					return undefined;
+				}
+			}),
+		);
+		for (let i = 0; i < readyRows.length; i++) {
+			const opened = openedRows[i];
+			if (!opened) continue;
+			try {
+				remember(readyRows[i]!, opened);
+			} catch {
+				await closeUnpublished(readyRows[i]!.id, opened);
+			}
+		}
+	} else {
+		for (const row of readyRows) {
+			// Unconfirmed initialization never re-enters native creation or clears a writer lock.
+			await openConfirmed(row, () => {});
+		}
 	}
 	const entry = (ref: Pick<ConversationRef, "sessionId">) => {
 		const found = entries.get(ref.sessionId);
@@ -236,7 +335,7 @@ export async function createManagedSessions(options: {
 		return Object.freeze({
 			id: row.id,
 			name: row.name,
-			cwd: row.cwd,
+			cwd: row.bootstrap?.cwd ?? row.cwd,
 			status,
 			...(problem ? { problem } : {}),
 		});
@@ -300,6 +399,18 @@ export async function createManagedSessions(options: {
 				navigation,
 				configuration: (ref) => clientFor(actor, ref).configuration(ref),
 				configurationOptions: (ref) => clientFor(actor, ref).configurationOptions(ref),
+				composedProfile: (ref, check) => {
+					const client = clientFor(actor, ref);
+					if (!client.composedProfile) throw new Error("Profile unsupported");
+					return client.composedProfile(ref, check);
+				},
+				profileDirectoryAllowed: (ref, desired, check) =>
+					clientFor(actor, ref).profileDirectoryAllowed!(ref, desired, check),
+				composedProfileOperation: (change, check, lookupOnly) => {
+					const client = clientFor(actor, change.target);
+					if (!client.composedProfileOperation) throw new Error("Profile unsupported");
+					return client.composedProfileOperation(change, check, lookupOnly);
+				},
 				changeConfiguration: (original, check) =>
 					clientFor(actor, original.target).changeConfiguration(original, check),
 				configurationReceipt: (original, check) =>
@@ -319,9 +430,11 @@ export async function createManagedSessions(options: {
 				configure: (ref, profile) => clientFor(actor, ref).configure(ref, profile),
 				configureAgent: (ref, change) => clientFor(actor, ref).configureAgent(ref, change),
 				directories: (ref, input) => clientFor(actor, ref).directories(ref, input),
+				createDirectory: (ref, input) => clientFor(actor, ref).createDirectory(ref, input),
 				fork: (ref, input) => clientFor(actor, ref).fork(ref, input),
 				read: (ref, page) => clientFor(actor, ref).read(ref, page),
 				preview: (ref, page, check) => clientFor(actor, ref).preview(ref, page, check),
+				observe: (ref, signal) => clientFor(actor, ref).observe(ref, signal),
 				observationRevision: (ref) => clientFor(actor, ref).observationRevision(ref),
 				readContent: (ref, reference, range, check) =>
 					clientFor(actor, ref).readContent(ref, reference, range, check),
@@ -330,6 +443,14 @@ export async function createManagedSessions(options: {
 				// The existing Session owner performs this observation; lookup never reopens a writer.
 				inputReceipt: (ref, input) => clientFor(actor, ref).inputReceipt(ref, input),
 				inputHistory: (ref, cursor) => clientFor(actor, ref).inputHistory(ref, cursor),
+				primaryWork: async (query, check) => {
+					people.checkReadGrant(actor, query.target);
+					check?.();
+					const owner = entries.get(query.target.sessionId);
+					if (!owner?.published || owner.runtime.view().phase !== "ready")
+						return { status: "unavailable" as const };
+					return owner.workspace.bind(actor).primaryWork(query, check);
+				},
 				receipt: (nativeId, sessionId) => routeReceipt(actor, nativeId, "receipt", sessionId),
 				wait: (nativeId, signal, sessionId) => routeReceipt(actor, nativeId, "wait", sessionId, signal),
 				withdraw: (nativeId, sessionId) => routeReceipt(actor, nativeId, "withdraw", sessionId),
@@ -438,8 +559,30 @@ export async function createManagedSessions(options: {
 		defaults: creationDefaults,
 		directories: async (actor, input) => {
 			const defaults = await creationDefaults(actor);
-			return listDirectories(runtime.directoryRoots(options.profiles), defaults.cwd, input, () =>
-				checkCreate(actor),
+			const mode = people.mode();
+			return listDirectories(
+				mode.personal ? null : runtime.directorySelectionRoots(options.profiles),
+				defaults.cwd,
+				input,
+				() => {
+					checkCreate(actor);
+					if (people.mode().generation !== mode.generation)
+						throw new SessionCreationRefused("Directory scope changed");
+				},
+			);
+		},
+		createDirectory: async (actor, input) => {
+			const saved = structuredClone(input);
+			await creationDefaults(actor);
+			const mode = people.mode();
+			return createDirectory(
+				mode.personal ? null : runtime.directorySelectionRoots(options.profiles),
+				saved,
+				() => {
+					checkCreate(actor);
+					if (people.mode().generation !== mode.generation)
+						throw new SessionCreationRefused("Directory scope changed");
+				},
 			);
 		},
 		create: (actor, raw) => {
@@ -452,19 +595,33 @@ export async function createManagedSessions(options: {
 				const prior = findOriginal(saved.rows, actorId, input);
 				if (prior) return publicRow(prior);
 				if (saved.rows.length >= 31) throw new SessionCreationRefused("Managed Session capacity reached");
-				await resolveDirectory(input.cwd, runtime.directoryRoots(options.profiles));
-				checkCreate(actor);
+				const mode = people.mode();
+				const roots = runtime.directorySelectionRoots(options.profiles);
+				const cwd = await resolveDirectory(input.cwd, mode.personal ? null : roots);
+				const admissionCheck = () => {
+					checkCreate(actor);
+					if (people.mode().generation !== mode.generation)
+						throw new SessionCreationRefused("Directory scope changed");
+				};
+				admissionCheck();
 				const row: Registration = {
 					...input,
+					bootstrap: { cwd, cwdRoots: directoryWithin(cwd, roots) ? [...roots] : [...roots, cwd] },
 					id: randomUUID(),
 					actorId,
 					fingerprint: digest(input),
 					status: "unknown",
 				};
-				await store.compareAndSet(saved.version, registryData([...saved.rows, row]), () =>
-					checkCreate(actor),
-				);
-				const opened = await options.open({ id: row.id, cwd: row.cwd, reopen: false });
+				const reserved = registryData([...saved.rows, row]);
+				decodeSessionRegistrations(reserved, saved.version + 1); // Never persist a bootstrap the registry cannot reopen.
+				await store.compareAndSet(saved.version, reserved, admissionCheck);
+				const opened = await options.open({
+					id: row.id,
+					cwd: row.cwd,
+					...row.bootstrap,
+					reopen: false,
+					check: () => checkCreate(actor),
+				});
 				try {
 					remember(row, opened);
 				} catch (error) {

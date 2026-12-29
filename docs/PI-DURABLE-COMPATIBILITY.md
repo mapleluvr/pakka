@@ -710,7 +710,7 @@ store: (options: RuntimeStoreOptions) => port.store(options),
 - ID: DURABLE-2026-10-23-11；继承条目 10 的已固定 SDK 基线与补丁，不修改此前记录。
 - SDK: upstream 1.4.0 / 4a080252f06caf63a525d7873c5d94d3c23887e0；Durable 1.4.0-pakka.1，SHA-256 `7fd9f3310dfa003a9077139a25faf93567922a065461fa3767dd5a1066efa891`；源补丁、构建锁和 vendor 归档保持原身份，没有追加 generation 修改。
 - 生产 cohort: Pi AI/Chord/Telemetry 1.4.0，加 Durable 必需的 pi-codemode 1.4.0；无 coding-agent oracle、agent-core、TUI 或 MCP。
-- 私有 pair: agent 0.6.0 SHA-256 `f502ce87579a05dff90b744a5183e0e3bb235e736c79206c73380852f7c4ab65`；Dynamite 0.4.0 SHA-256 `fb323bc537bf95e369f268c664e5bcf180a1def79880a1a6ab0938e283e034cd`。固定身份见[机器记录](../integrations/dynamite/compresser-trial-pairing.json)。
+- 私有 pair: agent 0.6.0 SHA-256 `f502ce87579a05dff90b744a5183e0e3bb235e736c79206c73380852f7c4ab65`；Dynamite 0.4.0 SHA-256 `fb323bc537bf95e369f268c664e5bcf180a1def79880a1a6ab0938e283e034cd`。固定身份见[机器记录](archive/integrations/dynamite/compresser-trial-pairing.json)。
 - 环境: Windows、Node 24.18.0、隔离 profile 与真实 localhost OpenAI-completions provider；不读取用户凭据、不使用付费模型。
 
 ### 接入与行为
@@ -741,7 +741,7 @@ adapter 对其他来源仅返回通用 sealed/unavailable 原因；原任务保�
 
 替代 agent 0.6.0 SHA-256 `575ec96324ab29542f855c402ee0091f5c27df2aa190c29e8b73dde66024600a`；Dynamite 0.4.0 SHA-256 `eb70791592f8981727d3b26f36a7095e05daa90e8d885abfd9d1e1b302f05242`。宿主 596 passed、0 failed、2 原有跳过；Dynamite 源码 378/378，替代归档外部安装 65/65、413 本地 HTTP、0 非预期 fixture 错误；类型/构建和独立既有产品烟测通过。Node 24.18.0 / Windows / 隔离 profile，不使用付费模型、用户凭据或 adversarial review。
 
-[修正验证与原始证据](verification/COMPRESSER-SESSION-TRIAL-ISOLATION.md)、[新身份](../integrations/dynamite/compresser-trial-pairing.json)和[形成摘要](changes/compressor-repair-session.md)承接完整范围。条目 11 的存储、恢复、provider、CLI alias 和非默认产品装配限制继续有效；不自动清理旧 writer、不重放未知效果、不改为 Conversation 级容忍值。后续改变共享诊断边界时重跑该跨来源负例与精确归档安装矩阵并追加记录。
+[修正验证与原始证据](verification/COMPRESSER-SESSION-TRIAL-ISOLATION.md)、[新身份](archive/integrations/dynamite/compresser-trial-pairing.json)和[形成摘要](changes/compressor-repair-session.md)承接完整范围。条目 11 的存储、恢复、provider、CLI alias 和非默认产品装配限制继续有效；不自动清理旧 writer、不重放未知效果、不改为 Conversation 级容忍值。后续改变共享诊断边界时重跑该跨来源负例与精确归档安装矩阵并追加记录。
 
 ## 条目 DURABLE-2026-10-24-13：Conversation 级容忍与原生并发纠偏
 
@@ -753,7 +753,7 @@ SDK 与生产 cohort 沿用条目 10–12：Durable 1.4.0-pakka.1，归档 SHA-2
 
 Windows / Node 24.18.0、独立 profile、真实 localhost provider：宿主 605 passed / 0 failed / 2 原有跳过，聚焦 31/31；Dynamite 381/381，原生生产 12/12；最终归档外部安装 68/68、436 HTTP、0 非预期 fixture 异常。公开声明、类型/构建与相关 OpenSpec strict 通过。真实进程中断后保持旧 writer claim；可信恢复后仅隔离未确认 child，不重放其请求，新的独立授权工作可运行。没有付费模型、用户凭据或 adversarial review。
 
-[当前 state](state/compressor-session.md)、[完整形成记录](changes/compressor-repair-session.md)、[验证与原始证据](verification/COMPRESSOR-CONVERSATION-ISOLATION.md)和[机器配对](../integrations/dynamite/compresser-conversation-pairing.json)承接本条。额外 P2/P3 merge 算法、语义质量、分层衰减/检索、历史 GC/迁移、跨 store 崩溃原子性及新 pair 默认/optional server/worker 激活仍未接受。旧错误计数、共享存储、请求/回执协议或来源授权边界改变时重跑精确归档矩阵并追加记录。
+[当前 state](state/compressor-session.md)、[完整形成记录](changes/compressor-repair-session.md)、[验证与原始证据](verification/COMPRESSOR-CONVERSATION-ISOLATION.md)和[机器配对](archive/integrations/dynamite/compresser-conversation-pairing.json)承接本条。额外 P2/P3 merge 算法、语义质量、分层衰减/检索、历史 GC/迁移、跨 store 崩溃原子性及新 pair 默认/optional server/worker 激活仍未接受。旧错误计数、共享存储、请求/回执协议或来源授权边界改变时重跑精确归档矩阵并追加记录。
 
 ## 条目 DURABLE-2026-11-05-14：公开 ExecutionEnv 接入
 
@@ -873,3 +873,76 @@ Pakka `readStoredConversation` 在 adapter 内持有原生对象，核对确认�
 ### 失效与接续
 
 SDK/cohort/hash、只读连接/事务/关闭、schema/分叉/EntryArchive/document 物化或 Pakka 来源/权限/版本关联变化时，重跑受影响原生与安装路径并追加条目。上游提供等价公开 reader 且保留既有 generation/EntryArchive 契约、同一组实际消费检查通过后，才替换此源补丁；不手改已安装依赖，不把这些结果外推到不同版本或部署组合。
+
+
+## 条目 DURABLE-2026-11-28-18：Pi 1.7 配对与 Chord 公共只读连接
+
+- ID: DURABLE-2026-11-28-18；related `DURABLE-2026-11-15-17`，保留此前条目。
+- 基线/升级：Pakka `6a091a8c167f477ecda0f7c358d974a7b5d804dc` 的 Pi `1.4.0` / Durable `1.4.0-pakka.4` → Pi `1.7.0` / Durable `1.7.0-pakka.1`；上游 `fb0fe823539f6d04850f6e34748c01f01f212e1f`。
+- 状态：本地配对构建与验证；具体执行范围及限制见[验证记录](verification/DURABLE-1.7.0.md)。本轮未推送、合并或发布 npm。
+- 影响面：generation 门禁与结算、group commit、EntryArchive、Reader、活动观察、原生 Task/LiveDoc 迁移、维护终态及 Pi Schema 类型入口。
+- 归档：[1.7.0-pakka.1](../packages/agent/vendor/earendil-works-pi-durable-1.7.0-pakka.1.tgz)，SHA-256 `823d098b3132cdf42099521c78af7f35f3c4f4090cdeaa9a97756fedfda6f37c`，lock integrity `sha512-cjebCTiHN+tYuUafQip0hT+NlwlsxE3sojrQnuq4bN7rXevtwlWSxITK72C2hf7+ER8+TP0Zu6YtYyTbxn1sLg==`；source patch 和 build lock 见 [artifact](../patches/pi-durable/1.7.0-pakka.1/artifact.json)。Pi AI integrity 为 `sha512-iKryMlUYniwWbU7YU0uS7W0+cGd9c6oJ6PzRLOn8j4+1njG4c+BQq1cNawctx/npDqGeOx8ME7Gkgl6K6arPuw==`。
+- 环境：Windows x64、Node `24.15.0`、npm `11.12.1`、TypeScript `7.0.2`；隔离配置与本地确定性 HTTP provider。
+
+### 实际变化与边界
+
+安装态对照中，普通 `beforeProviderRequest` 抛错会产生 extension_error，但仍发送一次 HTTP；传入只读 Chord 连接的 `SqliteStorage.open` 仍试图初始化写入并拒绝。因此继续保留 generation block/check/settlement、EntryArchive、独立 Reader 三项能力。Chord 1.7 已公开只读连接、读事务与无 checkpoint 关闭，Reader 改用这些能力，移除旧 companion。
+
+实际依赖变化：
+
+```diff
+-"@earendil-works/pi-durable": "file:vendor/earendil-works-pi-durable-1.4.0-pakka.4.tgz",
++"@earendil-works/pi-durable": "file:vendor/earendil-works-pi-durable-1.7.0-pakka.1.tgz",
+```
+
+Pakka 移除 `watchEvents` 消费，将 `subscribeCommits` 改为 `observeCommits`，仅以 stored commit 识别持久回执；`observeDoc(LiveDoc)` 接纳内存进度并推动预览版本。两段真实流式响应复现了仅按 stored commit 失效缓存时第二段不刷新的问题；独立活动版本修正后通过。sleeping/waiting 映射为现有公共 DTO 的 running。MAS 启动 Generation 设置 `turns: 0` 和首 Entry，并清除旧 runFailure；策略拒绝保留新的原生 runFailure。
+
+真实旧版本生成的 Session 在停止后保全完整库，再由新源码构建及仓外安装各验证一次。已结束历史保留原 Session 身份且没有重放；中断的 unsafe 工具只在旧进程执行一次，升级后保存中断结果；已落盘的 Steering/Follow-up 保留 submission ID 并完成，答案引用可读。初次探针把 SDK 的 queued 返回误当成落盘，纠正后先核对持久快照再中断；不改变产品提交语义。升级后继续提交的新输入正常完成。
+
+### 验证与接续
+
+`npm run build:durable-patch -- docs/.temp/upstream 1.7.0-pakka.1`：原生 17 文件/361 项、独立安装 3 文件/11 项与声明检查通过。Pakka build/check、release、安装组合及原始失败/复验的实际结果见[验证记录](verification/DURABLE-1.7.0.md)；本地证据包保留完整输出，不上传仓库。
+
+版本、导出、锁与归档身份，或 group commit、payload hook、Reader/EntryArchive、任务恢复与观察语义改变时，需重跑受影响路径并追加账本。旧安装回退须使用对应升级前的数据副本；SQLite schema 一致不代表旧 Harness 可以接管已由新版本推进的数据。
+
+## 条目 DURABLE-2026-12-13-19：Pi 1.10、双版本读取和冷备份回退
+
+- 关联 `DURABLE-2026-11-28-18`。Pakka `4a5ae1683083f450f1b223dcc791587df1062b77` 上的 Pi 1.7.0 / Durable 1.7.0-pakka.1 → Pi 1.10.0 / Durable 1.10.0-pakka.1；上游 `23b38e60d3506a7fefc2b31db65e680f4d7a8350`。
+- 状态：本地配对验证。Windows x64、Node 24.15.0、npm 11.12.1、TypeScript 7.0.2。推理使用本地 HTTP fixture，目录探针在实际传输前截获；本机在用的安装和 Session 保持原状。
+- 安装：`file:packages/agent/vendor/earendil-works-pi-durable-1.10.0-pakka.1.tgz`，SHA-256 `08afded712be29dcdb27f4377cc9a1988c059789e3ac0029d448800364c9f7f2`，integrity `sha512-b4+R8jKF85HSfaLQIIy8UQ1gH7Oc6ANWTxVyoKSRCNmXLl9EqW7RW7hMP0ylCxXkZMmRvOjR6CBKN9zxPDhXYg==`。Pi AI 来自 `https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.10.0.tgz`，integrity `sha512-hLqgzg3X5kNHgNAHo38LX/er0U3nDpsoO/bWRpGu79LcHzXv95oN1kuGx3xJBBIOu4TdEWhbZ0os2Bz7DEon8g==`。见[固定输入](../patches/pi-durable/1.10.0-pakka.1/artifact.json)和[依赖锁](../package-lock.json)。条目 18 的旧安装归档可从本条所列 Pakka 基线取得。
+
+### 接口与实测
+
+- 保留 [generation 策略、EntryArchive 与 Reader](../patches/pi-durable/1.10.0-pakka.1/README.md)。对照 `src/harness/generation.ts` 和 `src/harness/types.ts`：普通 hook 异常仍会报告后发出请求；策略检查在异步 payload 处理后拒绝时 HTTP 为 0，已 placement 的输入按原事务结算为 blocked。provider 内层自动重试继续关闭。
+- `src/storage/sqlite/{reader,read-queries}.ts` 在每次快照内选择 schema 2 的 JSON 字符串索引或 schema 3 的原始文本索引。相同 Reader 跨 writer 迁移可读取同一文档，`requiresWriterMigration` 由 true 变为 false。Pakka 离线预览接纳共用字段相同的 LiveDoc v3/v4；未知版本拒绝。Windows 仅在 SQLite 入口使用扩展路径。
+- Pi 1.7 的兼容 Session 升级后保留原引用、Records 回执和 submission ID；空闲重开没有 HTTP，中断工具的副作用只发生在旧进程，队列输入继续完成。旧发行缺目录批准证明时须显式迁移；仍有未完成工作时拒绝批准。两个问题由各自的兼容性检查判定。
+- 原型使用新版 writer 撤销恢复副本的登录，得到 `rolled-back-held` 时库已变为 schema 3，旧程序无法接回。修正后，新 CLI 对需迁移的备份在预览与确认时均提前拒绝；改用原 CLI 回退、恢复登录和解除保持，控制与子 Session 均按原身份以 schema 2 重开。
+
+### 验证与接续
+
+两次独立复建各通过 17 文件 / 368 项原生回归、3 文件 / 12 项安装消费者回归，归档逐字节一致。Pakka 集成范围、原始失败、复验和证据身份见[验证记录](verification/DURABLE-1.10.0.md)。SDK 或锁、payload 检查、历史投影、索引与文档版本、writer 迁移或恢复事务变化时重跑对应安装与跨版本路径，并追加记录。
+
+## 条目 DURABLE-2026-12-28-20：Pi 1.12 上游变更（detected）
+
+- 关联条目 19。Pakka 基线 `c0c7a596c0dfc999a7c8de016d496fca2710da61`，Node 24.15.0 / npm 11.12.1。已安装 Durable 1.10.0-pakka.1 和 Pi AI 1.10.0，锁中 resolved 与 integrity 同条目 19，原 vendor SHA-256 `08afded712be29dcdb27f4377cc9a1988c059789e3ac0029d448800364c9f7f2`。
+- 目标 `v1.12.0` / `145f6b3a1f9239e82e587ad60a17290227ae1b55`；npm `@earendil-works/pi-durable@1.12.0` 上游 integrity `sha512-WMCKXDROU+RbGkhF1MNXImY31ZvoLAEfjuBEAk4O2tOkWI83y7CwlJI/I3UA2qpYfVeRNo5a9LmzLQEnTfhJPw==`，`@earendil-works/pi-ai@1.12.0` 为 `sha512-JaQvaX24cTrreTFmMI9MvU2ISXCHlUe+S5NYRLhdjXkwpUEwUF8JWhNig3bqcZmQqWVj5Mvx+hMqkeWL28zSMw==`。
+- `src/harness/generation.ts` 的上游 run 终结已是 `await endRun(tx, live, conversationId, runtime.taskId, end)`，原拒绝补丁调用 `endRun(tx, live, runtime.taskId, ...)`。新 `GenerationHooks.onRunEnd` 可观察已提交的终态；`Conversation.abort` 返回本次撤回的输入。必须重验原生拒绝、已投递与队列回执、观察及重开，旧版结论不能直接转用。
+
+## 条目 DURABLE-2026-12-28-21：Pi 1.12 事务内拒绝与原库核对（patched）
+
+- 关联条目 20。上游 npm 1.12.0 在本地受控 HTTP 中把原 `{ block }` 当作缺失消息，回执为 `faulted`；带 `check` 的撤权用例仍然作答。缺少字节档案与只读 Reader。普通 hook 异常后继续发送的对照仍成立。只改 adapter 无法在原生事务中结算已放入本轮的输入或提供同快照索引。
+- `packages/durable/src/harness/generation.ts` 中原补丁调用 `endRun(tx, live, runtime.taskId, { status: "unanswered", reason: "blocked", detail: reason })`。现在在同一 `runtime.commit` 中调用 `await endRun(tx, live, runtime.conversationId, runtime.taskId, …)`，再返回 `completed` 及 `{ blocked: reason }`。原生 `onRunEnd` 收到一次拒绝通知和后续独立作答的通知。SQLite 重开保留拒绝回执和终态任务，旧通知不补发。撤权在 payload 回调中生效时为 0 次 HTTP；拒绝输入按原键重查仍为 0，下一次获准输入后为 1。
+- 新增的 `ConversationAbortResult.withdrawn` 只列本次撤回的排队输入，Pakka 沿用逐项回执核对。使用新上游的工具钩子、取消、压缩和 run-end 测试；Reader 在每个快照中选择 schema 2/3 地址，保留 SQLite 原始分叉字节。对应上游若原生提供等价的拒绝事务、最终 payload 检查、只读快照及有界档案，按各项同一组公开安装回归逐一退出下游补丁。
+- 选择 `file:packages/agent/vendor/earendil-works-pi-durable-1.12.0-pakka.1.tgz`，SHA-256 `76199a9732208c7931ac09b52982650b4d18d51d645e02e8530164437c153577`，integrity `sha512-ilM/SeSW2NuQ2Md/ut96C8gYQJGZsZAsTbcBi3EGQYMRX/o/XeHcTsIKcyWTKrEMONIg8KYNk3xh4ETYioK9ag==`。Pi AI `https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.12.0.tgz`，integrity 同条目 20。上版归档保留在条目 20 所列 Pakka 基线。见[固定身份](../patches/pi-durable/1.12.0-pakka.1/artifact.json)和[主锁](../package-lock.json)。
+- 两次独立 `build:durable-patch` 归档逐字节一致，各通过 21 文件 577 项源码回归及 3 文件 12 项安装消费者和声明。另查原生输入撤回 13 项。隔离旧版 writer 在一次工具外部效果和一条队列输入后中断：原版重开与新版重开均保留原标识，HTTP/工具次数从 3/1 到 5/1，第二次重开仍为 5/1；发送后断线的另一项保持 unknown。脚本与完整适用范围见[任务](../openspec/changes/upgrade-durable-1-12-0/tasks.md)。
+
+## 条目 DURABLE-2026-12-28-22：保留原文件授权、嵌套效果与已开始的凭据写入（adapted）
+
+- 关联条目 21。核对 Pakka `be71c089279a0e78249a7b1e292897df1fcc62bb` 与 `c0c7a596` 的实际 writer。1.10 与 1.12 的工具任务均为版本 5，原执行配置身份相同。原版进程发布工具待执行记录即中断，对原库的独立副本经公开 Storage 查证 `call`，再由两版分别重开并明确推进。初版会把 `@memo.md` 的编辑和写入、含特殊空格的编辑指向另一文件；原目标缺失时还会写入重音分解或弯撇号的候选文件。已落 `execute` 意图且效果完成的 unsafe 操作和普通路径为对照。
+- 在 [execution 路径适配](../packages/agent/src/internal/execution-paths.ts)固定现有批准的解释，供同一配置下尚未执行的工作及新调用共用。原调用仍由原生工具校验、排队、执行和恢复，已选目标失效时不换写入对象。驱动省略 `exists` 时可用编辑原本需要的 `fileInfo` 核对；显式拒绝和未知结果不可绕过。只读候选、普通写入、权限撤销、重开不重放及对照见[执行声明](state/execution-environment.md)及[任务](../openspec/changes/upgrade-durable-1-12-0/tasks.md)。
+- 原生嵌套 `subject` 的紧凑 JSON 超过 1,024 字符时会产生扩展报告，使已写入的 Conversation 失败。适配器在原生工具注册处限制展示；实际写入、原回执与未知效果的错误边界保留。模型配置关闭时，通过 `ModelRuntime.dispose()` 终止调用方的授权解析，等待原生凭据写回。合成轮换与关闭并发时，旧调用取消后仍能完成已开始的轮换，已退场实例拒绝下一次授权查询。
+- 验证所用 Durable、Pi AI 与上游 tag、锁及归档身份沿用条目 20–21。后续若采用新版路径解释，须区分新批准和旧任务。变更嵌套摘要限制或凭据写入语义时重验对应降级和关闭场景。
+
+## 条目 DURABLE-2026-12-28-23：Pi 1.12 独立安装与恢复验证（verified within scope）
+
+- 条目 20–22 的候选 `169f059d28b2ade9ec340f9d9a55e16280e488d6` 在独立安装下复核原文件目标与执行次数，7 组均与 1.10 对照一致。仓外消费者、维护升级与回退、全量回归结论及格式限制见[配对验证](verification/DURABLE-1.12.0.md)。范围限于合成数据与受控环境。

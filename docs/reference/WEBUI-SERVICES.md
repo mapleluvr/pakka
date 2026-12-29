@@ -45,6 +45,7 @@ Node 的 `publicOrigin`、trusted proxy 和 TLS 约束保持原实现：带 forw
 | `capabilities`                      | 服务组合与实际 features                                       |
 | `input.lookup`                      | 完整原 target/text/mode/requestId 的只读输入回执查询          |
 | `input.history`                     | 当前 Person 对当前 Conversation 的有限已接纳输入              |
+| `primary-work.read`                 | 由本人原始直接输入回执定位工作，按版本查看尝试和工具组       |
 | `conversation-configuration.read`   | 当前配置、允许的 preset 与来源配置/恢复能力                   |
 | `conversation-configuration.write`  | 模型/Thinking/目录/preset 的原生事务配置回执                  |
 | `conversation-configuration.lookup` | 完整原请求相关的历史配置回执，当前值另行读取                  |
@@ -63,10 +64,11 @@ Node 的 `publicOrigin`、trusted proxy 和 TLS 约束保持原实现：带 forw
 | `model-connections.read`            | 原生配置的脱敏快照、opaque version、protectedPaths 与加载状态 |
 | `model-connections.validate`        | 候选定点修改的公开 ModelRuntime 校验，不保存或推理            |
 | `model-connections.write`           | 实例配置保存/重载回执                                         |
-| `model-connections.lookup`          | 按完整原始修改查原回执                                        |
+| `model-connections.lookup`          | 按原修改或凭据校验标识查原回执                                        |
 | `model-connections.reload`          | 原生配置重载，与保存和在线目录刷新分开                        |
 | `model-catalog.read`                | chat/image/classifier、实际 api 和非秘密参数的有界目录        |
 | `model-catalog.refresh`             | 显式 provider、allowNetwork 的目录刷新，不是推理健康验证      |
+| `model-reference.read`              | 实例管理者读取独立 pi.dev 参考目录，不含本机连接或覆盖值      |
 | `model-defaults.read`               | 当前 Person 的默认值与版本                                    |
 | `model-defaults.write`              | 当前 Person 的持久默认值及原请求回执                          |
 | `model-defaults.lookup`             | 该 Person 原请求的默认值回执                                  |
@@ -75,7 +77,7 @@ Conversation 数量、主要推理尝试和辅助推理尝试是三个独立的 
 
 `mode.set` 接收 `mode: personal|collaboration` 与 `expectedVersion`，`device.revoke` 接收本人另一登录的 `id`，两者沿 `people.write/lookup` 提交及恢复。模式切换须为全局管理员，进入 personal 须仅剩本人活跃；新设备邀请指向原 Person。当前登录通过 logout 退出，撤销其他登录不改变本人其余登录。
 
-当前 Conversation 的模型/Thinking/目录/preset 经受权来源接到同一原生配置事务与回执；插件来源显式声明自己的读取、写入和恢复能力。配置效果与回执同时提交，查询保留完整旧绑定和原参数，再单独读取当前配置。slash、悬浮搜索与点击/触控属于前端人类入口，执行继续由 Pakka/Durable 承担。Session 预算、Person 默认与实例连接定义分别持久化；Provider `/login` 按既有 roadmap 延期。
+当前 Conversation 的模型/Thinking/目录/preset 经受权来源接到同一原生配置事务与回执；插件来源显式声明自己的读取、写入和恢复能力。配置效果与回执同时提交，查询保留完整旧绑定和原参数，再单独读取当前配置。slash、悬浮搜索与点击/触控属于前端人类入口，执行继续由 Pakka/Durable 承担。Session 预算、Person 默认与实例连接定义分别持久化；Provider 账号操作见[模型参考与账号](../state/model-reference.md)。
 
 另一个登录更改模型后，`input.lookup` 按当前 Person 的读取权限解析原 catalog 成员，再匹配持久投递中的完整旧绑定。原 target 仍可用于查询这次受理结果。新提交须使用当前运行绑定。
 
@@ -85,9 +87,40 @@ Conversation 数量、主要推理尝试和辅助推理尝试是三个独立的 
 
 通知 worker 的 wake 只携带 eventId/deviceId；同源 `GET /pakka-webui/notifications/event?eventId=…&deviceId=…` 重新授权后返回内容，点击再次授权。公共地址 `/pakka-webui/service-worker.js` 映射固定应用文件 `notification-worker.js`，HTTP 提供 `Service-Worker-Allowed: /`。原生权限由用户选择；浏览器订阅的端点必须匹配服务 `notifications.endpointOrigins` 中的精确 HTTPS origin。服务发送回执与操作系统实际显示分别验证；`unknown` 不是未送达的证明。
 
+`model-reference` capability 声明独立参考能力：宿主按实际 Pi 版本请求固定 pi.dev 端点并检查最低兼容版本，异步读取后重新授权。请求的 query/provider/offset/revision 与结果绑定；每页最多 40 条，刷新失败标明 stale，缺少缓存为 unavailable。此操作不保存、不重载模型、不推理；公开字段和缓存边界见[模型参考状态](../state/model-reference.md)。
+
 目录支持固定 revision、provider/type/query、offset/limit。认证 configured 只表示 Provider 配置；不证明模型使用权限、远端可达或 tool calling 等能力。刷新失败保留已有目录并返回 unavailable，不把列表改成已验证模型。
 
 目录的嵌套 parameters 与配置快照经过同一公开脱敏投影，包括 compat 中受保护的 headers。原生 ModelRuntime 会保留部分未知兼容字段；类型标签或 native validation 不能代替公开数据的脱敏，目录 revision 也只由已投影的公共内容形成。
+
+### 从本人输入查看工作
+
+先检查 `capabilities.features` 是否含 `primary-work.read`。没有声明时仍可查已有的输入回执和获准历史。已有能力时，从 `input.history` 选取本人一条直接输入；丢回执先用 `input.lookup` 查回。使用回执带的原始 `target` 和 `id`（投递回执标识），不传输入正文或 `requestId`。
+
+```ts
+const query = { op: "primary-work.read", target: receipt.target, receiptId: receipt.id } as const;
+const { inspection } = await services.request(query);
+if (inspection.status === "found" && inspection.nextCursor) {
+    const { workId, nextCursor: cursor } = inspection;
+    const older = await services.request({ ...query, workId, cursor });
+    // 只合并同一工作、同一版本的相邻页。刷新时保留 workId，去掉 cursor。
+}
+```
+
+Session owner 当场核对当前读权限、原直接投递的 Person、完整目标与同一持久成员。换模型后可按原回执核对；重新登录后须核实同一人和资源。可选 `workId` 与回执求交。不会以同名、相邻内容、另一个 Session 的相同编号或最新工作补位。查询、刷新和翻页均不重放提交、执行工具、触发推理或打开新的执行宿主。
+
+| 观察 | 对应的证据与下一步 |
+| --- | --- |
+| `found` | 本人输入在该工作的原位置、工作版本、尝试、工具组与 Runtime 资格。主工作可合入多人的输入，详情只给所选输入的 `entryId`，其他人的投递身份与正文留在各自权限边界内。 |
+| `stale` | 游标与当前证据版本或页界不符。丢弃旧页，按原回执和工作重新取尾页。 |
+| `unlinked` | 已确认本人投递，未查到对应工作。可能仍在排队、旧记录缺少登记或指定工作不匹配。保留回执；有新进展时再核对。 |
+| `unavailable` | 有读授权、当前 owner 未就绪；没有确认回执或工作的存在。可按 [资源原身份](#5-原资源与生命周期边界) 检查获准存档，待 owner 恢复后再核。 |
+| `UNSUPPORTED` / 连接失败 | 前者表示来源不支持；后者保留未核状态，连接恢复后重新协商能力。 |
+| `FORBIDDEN` / `UNAUTHORIZED` | 非本人直接回执、原目标不符、无读权或登录失效等均不披露详情。清空受限详情并废弃在途结果；只撤销写权后，同一人重新认证且仍可读时可继续核对。 |
+
+`attempts` 与 `toolGroups` 各自在工作内从 1 编号，每页各至多 16 项，从尾向前取，页内正序。总数来自当版登记，短的一列耗尽后可为空。`retryOf` 指向原尝试，可能在前页。`preparing`、`possible-send` 和 `unknown` 保留未决；尝试次数包括本地拒绝，不能据此统计发送次数。`inputTokens` 是准备时的输入计量，`outputTokens` 是输出额度，`providerInputTokens` 是可归因拒绝提供的输入量；缺测为 null。此口不提供实际计费、HTTP 状态或部分流覆盖。
+
+工具组 `entryId` 指向调用条目，`resultCount` 与 `complete` 只说明已登记的回执和配对情况。查看原位置仍按历史可读范围核对。工作资格 `eligibility` 只描述当前 Runtime 条件；即使观察到 `continue` 或 `cut`，查看者也没有由此获得执行权。保留未作答的原工作，后续输入的答复只属于对应工作。
 
 ## 4. 原生配置保存与默认值
 
@@ -99,7 +132,20 @@ Conversation 数量、主要推理尝试和辅助推理尝试是三个独立的 
 
 保存过程在原 Session 的公开 records 中持久接纳原请求，使用私密候选文件、API writer lock、版本检查和原子 rename，再核对发布字节并重载。保存与 reload 分别报告。API lock 不锁外部编辑器；外部修改不得和 API 并发写入，遇到无法确认的已接纳写入，回执保持 unknown，阻止后续写入覆盖它，不自动清锁或换身份重提。
 
-丢响应后调用 `lookup`，传入同一 `requestId/expectedVersion/edits`；改动内容后沿用身份会被拒绝。`receipt: null` 不是证明效果未发生。服务接纳后的 unknown 不解释成 rollback。
+普通修改丢响应后，`lookup.original` 仍传入同一 `requestId/expectedVersion/edits`。凭据修改使用下述不含秘密的原请求标识。改动内容后沿用身份会被拒绝。`receipt: null` 表示此时未查到该主体的原操作；已接纳的 `unknown` 保留核对入口。两者都不能据此推断效果未发生。
+
+### Provider 配置凭据
+
+`model-connections.credentials` 是可选能力。个人模式下为本人，多人模式下为全局管理员（`admin` 且资源为 `*`）。节点在管理操作、提交与发布时按当前登录核对权限。能力声明不能授予权限。
+
+1. **读当前版本。** 有能力时发送 `{op:"model-connections.read",credentials:true}`，从 `configuration.credentials` 读取每个 Provider 的 `{provider,apiKey,headerNames,headersEditable}`。布尔值 `apiKey` 表示配置字段存在；`headerNames` 只含安全名称。包含未覆盖的内置 Provider。内置、头名歧义、头表格式异常或超限时禁止编辑头。普通读取保持原形状。缺少能力或响应证据时停用凭据编辑，保留普通配置读取与核对。
+2. **构造候选。** `ModelConfigurationChange` 可带一个 `credentials:{provider,apiKey?,headers?:[{name,edit}]}`。`apiKey` 和各 `edit` 都是 `{action:"keep"}`、`{action:"remove"}` 或 `{action:"set",value}`；未指定的字段保留。按头名忽略大小写匹配，替换保留原拼写；同批不许重复。仅更改凭据可传 `edits:[]`。新建自定义 Provider 时在普通 `edits` 传连接定义，同一请求另传 `credentials`；仅支持 Provider 级字段。保护路径不可经普通 `edits` 传入或借父路径删除。
+3. **校验与保存。** 先 `validate`，仅在 `valid:true` 且收到 `lookupProof` 后，用 `decodeModelConfigurationOriginal({requestId,lookupProof})` 保存待核对标识，再以同一份内存中的 `change` 调用一次 `write`。提交或放弃后清空输入。服务端独立校验；配置保存、加载成功、账号生效和模型可用性分别确认。
+4. **核对。** 以 `model-connections.lookup` 发送上述 `original`。校验返回的 proof 是节点用私密 seal 对发起人、请求号、原版本和完整候选生成的 HMAC-SHA-256，不授予权限。明文不能进入原请求查询、持久 pending、回执、诊断或历史。断线、撤权或重开后，按原节点与原 Person 在当前授权下查询，不能用重新提交恢复。旧端不支持新增字段，禁止去掉凭据后重试。
+
+使用 `@pakka/protocol/webui` 的 `isModelCredentialValue` 和 `isModelHeaderName` 预检。值为 1–8192 个可打印 ASCII 字符，不含首尾空格、开头的 `!` 或任何 `$`；拒绝命令、环境变量插值和换行。最多 64 个头，名称为 1–128 个 HTTP token 字符，拒绝原型键及 Host、代理、转发、连接与传输控制等保留名称。
+
+内置 Provider 保留 Pi 可信地址、协议与请求头保护，支持配置 API Key。自定义路由变更核对 Provider 和各模型目标，禁止让既有受保护来源迁往新目的地；移除原凭据或使用独立 Provider ID。账号元数据不能证明安全、该 ID 已有存储账号或正在登录时拒绝迁移。Provider Auth 独立维护 `auth.json`，已有账号优先于配置 Key。
 
 Person 默认存在控制 Session 的独立原子记录，不写 pi-coding-agent 的全局 `settings.json`。默认只参与该 Person 后续新建、未显式指定的 Conversation；已有 Conversation、fork/inherit 来源和工作流显式配置不被覆盖。创建时仍重新核对目录、模型与资源权限；保存偏好不赋予执行能力。
 
@@ -119,7 +165,7 @@ extension 原请求链路仍是 `operationByRequest(browserRequestId)` → 外�
 
 完整原文下载使用 `/pakka-webui/resources/content/download`，传入绑定 API 6 身份的 `resource.content` 请求 envelope。服务按稳定已登记资源流式输出已存原文，每段核对原 Session/Conversation、引用版本和当前权限；存档 JSON 字节范围与下载的解码正文大小分别使用，浏览器不据字符数换算存档偏移。
 
-未加载路径经 `@pakka/agent` 的受信任 `readStoredConversation` 接到 Durable .4 的公开 SQLite reader，不创建 Runtime、不取得 writer 或恢复任务。Pakka 先验证已确认登记、原 Session/Conversation、来源与 read grant，返回前再次核对；执行、发送及管理仍要求已加载绑定。Node 定位、原生对象与数据库路径不进入浏览器协议。具体 SDK 边界见[只读 SDK](../../patches/pi-durable/1.4.0-pakka.4/README.md)。
+未加载路径经 `@pakka/agent` 的受信任 `readStoredConversation` 接到 Durable 的公开 SQLite reader（schema 2 / 3），不创建 Runtime、不取得 writer 或恢复任务。Pakka 先验证已确认登记、原 Session/Conversation、来源与 read grant，返回前再次核对；执行、发送及管理仍要求已加载绑定。Node 定位、原生对象与数据库路径不进入浏览器协议。具体 SDK 边界见[只读 SDK](../../patches/pi-durable/1.12.0-pakka.1/README.md)。
 
 客户端遇到身份关联正确但不支持的服务响应版本报告 VERSION_MISMATCH/unknown，不把它当成持久写入未发生的证明，也不自动换版本重提。固定制品声明的服务需求必须与实际服务配对。
 

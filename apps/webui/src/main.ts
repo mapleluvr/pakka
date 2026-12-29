@@ -3,6 +3,7 @@ import { readFile, writeFile, lstat, realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import type { ExtensionFacet } from "@pakka/protocol/extensions";
 import { pathToFileURL } from "node:url";
+import { decodeModpack } from "./mod-loader.ts";
 import { startPocket, type PocketProductOptions } from "./bootstrap.ts";
 
 function object(value: unknown, keys: readonly string[]): Record<string, unknown> {
@@ -39,6 +40,7 @@ export function decodePocketProduct(value: unknown): PocketProductOptions {
 			"profiles",
 			"transport",
 			"extensions",
+			"modpack",
 			"notifications",
 		]),
 		runtime = object(root.runtime, [
@@ -165,6 +167,7 @@ export function decodePocketProduct(value: unknown): PocketProductOptions {
 	return {
 		owner: text(root.owner, 80),
 		...(extensions ? { extensions } : {}),
+		...("modpack" in root ? { modpack: decodeModpack(root.modpack) } : {}),
 		initial,
 		...(root.profiles === undefined ? {} : { profiles: strings(root.profiles, 64) }),
 		...(transport ? { transport } : {}),
@@ -209,6 +212,7 @@ const productKeys = [
 	"profiles",
 	"transport",
 	"extensions",
+	"modpack",
 	"extensionServices",
 	"notifications",
 ] as const;
@@ -307,5 +311,5 @@ export async function runPocket(args: readonly string[]): Promise<number> {
 	}
 }
 const invokedFile = process.argv[1] ? await realpath(process.argv[1]).catch(() => undefined) : undefined;
-if (invokedFile && pathToFileURL(invokedFile).href === import.meta.url)
-	process.exitCode = await runPocket(process.argv.slice(2));
+const moduleFile = await realpath(new URL(import.meta.url));
+if (invokedFile && invokedFile === moduleFile) process.exitCode = await runPocket(process.argv.slice(2));
