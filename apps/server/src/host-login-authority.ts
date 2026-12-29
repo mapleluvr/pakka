@@ -214,13 +214,13 @@ export class HostLoginAuthority implements PocketLoginAuthority {
 		});
 	}
 	/** Called only by the trusted executor of an accepted operation; revocation does not kill it. */
-	finish(id: string, phase: "completed" | "failed-held" | "unknown") {
+	finish(id: string, phase: "completed" | "failed-held" | "not-activated" | "unknown") {
 		this.db.prepare("UPDATE operations SET phase=? WHERE id=? AND phase='accepted'").run(phase, id);
 	}
 	/** Trusted executor only: call after observing durable evidence for this exact intent.
 	 * No execution permission is returned. Network clients cannot assert completion.
 	 */
-	reconcile(id: string, intent: string, phase: "completed" | "failed-held") {
+	reconcile(id: string, intent: string, phase: "completed" | "failed-held" | "not-activated") {
 		this.transaction(() => {
 			const row = this.db.prepare("SELECT intent, phase FROM operations WHERE id=?").get(id);
 			if (!row || row.intent !== intent) throw new Error("authority request conflict");

@@ -555,7 +555,23 @@ export async function runMaintenance(args: readonly string[]): Promise<number> {
 				const { verifyApprovalGate } = await import("./maintenance-release.ts");
 				await verifyApprovalGate(home, target, id);
 			}
-			result = await productProfiles(home, target, id, approval);
+			const profiles = await productProfiles(home, target, id, approval);
+			result = profiles;
+			// Previous launchers run the candidate's "recover profiles" even for
+			// confirmation. Never let their unverified backup Reader take a gate
+			// over data that isn't portable across all such launchers.
+			if (id && flags.values.has("--data-dir") && !approval && process.env.PAKKA_BACKUP_CHECKED !== id) {
+				const { inspectBackupReader } = await import("./maintenance-backup.ts");
+				if (!(await inspectBackupReader(target)).allLegacy)
+					result = {
+						...profiles,
+						status: "blocked",
+						backupReader: "unverified",
+						next:
+							"当前入口未核对备份读取能力。请使用已核验的候选 CLI 执行 upgrade --preflight 和后续确认：" +
+							process.argv[1],
+					};
+			}
 		} else if (flags.action === "check") {
 			if (flags.values.get("--confirm") !== target.sessionId)
 				throw new Error("Offline health check requires original Session confirmation");

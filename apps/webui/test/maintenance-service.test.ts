@@ -14,6 +14,8 @@ import { openStorageMaintenance } from "@pakka/agent";
 import { startPocket } from "../src/bootstrap.ts";
 import { createProductBackup } from "../src/maintenance-backup.ts";
 import { restoreProduct, resumeRestoredProduct } from "../src/maintenance-restore.ts";
+import { rollbackProduct } from "../src/maintenance-release.ts";
+import { privateDirectory, writePrivateJson } from "../src/private-files.ts";
 
 async function maintenanceFixture() {
 	const f = await fixture();
@@ -54,6 +56,84 @@ async function maintenanceFixture() {
 		throw error;
 	}
 }
+
+test("ordinary restore cannot satisfy a rollback with the same backup, including a legacy rollback", async () => {
+	const m = await maintenanceFixture();
+	try {
+		await m.app.close();
+		const folder = join(m.f.root, "backup");
+		const manifest = await createProductBackup(m.target, folder);
+		const restore = () => restoreProduct(m.home, folder, m.target, m.target.sessionId);
+		const first = await restore();
+		assert.ok(first.restoreId);
+		assert.notEqual(first.restoreId, manifest.id);
+		assert.equal((await restore()).restoreId, first.restoreId);
+		// Unmodified launchers look only at the backup UUID. They must see no old success there.
+		await assert.rejects(access(join(m.home, "maintenance", "restore-" + manifest.id, "operation.json")), {
+			code: "ENOENT",
+		});
+		const marker = "post-restore";
+		await writeFile(join(m.target.dataDir, marker), "new");
+		const back = await restoreProduct(m.home, folder, m.target, m.target.sessionId, manifest);
+		assert.equal(back.restoreId, manifest.id);
+		assert.equal(await readFile(join(back.preserved!, "roots", "0", marker), "utf8"), "new");
+		assert.equal((await restore()).restoreId, first.restoreId);
+		await assert.rejects(resumeRestoredProduct(m.home, m.target, first.restoreId), /hold identity/);
+		await assert.rejects(access(m.target.dataDir + ".pakka-maintenance.json"), { code: "ENOENT" });
+		const held = await resumeRestoredProduct(m.home, m.target, manifest.id);
+		assert.ok("phase" in held && held.phase === "held");
+	} finally {
+		await m.close();
+	}
+});
+
+test("legacy restore receipts and a changed published domain cannot prove rollback", async () => {
+	const m = await maintenanceFixture();
+	try {
+		await m.app.close();
+		const release = "e".repeat(64);
+		const base = join(m.home, "maintenance");
+		const folder = join(base, "upgrade-" + release);
+		await privateDirectory(base);
+		await privateDirectory(folder);
+		const backup = join(folder, "before-upgrade");
+		const { sessionId, dataDir, sessionFile } = m.target;
+		const manifest = await createProductBackup(m.target, backup);
+		const operation = join(folder, "operation.json");
+		await writePrivateJson(operation, {
+			schema: 1,
+			id: release,
+			dataDir,
+			sessionId,
+			backup,
+			previous: null,
+			phase: "activated",
+		});
+		const held = await restoreProduct(m.home, backup, m.target, sessionId, manifest);
+		assert.equal(held.restoreId, manifest.id);
+		const record = join(base, "restore-" + manifest.id, "operation.json");
+		const state = JSON.parse(await readFile(record, "utf8"));
+		const rollback = () => rollbackProduct(m.home, m.target, release, sessionId);
+		// An untagged receipt at a legacy path could belong to an ordinary restore.
+		const legacy = { ...state };
+		delete legacy.purpose;
+		await writeFile(record, JSON.stringify(legacy));
+		assert.equal((await restoreProduct(m.home, backup, m.target, sessionId)).restoreId, manifest.id);
+		await assert.rejects(rollback(), /unfinished rollback/);
+		await assert.rejects(access(dataDir + ".pakka-maintenance.json"), { code: "ENOENT" });
+		await writeFile(record, JSON.stringify(state));
+		// The cold source and the rollback journal are valid, but the published copy is not.
+		await rename(sessionFile, sessionFile + ".moved");
+		await assert.rejects(rollback());
+		assert.equal(JSON.parse(await readFile(operation, "utf8")).phase, "activated");
+		await access(join(dataDir, "pakka-restored-hold.json"));
+		await rename(sessionFile + ".moved", sessionFile);
+		assert.equal((await rollback()).status, "rolled-back-held");
+		assert.equal((await rollback()).status, "already-rolled-back");
+	} finally {
+		await m.close();
+	}
+});
 
 test("backup includes schema-2 managed Sessions and still refuses a missing registered child", async () => {
 	const m = await maintenanceFixture();

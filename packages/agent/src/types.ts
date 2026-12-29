@@ -108,6 +108,8 @@ export interface RuntimeProfileChange {
 	readonly legacyUnprovable?: boolean;
 }
 export interface BlockedConversationModelRebind {
+	/** The saved binding could not be opened; no model is represented by an empty currentModel. */
+	readonly reason: "model" | "directory" | "unverified";
 	readonly key: string;
 	readonly conversationId: string;
 	readonly profile: string;

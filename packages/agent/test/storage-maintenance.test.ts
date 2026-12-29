@@ -28,7 +28,8 @@ test("reopen preflight distinguishes compatible changes from approvals without o
 			for (const [change, expected] of [
 				[{ systemPrompt: "changed" }, "compatible"],
 				[{ profiles: [{ id: "notes", cwd: f.cwd }] }, "compatible"],
-				[{ endpoint: f.endpoint + "/other" }, "approval-required"],
+				[{ cwdRoots: [f.cwd] }, "approval-required"],
+				[{ endpoint: f.endpoint + "/other" }, "blocked"],
 			] as const) {
 				const plan = await agent.migrateRuntimeProfiles({ ...options, runtime: { ...runtime, ...change } });
 				assert.equal(plan.status, "preview");

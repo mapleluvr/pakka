@@ -161,6 +161,21 @@ function registryData(rows: readonly Registration[]): JsonObject {
 	};
 }
 
+/** Legacy registrations lack a fixed bootstrap. Only a direct identity may be pinned;
+ * an external selection can remain readable on the strength of its original roots. */
+export async function legacyDirectoryIdentity(
+	cwd: string,
+	defaultCwd: string | undefined,
+	childRoots: readonly string[],
+	parentRoots: readonly string[],
+) {
+	const canonical = await resolveDirectory(cwd, null);
+	if (resolve(cwd) === canonical && defaultCwd === canonical) return { canonical, pin: true };
+	if (!directoryWithin(canonical, parentRoots) && childRoots.includes(canonical))
+		return { canonical, pin: false };
+	return undefined;
+}
+
 /** Explicit Session directory: one public Runtime and one writer for each registered storage. */
 export async function createManagedSessions(options: {
 	readonly runtime: Runtime;
@@ -234,13 +249,17 @@ export async function createManagedSessions(options: {
 			if (!row.bootstrap) {
 				// The legacy opener verified the original provenance, profile and roots fingerprints.
 				// A mutable Conversation configuration is not evidence of its bootstrap directory.
-				const canonical = await resolveDirectory(row.cwd, null);
-				check();
 				const cwdRoots = [...opened.directoryRoots()];
-				if (
-					resolve(row.cwd) === canonical &&
-					opened.profileChoices().some((profile) => profile.id === "default" && profile.cwd === canonical)
-				) {
+				const identity = await legacyDirectoryIdentity(
+					row.cwd,
+					opened.profileChoices().find((p) => p.id === "default")?.cwd,
+					cwdRoots,
+					runtime.directoryRoots(options.profiles),
+				);
+				check();
+				if (!identity) throw Error("Legacy Session directory identity unavailable");
+				if (identity.pin) {
+					const { canonical } = identity;
 					const saved = await currentRows();
 					check();
 					const current = saved.rows.find((value) => value.id === row.id);
@@ -253,11 +272,6 @@ export async function createManagedSessions(options: {
 					// A full legacy registry stays readable without rewriting or raising its bound.
 					if (Buffer.byteLength(JSON.stringify(data)) <= 65536)
 						await store.compareAndSet(saved.version, data, check);
-				} else if (
-					directoryWithin(canonical, runtime.directoryRoots(options.profiles)) ||
-					!cwdRoots.includes(canonical)
-				) {
-					throw Error("Legacy Session directory identity unavailable");
 				}
 			}
 			check();

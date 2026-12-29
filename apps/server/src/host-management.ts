@@ -10,13 +10,13 @@ export interface HostManagementOptions {
 	/** OS-approved immutable release identities; client paths/URLs are never accepted. */
 	readonly releases: readonly string[];
 	/** Trusted executor must preserve original Session, maintenance gates and cold-backup protocol. */
-	readonly execute: (action: HostManagementAction, requestId: string) => Promise<void>;
+	readonly execute: (action: HostManagementAction, requestId: string) => Promise<void | "not-activated">;
 	readonly status?: () => Promise<unknown>;
 	/** Read-only evidence lookup for an original operation. Never retry an effect. */
 	readonly reconcile?: (
 		intent: string,
 		requestId: string,
-	) => Promise<"completed" | "failed-held" | undefined>;
+	) => Promise<"completed" | "failed-held" | "not-activated" | undefined>;
 }
 class Refused extends Error {
 	readonly status: number;
@@ -34,6 +34,13 @@ const id = (value: unknown): value is string =>
 export function createHostManagementHandler(options: HostManagementOptions) {
 	const releases = new Set(options.releases);
 	const executing = new Set<string>();
+	const describe = <T extends { phase: string }>(receipt: T) =>
+		receipt.phase === "not-activated"
+			? {
+					...receipt,
+					next: "原升级未激活。请在目标机核对固定发行预检、原配置和授权；若原服务已停止，可另行请求启动。",
+				}
+			: receipt;
 	const send = (res: ServerResponse, status: number, body: unknown) => {
 		if (res.destroyed) return;
 		res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store" });
@@ -86,7 +93,7 @@ export function createHostManagementHandler(options: HostManagementOptions) {
 					const phase = await options.reconcile(prior.intent, prior.id);
 					if (phase) options.authority.reconcile(prior.id, prior.intent, phase);
 				}
-				send(res, 200, options.authority.lookup(credential, body.requestId));
+				send(res, 200, describe(options.authority.lookup(credential, body.requestId)));
 				return;
 			}
 			if (body.op === "revoke") {
@@ -114,7 +121,11 @@ export function createHostManagementHandler(options: HostManagementOptions) {
 				void Promise.resolve()
 					.then(() => options.execute(action, receipt.id))
 					.then(
-						() => options.authority.finish(receipt.id, "completed"),
+						(result) =>
+							options.authority.finish(
+								receipt.id,
+								result === "not-activated" ? (action.op === "update" ? result : "unknown") : "completed",
+							),
 						() => options.authority.finish(receipt.id, "unknown"),
 					)
 					.catch(() => {
@@ -122,7 +133,7 @@ export function createHostManagementHandler(options: HostManagementOptions) {
 					})
 					.finally(() => executing.delete(receipt.id));
 			}
-			send(res, receipt.execute ? 202 : 200, receipt);
+			send(res, receipt.execute ? 202 : 200, describe(receipt));
 		})().catch((error) => {
 			const status =
 				error instanceof Refused

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { HostManagementAction } from "@pakka/server/pocket";
 import { readActiveRelease } from "./active-release.ts";
-import { upgradeStatus } from "./maintenance-release.ts";
+import { runEnrolledUpgrade, upgradeStatus } from "./maintenance-release.ts";
 import { hostDirectory, readHostEnrollment, type HostEnrollment } from "./host-enrollment.ts";
 import { readPrivateJson, writePrivateJson, privateDirectory } from "./private-files.ts";
 
@@ -122,10 +122,13 @@ export class HostExecutor {
 		if (!/^[A-Za-z0-9_-]{1,160}$/.test(id)) throw Error("Invalid operation identity");
 		return join(hostDirectory(this.enrollment.home), "operations", id + ".json");
 	}
-	async execute(action: HostManagementAction, id: string) {
+	async execute(action: HostManagementAction, id: string): Promise<void | "not-activated"> {
 		const current = await readHostEnrollment(this.enrollment.home);
 		if (JSON.stringify(current) !== JSON.stringify(this.enrollment)) throw Error("Host enrollment changed");
 		const before = await this.observe();
+		const release =
+			action.op === "update" ? current.releases.find((r) => r.id === action.releaseId) : undefined;
+		if (action.op === "update" && !release) throw Error("Unapproved release");
 		const intent = JSON.stringify(action),
 			file = this.receipt(id);
 		await privateDirectory(join(hostDirectory(current.home), "operations"));
@@ -135,7 +138,37 @@ export class HostExecutor {
 			sessionId: current.target.sessionId,
 			phase: "prepared",
 			before,
+			...(release && { priorPhase: (await upgradeStatus(current.home, current.target, release.id)).phase }),
 		});
+		const refusal = async () => {
+			// Publish only the fact. The local CLI output may include grants and paths.
+			await writePrivateJson(this.receipt(id + "-completed"), {
+				id,
+				intent,
+				sessionId: current.target.sessionId,
+				phase: "not-activated",
+			});
+			return "not-activated" as const;
+		};
+		if (release && before.state === "running") {
+			const result = await runEnrolledUpgrade(
+				current.cli,
+				current.home,
+				this.environment(),
+				current.target,
+				release,
+				true,
+			);
+			if (result === "not-activated") return refusal();
+			const now = await this.observe();
+			if (
+				now.state !== "running" ||
+				now.runtime.pid !== before.runtime.pid ||
+				now.runtime.bootId !== before.runtime.bootId ||
+				JSON.stringify(await readHostEnrollment(current.home)) !== JSON.stringify(current)
+			)
+				throw Error("Original host changed during upgrade preflight");
+		}
 		if (action.op === "stop" || action.op === "update") {
 			if (before.state === "running") {
 				const stopped = await this.control("/pakka-webui/local-stop", "POST");
@@ -198,29 +231,16 @@ export class HostExecutor {
 				await delay(100);
 			}
 		}
-		if (action.op === "update") {
-			const release = current.releases.find((r) => r.id === action.releaseId);
-			if (!release) throw Error("Unapproved release");
-			const child = spawn(
-				process.execPath,
-				[
-					current.cli,
-					"upgrade",
-					"--to",
-					release.manifest,
-					"--release-id",
-					release.id,
-					"--confirm",
-					current.target.sessionId,
-				],
-				{ cwd: current.home, env: this.environment(), windowsHide: true, detached: true, stdio: "ignore" },
+		if (release) {
+			const result = await runEnrolledUpgrade(
+				current.cli,
+				current.home,
+				this.environment(),
+				current.target,
+				release,
+				false,
 			);
-			const code = await new Promise<number | null>((resolve, reject) => {
-				child.once("error", reject);
-				child.once("exit", resolve);
-			});
-			if (code !== 0 || (await upgradeStatus(current.home, current.target, release.id)).phase !== "activated")
-				throw Error("Upgrade outcome requires reconciliation");
+			if (result === "not-activated") return refusal();
 		}
 		await writePrivateJson(this.receipt(id + "-completed"), {
 			id,
@@ -229,17 +249,21 @@ export class HostExecutor {
 			phase: "completed",
 		});
 	}
-	async reconcile(intent: string, id: string): Promise<"completed" | "failed-held" | undefined> {
+	async reconcile(
+		intent: string,
+		id: string,
+	): Promise<"completed" | "not-activated" | "failed-held" | undefined> {
 		try {
 			const receipt = (await readPrivateJson(this.receipt(id + "-completed"))) as Record<string, unknown>;
 			if (
 				receipt.id !== id ||
 				receipt.intent !== intent ||
 				receipt.sessionId !== this.enrollment.target.sessionId ||
-				receipt.phase !== "completed"
+				(receipt.phase !== "completed" &&
+					!(receipt.phase === "not-activated" && JSON.parse(intent).op === "update"))
 			)
 				throw Error("Executor receipt mismatch");
-			return "completed";
+			return receipt.phase;
 		} catch (e) {
 			if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
 		}
@@ -286,6 +310,7 @@ export class HostExecutor {
 		if (action.op === "update") {
 			const phase = (await upgradeStatus(this.enrollment.home, this.enrollment.target, action.releaseId))
 				.phase;
+			if (phase === prepared.priorPhase) return undefined;
 			if (phase === "activated") return "completed";
 			if (phase === "failed-held" || phase === "rolled-back") return "failed-held";
 		}

@@ -5,6 +5,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { createRuntime } from "@pakka/agent";
 import { join, dirname } from "node:path";
 import { runtimeFixture } from "../../../packages/agent/test/runtime-fixture.ts";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { startPocket } from "../src/bootstrap.ts";
 import type { PocketServiceContext } from "../src/backend.ts";
 
@@ -177,6 +179,81 @@ test("personal directories: outside roots, retained configuration and original r
 		assert.equal(m.f.requests.length, 0);
 	} finally {
 		await app?.close();
+		await m.close();
+	}
+});
+
+test("preflight preserves the direct child verdict and reports an unverifiable legacy alias separately", async () => {
+	const m = await runtimeFixture();
+	await m.runtime.close();
+	const home = join(m.f.root, "review");
+	const alias = join(m.f.root, "alias");
+	const cwd = m.f.cwd;
+	const runtime = {
+		cwd,
+		cwdRoots: [cwd],
+		dataDir: join(m.f.root, "data2"),
+		endpoint: m.f.endpoint,
+		model: "local-model",
+		apiKey: "fixture",
+	};
+	const config = { runtime, owner: "Owner", initial: [{ name: "Work", profile: "default" }] };
+	try {
+		await mkdir(home);
+		const path = join(home, "host.json");
+		await writeFile(path, JSON.stringify(config));
+		await writeFile(
+			join(home, "launch.json"),
+			JSON.stringify({ version: 1, config: { kind: "json", path } }),
+		);
+		await symlink(cwd, alias, "junction");
+		const app = await startPocket(config);
+		const { sessionFile, sessionId } = app.runtime.view();
+		const target = { version: 1 as const, dataDir: runtime.dataDir, sessionId, sessionFile };
+		try {
+			const actor = await app.people.authenticate(app.initialOwner!.token);
+			const registrations = [];
+			for (const [requestId, dir] of [
+				["direct", cwd],
+				["alias", alias],
+			] as const) {
+				const original = { requestId, name: requestId, cwd: dir },
+					id = randomUUID();
+				const child = await createRuntime({ ...runtime, cwd: dir, reservedSessionId: id });
+				await child.close();
+				registrations.push({
+					...original,
+					id,
+					actorId: actor.person.id,
+					fingerprint: createHash("sha256").update(JSON.stringify(original)).digest("hex"),
+					status: "ready",
+				});
+			}
+			await app.runtime
+				.store({ namespace: "pocket.sessions", maxBytes: 65536 })
+				.compareAndSet(0, { schema: 1, registrations }, () => {});
+		} finally {
+			await app.close();
+		}
+		await writeFile(join(home, "maintenance-target.json"), JSON.stringify(target));
+		await writeFile(
+			join(runtime.dataDir, "launcher-state.json"),
+			JSON.stringify({ version: 1, phase: "ready", sessionId, sessionFile }),
+		);
+		const { stdout } = await promisify(execFile)(
+			process.execPath,
+			["apps/cli/dist/main.js", "recover", "profiles"],
+			{ env: { ...process.env, PAKKA_HOME: home } },
+		);
+		const plan = JSON.parse(stdout);
+		assert.equal(plan.status, "blocked");
+		assert.deepEqual(
+			plan.sessions.map((s: { reopen: string }) => s.reopen),
+			["compatible", "compatible", "blocked"],
+		);
+		assert.equal(plan.sessions[2].directoryIdentity, "unverified");
+	} finally {
+		await unlink(alias).catch(() => {});
 		await m.close();
 	}
 });

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
 	migrateRuntimeProfiles,
 	readStoredRuntimeMetadata,
@@ -9,7 +9,7 @@ import {
 } from "@pakka/agent";
 import { productBootstrap, childRuntimeOptions } from "./bootstrap.ts";
 import { maintenanceProduct } from "./launcher.ts";
-import { decodeSessionRegistrations } from "./sessions.ts";
+import { decodeSessionRegistrations, legacyDirectoryIdentity } from "./sessions.ts";
 import { assertPlainPath } from "./private-files.ts";
 import type { MaintenanceTarget } from "./maintenance-gate.ts";
 
@@ -56,9 +56,10 @@ function summary(plan: RuntimeProfileMigrationResult) {
 		pendingRecords,
 		legacyUnprovable,
 		changes: plan.changes.map(({ profile, kind, inUse }) => ({ profile, kind, inUse })),
-		blockedConversations: plan.blockedConversations.map(({ conversationId, profile }) => ({
+		blockedConversations: plan.blockedConversations.map(({ conversationId, profile, reason }) => ({
 			conversationId,
 			profile,
+			reason,
 		})),
 		...(reopen === "compatible"
 			? {}
@@ -104,13 +105,16 @@ export async function productProfiles(
 		const entries: {
 			options: { storageDir: string; expectedSessionId: string; runtime: RuntimeOptions };
 			plan: RuntimeProfileMigrationResult;
+			directoryIdentity?: "unverified";
 		}[] = [];
 		async function inspect(id: string, options: RuntimeOptions) {
 			const storageDir = join(target.dataDir, "sessions", id);
 			await assertPlainPath(join(storageDir, "main.sqlite"));
 			const input = { storageDir, expectedSessionId: id, runtime: options };
 			try {
-				entries.push({ options: input, plan: await migrateRuntimeProfiles(input) });
+				const entry: (typeof entries)[number] = { options: input, plan: await migrateRuntimeProfiles(input) };
+				entries.push(entry);
+				return entry;
 			} catch {
 				throw Error(
 					"Session " +
@@ -131,14 +135,30 @@ export async function productProfiles(
 		];
 		for (const row of rows) {
 			const child = await childRuntimeOptions(row.bootstrap?.cwd ?? row.cwd, row.bootstrap?.cwdRoots, roots);
-			await inspect(row.id, {
+			const entry = await inspect(row.id, {
 				...runtime,
 				...child,
 				reservedSessionId: row.id,
 				reopenSessionFile: join(target.dataDir, "sessions", row.id, "main.sqlite"),
 			});
+			if (!row.bootstrap) {
+				const { targetApproval, current, target } = entry.plan;
+				const identity = await legacyDirectoryIdentity(
+					row.cwd,
+					resolve(targetApproval.profiles.default!.cwd),
+					targetApproval.effectiveCwdRoots,
+					roots,
+				);
+				// A new grant cannot provide evidence of a formerly unrecorded external directory.
+				if (!identity || (!identity.pin && current["@cwdRoots"] !== target["@cwdRoots"]))
+					entry.directoryIdentity = "unverified";
+			}
 		}
-		const sessions = entries.map((e) => summary(e.plan));
+		const sessions = entries.map((e) =>
+			e.directoryIdentity
+				? { ...summary(e.plan), reopen: "blocked" as const, directoryIdentity: e.directoryIdentity }
+				: summary(e.plan),
+		);
 		const needed = entries.filter((e) => e.plan.reopen === "approval-required");
 		const blocked = sessions.some(
 			(s) =>
@@ -152,7 +172,7 @@ export async function productProfiles(
 			target,
 			bootstrap: saved,
 			registry,
-			approvals: entries.map(({ plan }) => [plan.sessionId, plan.digest, plan.reopen]),
+			approvals: entries.map(({ plan }, i) => [plan.sessionId, plan.digest, sessions[i].reopen]),
 		});
 		if (approve !== undefined) {
 			if (status !== "approval-required" || !releaseId || approve !== binding)

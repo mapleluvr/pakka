@@ -2,7 +2,17 @@ import { POCKET_VERSION } from "@pakka/protocol/pocket";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, mkdir, writeFile, access, appendFile, realpath, rename } from "node:fs/promises";
+import {
+	mkdtemp,
+	readFile,
+	readdir,
+	mkdir,
+	writeFile,
+	access,
+	appendFile,
+	realpath,
+	rename,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -434,7 +444,9 @@ test("restore preserves current data first, revokes old access, and stays offlin
 				.done;
 		assert.equal(recovered.code, 0, recovered.stderr);
 		const credential = JSON.parse(await readFile(JSON.parse(recovered.stdout).file, "utf8"));
-		const resume = await f.launch(["restore", "--resume", backupId, "--confirm", f.sessionId]).done;
+		assert.notEqual(result.restoreId, backupId);
+		assert.equal((await f.launch(["restore", "--resume", backupId, "--confirm", f.sessionId]).done).code, 1);
+		const resume = await f.launch(["restore", "--resume", result.restoreId, "--confirm", f.sessionId]).done;
 		assert.equal(resume.code, 0, resume.stderr);
 		app = f.launch(["--no-open", "--control-stdin"]);
 		const ready = await app.ready();
@@ -545,14 +557,20 @@ test("interrupted restore publication stays fenced and reconciles the original o
 		const backupId = JSON.parse(backup.stdout).id,
 			data = join(f.home, "data");
 		const script = `import fs from 'node:fs/promises';import {syncBuiltinESMExports} from 'node:module';
-const original=fs.rename;fs.rename=async(from,to)=>{if(from===${JSON.stringify(data + ".restore." + backupId)}&&to===${JSON.stringify(data)})throw new Error('INJECTED_RESTORE_PUBLISH');return original(from,to);};syncBuiltinESMExports();
+const original=fs.rename;fs.rename=async(from,to)=>{if(to===${JSON.stringify(data)}&&from.startsWith(${JSON.stringify(data + ".restore.")}))throw new Error('INJECTED_RESTORE_PUBLISH');return original(from,to);};syncBuiltinESMExports();
 const {runMaintenance}=await import(${JSON.stringify(new URL("../../webui/dist/maintenance.js", import.meta.url).href)});process.exitCode=await runMaintenance(${JSON.stringify(["restore", "--from", out, "--confirm", f.sessionId])});`;
 		const interrupted = await childScript(f, script);
 		assert.equal(interrupted.code, 1, interrupted.stderr);
 		assert.match(interrupted.stderr, /INJECTED_RESTORE_PUBLISH/);
 		await assert.rejects(access(data));
-		await access(data + ".before-restore." + backupId);
-		await access(data + ".restore." + backupId);
+		const staged = (await readdir(f.home)).filter((name) => name.startsWith("data.restore."));
+		assert.equal(staged.length, 1);
+		const restoreId = staged[0]!.slice("data.restore.".length);
+		assert.notEqual(restoreId, backupId);
+		await access(data + ".before-restore." + restoreId);
+		const held = JSON.parse(await readFile(join(f.home, staged[0]!, "pakka-restored-hold.json"), "utf8"));
+		assert.equal(held.restoreId, restoreId);
+		assert.equal(held.backupId, backupId);
 		const blocked = await f.launch(["--no-open", "--control-stdin"]).done;
 		assert.equal(blocked.code, 1);
 		assert.match(blocked.stderr, /MAINTENANCE_REQUIRED/);
@@ -560,7 +578,7 @@ const {runMaintenance}=await import(${JSON.stringify(new URL("../../webui/dist/m
 		assert.equal(repeated.code, 0, repeated.stderr);
 		const result = JSON.parse(repeated.stdout);
 		assert.equal(result.status, "held");
-		assert.equal(result.restoreId, backupId);
+		assert.equal(result.restoreId, restoreId);
 		assert.equal(result.sessionId, f.sessionId);
 		assert.equal((await readFile(f.ready.sessionFile)).subarray(0, 16).toString(), "SQLite format 3\u0000");
 		const original = JSON.parse(await readFile(join(result.preserved, "preservation.json"), "utf8"));

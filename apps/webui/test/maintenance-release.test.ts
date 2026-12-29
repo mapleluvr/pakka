@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { access, mkdtemp, mkdir, readFile, realpath, writeFile, rm } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { createRuntime } from "@pakka/agent";
-import { createProductBackup } from "../src/maintenance-backup.ts";
+import { createProductBackup, inspectBackupReader } from "../src/maintenance-backup.ts";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import * as activeRelease from "../src/active-release.ts";
@@ -77,6 +77,7 @@ test("rollback refuses a writer that would silently upgrade just the child in a 
 		const backup = join(folder, "before-upgrade");
 		const manifest = await createProductBackup(target, backup);
 		assert.equal(manifest.domains.length, 2);
+		assert.deepEqual(await inspectBackupReader(target), { allLegacy: false });
 		const path = join(folder, "operation.json");
 		await writePrivateJson(path, {
 			schema: 1,
@@ -150,14 +151,18 @@ test("upgrade status reads the original receipt and never treats an absent journ
 });
 
 test("pinned preflight inspects even compatible candidates without stopping the host or publishing a release", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pk-preflight-"));
+	const home = await realpath(await mkdtemp(join(tmpdir(), "pk-preflight-")));
 	const dataDir = join(home, "data");
-	const target = {
-		version: 1 as const,
+	const runtime = await createRuntime({
+		cwd: home,
 		dataDir,
-		sessionId: "original-session",
-		sessionFile: join(dataDir, "main.sqlite"),
-	};
+		endpoint: "http://127.0.0.1:1",
+		model: "fixture",
+		apiKey: "fixture",
+	});
+	const { sessionId, sessionFile } = runtime.view();
+	await runtime.close();
+	const target = { version: 1 as const, dataDir, sessionId, sessionFile };
 	const manifest = join(home, "release.json");
 	const content = "identity";
 	const packages = ["agent", "mas", "protocol", "client", "cli", "server", "webui"].map((name) => ({
@@ -186,7 +191,7 @@ test("pinned preflight inspects even compatible candidates without stopping the 
 		const entry = join(folder, "node_modules", "@pakka", "cli", "dist", "main.js");
 		await mkdir(dirname(entry), { recursive: true });
 		const source = `if(process.argv[3] !== "profiles" || process.argv.includes("--confirm")) process.exit(9);
-   const sessionId="original-session";
+   const sessionId=${JSON.stringify(sessionId)};
    console.log(JSON.stringify({sessionId,releaseId:process.env.PAKKA_RELEASE_ID,reopenProtocol:1,status:"compatible",binding:"b".repeat(64),sessions:[{sessionId,reopen:"compatible"}]}));`;
 		await writeFile(entry, source);
 		await writePrivateJson(join(folder, "installed.json"), {
@@ -197,6 +202,18 @@ test("pinned preflight inspects even compatible candidates without stopping the 
 		const report = await upgradeProduct(home, target, manifest, undefined, id, { preflight: true });
 		assert.equal(report.status, "preflight");
 		assert.equal(report.profiles?.status, "compatible");
+		// A healthy candidate cannot prove this executor can back up an additional domain.
+		const extra = join(home, "other");
+		await mkdir(extra);
+		await writeFile(join(extra, "storage.json"), JSON.stringify({ schema: "pakka.storage.fixture" }));
+		await writeFile(join(extra, "main.sqlite"), "unreadable by this executor");
+		await writeFile(join(dataDir, "maintenance-stores.json"), JSON.stringify({ schema: 1, roots: [extra] }));
+		for (const preflight of [true, false]) {
+			await assert.rejects(
+				upgradeProduct(home, target, manifest, preflight ? undefined : sessionId, id, { preflight }),
+				/备份执行器/,
+			);
+		}
 		await assert.rejects(
 			upgradeProduct(home, target, manifest, target.sessionId, id, { preflight: true }),
 			/preflight/,
