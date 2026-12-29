@@ -230,6 +230,8 @@ try {
 
 受信任 bootstrap 使用 `runtime.readConversation(ref, check, { limit, beforeEntryId })` 取得冻结的 `ConversationSnapshot`：已提交消息、display records、live tools 和 usage。只投影所选 Conversation，不返回原生 handles、system/config/provider identity。异步读取完成后重验 `check`。每页最多 256 entries，JSON envelope 上限 2 MiB；`entriesTruncated` 表示还有更早记录。使用响应的 `olderBeforeId` 作为下一页的 `beforeEntryId` 读取更早记录。读取只作授权观察，不启动模型或提交存储。
 
+在当前 Conversation 上，`runtime.readTranscript(ref, check, request, signal?)` 按 `TranscriptRequest` 返回 `TranscriptResult`。用 `kind: "window"` 读取指定条目前后或最新一页；用 `kind: "search"` 搜索已提交的公开正文。可信调用方按原关键词、目标和权限绑定续查位置 `position` 与 `version`，每次核对覆盖和缺口。未加载来源的 `readStoredConversation` 也接收这两类查询，沿用已有只读源校验。两端均不准备执行帧、不恢复写入。面向客户端的游标封装、字段与可用时间见[按命中查阅历史](CONVERSATION-READING.md)。
+
 ### 冷观察、预览与完整内容
 
 独立 SDK 的 `RuntimeOptions.observation` 默认 `"eager"`，保留既有完整执行视图。受信任宿主可显式选 `"lazy"`；普通 WebUI 的根／子 Session 默认使用该模式。`Host.view().historyLoaded === false` 表示执行历史尚未装载，不表示档案为空；查看目录、预览、详情和通知不会自动准备执行上下文。

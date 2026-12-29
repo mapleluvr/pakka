@@ -137,6 +137,12 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 		observationRevision: (ref: ConversationRef, check: () => void) => port.observationRevision(ref, check),
 		prepareHistory: port.prepareHistory,
 		prepareExecution: (ref: ConversationRef, check: () => void) => port.prepareExecution(ref, check),
+		readTranscript: (
+			ref: ConversationRef,
+			check: () => void,
+			request: import("./types.ts").TranscriptRequest,
+			signal?: AbortSignal,
+		) => port.readTranscript(ref, check, request, signal),
 		previewConversation: (ref: ConversationRef, check: () => void, options?: ConversationPreviewOptions) =>
 			port.previewConversation(ref, check, options),
 		readContent: (

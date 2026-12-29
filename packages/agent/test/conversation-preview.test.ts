@@ -9,6 +9,114 @@ import { runtimeFixture } from "./runtime-fixture.ts";
 
 const allow = () => {};
 
+test("Transcript ranges: original escapes, cross-64KiB hit, inherited clocks, omitted data, cancellation and gaps", async () => {
+	const m = await runtimeFixture();
+	const ref = m.runtime.view().conversations[0]!;
+	const file = m.runtime.root().view().sessionFile;
+	let runtime = m.runtime;
+	try {
+		await runtime.close();
+		const session = createSession(await openNodeSqliteStorage(file));
+		const conversationId = Number(ref.conversationId) as ConversationId;
+		const leading = '\\\n"\u0002中🙂'.repeat(1024);
+		const prefix = leading + "x".repeat(65534 - Buffer.byteLength(JSON.stringify(leading).slice(1, -1)));
+		const term = "你🙂好needle";
+		const stamp = 1735655421123;
+		const append = (text: string) =>
+			session.commit(
+				(tx) =>
+					tx.appendEntry(conversationId, {
+						kind: "pi.tool-result",
+						model: [
+							{
+								role: "toolResult",
+								timestamp: stamp,
+								toolCallId: "call-1",
+								toolName: "inspect",
+								isError: false,
+								content: [
+									{ type: "text", text },
+									{ type: "image", data: "aGlkZGVu", mimeType: "image/png" },
+								],
+							},
+						],
+						data: { note: "not-in-transcript" },
+					}),
+				BACKGROUND_CONTEXT,
+			);
+		const entry = await append(prefix + term + "x".repeat(15000));
+		await append("z".repeat(8 * 1024 * 1024));
+		for (let i = 0; i < 130; i++) await append("short");
+		await session.close(BACKGROUND_CONTEXT);
+		runtime = await createRuntime({ ...m.config, observation: "lazy", reopenSessionFile: file });
+		const request = { kind: "search" as const, query: term };
+		const first = await runtime.readTranscript(ref, allow, request);
+		assert.equal(first.kind, "search");
+		assert.equal(first.coverage, "partial");
+		assert.equal(first.scanned, 128);
+		assert.ok(first.next);
+		assert.deepEqual(first.hits, []);
+		const next = await runtime.readTranscript(ref, allow, {
+			...request,
+			position: first.next,
+			version: first.version,
+		});
+		assert.equal(next.kind, "search");
+		assert.equal(next.gaps, 1);
+		assert.equal(next.coverage, "partial");
+		assert.equal(next.next, undefined);
+		const hit = next.hits[0]!;
+		assert.equal(hit.entryId, String(entry.id));
+		assert.equal(hit.timestamp, stamp);
+		assert.equal(hit.callId, "call-1");
+		assert.equal(hit.partIndex, 0);
+		assert.equal(hit.offset, 65534);
+		assert.equal(hit.snippet.slice(hit.start, hit.end), term);
+		assert.ok(hit.content);
+		const chunk = await runtime.readContent(ref, hit.content, { offset: hit.offset, length: 65536 }, allow);
+		assert.ok(chunk.text.startsWith(term));
+		const focus = await runtime.readTranscript(ref, allow, {
+			kind: "window",
+			anchor: hit.entryId,
+			limit: 3,
+			version: next.version,
+		});
+		assert.equal(focus.kind, "window");
+		assert.equal(focus.gaps, 1);
+		assert.equal(focus.times[focus.entries.findIndex((e) => e.id === hit.entryId)], stamp);
+		assert.ok(focus.entries.some((e) => e.kind === "pakka.preview-truncated"));
+		for (const query of ["not-in-transcript", "aGlkZGVu"]) {
+			const page = await runtime.readTranscript(ref, allow, {
+				...request,
+				query,
+				position: first.next,
+				version: first.version,
+			});
+			assert.equal(page.kind, "search");
+			assert.deepEqual(page.hits, []);
+		}
+		const abort = new AbortController();
+		const running = runtime.readTranscript(ref, allow, request, abort.signal);
+		setImmediate(() => abort.abort());
+		await assert.rejects(running);
+		let count = 0;
+		await assert.rejects(
+			runtime.readTranscript(
+				ref,
+				() => {
+					if (++count > 12) throw Error("revoked");
+				},
+				request,
+			),
+		);
+		assert.ok(count > 12);
+		assert.equal(m.f.requests.length, 0);
+	} finally {
+		await runtime.close();
+		await m.close();
+	}
+});
+
 test("oversized argument cards retain original references and page past both byte and node limits", async () => {
 	const m = await runtimeFixture();
 	const ref = m.runtime.view().conversations[0]!;
@@ -64,6 +172,29 @@ test("oversized argument cards retain original references and page past both byt
 			assert.ok(Buffer.byteLength(JSON.stringify(result.page)) <= 16384);
 			return result.page;
 		};
+		const argumentsPage = await runtime.readTranscript(ref, allow, {
+			kind: "search",
+			query: "abcdef",
+			limit: 1,
+		});
+		assert.equal(argumentsPage.kind, "search");
+		assert.equal(argumentsPage.coverage, "partial");
+		assert.ok(argumentsPage.gaps > 0);
+		const match = argumentsPage.hits[0]!;
+		assert.equal(match.field, "arguments");
+		assert.ok(match.content);
+		const range = await runtime.readContent(ref, match.content, { offset: match.offset, length: 128 }, allow);
+		assert.equal(range.text.slice(0, 6), "abcdef");
+		const more = await runtime.readTranscript(ref, allow, {
+			kind: "search",
+			query: "abcdef",
+			limit: 1,
+			version: argumentsPage.version,
+			position: argumentsPage.next!,
+		});
+		assert.equal(more.kind, "search");
+		assert.equal(more.hits[0]?.entryId, match.entryId);
+		assert.notEqual(more.hits[0]?.partIndex, match.partIndex);
 		const newest = await runtime.previewConversation(ref, allow, pageOptions);
 		assert.equal(newest.entries[0]?.kind, "pakka.preview-truncated");
 		assert.deepEqual((await stored()).entries, newest.entries);

@@ -250,6 +250,8 @@ export async function createWebUiServices(options: {
 								"modAdmissionApi:1",
 								...(options.materialApi === 1 ? ["materialApi:1"] : []),
 								"resource.resolve",
+								"resource.search",
+								"resource.window",
 								"resource.history",
 								"resource.content",
 								"model-defaults",
@@ -269,6 +271,10 @@ export async function createWebUiServices(options: {
 					break;
 				case "resource.resolve":
 					result = { kind: "resource", resolution: await history.resolve(actor, command.reference, signal) };
+					break;
+				case "resource.search":
+				case "resource.window":
+					result = await history.read(actor, command, signal);
 					break;
 				case "resource.history":
 					result = {

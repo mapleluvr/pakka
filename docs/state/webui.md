@@ -132,6 +132,10 @@ Agent 贡献由可信启动明确批准 profiles，以 pi-durable 的公开 Regi
 | facets、command、RPC、assets、生命周期及 unknown                                     | [扩展场景](../../openspec/changes/pakka-webui/specs/webui-extensions/spec.md)                                                     |
 | browser-safe 协议与独立的 WebUI 桥接                                                 | [应用 API](../guides/MAS-APPLICATION-API.md)、[桥接场景](../../openspec/changes/pakka-webui/specs/authenticated-mas-apps/spec.md) |
 
+## Conversation 历史阅读
+
+[历史检索与定位](../reference/CONVERSATION-READING.md)按原节点、登录和目标核权，分别发现搜索与邻近窗口能力，按命中跳到原条目或取原文。搜索范围只含可见的已提交字段，缺口、过期、版本变化与权限拒绝分别表示。受权范围内始终保留独立可用的原页与原文能力，单节点状态不推断其他节点。切主体或撤权后不再披露原受限内容。
+
 ## Conversation 笔记与置顶
 
 顶部「我的输入」「笔记与置顶」为独立 SVG 图标按钮，有名称、提示与至少 44×44px 命中区。笔记与置顶分两页：宽屏（≥1280px）与阅读区并排，小桌面可移动，手机与搜索、输入记录共享单活动面板。关闭保留该 Conversation 的本地草稿；保存是显式操作。

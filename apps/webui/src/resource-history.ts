@@ -1,4 +1,11 @@
-import { StoredHistoryReadRefusal, type Runtime, type ConversationRef } from "@pakka/agent";
+import { createHash, randomUUID } from "node:crypto";
+import {
+	type TranscriptRequest,
+	type TranscriptPosition,
+	StoredHistoryReadRefusal,
+	type Runtime,
+	type ConversationRef,
+} from "@pakka/agent";
 import {
 	scopeContentReference,
 	scopeConversationEntries,
@@ -13,8 +20,14 @@ import {
 	type ConversationHistory,
 	type ConversationHistoryOptions,
 	type WebUiResults,
+	type WebUiCommand,
 } from "@pakka/protocol/webui";
-import { isPocketContentChunk, type PocketContentReference } from "@pakka/protocol/pocket";
+import {
+	isPocketEntries,
+	isPocketContentReference,
+	isPocketContentChunk,
+	type PocketContentReference,
+} from "@pakka/protocol/pocket";
 import type { ManagedSessions } from "./sessions.ts";
 import { WebUiServiceRefusal } from "./service-refusal.ts";
 
@@ -26,6 +39,24 @@ export function createResourceHistory(options: {
 }) {
 	const { runtime, people, sessions } = options;
 	const lifetime = new AbortController();
+	type Pointer = {
+		login: string;
+		scope: string;
+		position: TranscriptPosition;
+		version: string;
+		expires: number;
+		partial: boolean;
+	};
+	const cursors = new Map<string, Pointer>();
+	function remember(pointer: Pointer) {
+		const same = [...cursors].filter(([, p]) => p.login === pointer.login);
+		if (same.length >= 32) cursors.delete(same[0]![0]);
+		if (cursors.size >= 256) cursors.delete(cursors.keys().next().value!);
+		const key = randomUUID();
+		cursors.set(key, pointer);
+		return key;
+	}
+	let inFlight = 0;
 	const pending = new Set<Promise<unknown>>();
 	let closing: Promise<void> | undefined;
 	function loaded(reference: ConversationReference): { owner: Runtime; target: ConversationRef } | undefined {
@@ -136,6 +167,117 @@ export function createResourceHistory(options: {
 				};
 			}
 		},
+		read: (
+			actor: PocketAuthority,
+			command: Extract<WebUiCommand, { op: "resource.search" | "resource.window" }>,
+			signal?: AbortSignal,
+		): Promise<WebUiResults["resource.search" | "resource.window"]> =>
+			run(
+				actor,
+				command.reference,
+				signal,
+				async (reference, check, active): Promise<WebUiResults["resource.search" | "resource.window"]> => {
+					if (inFlight >= 4) throw new WebUiServiceRefusal("CAPACITY");
+					inFlight++;
+					try {
+						const login = people.loginId(actor);
+						const current = loaded(reference);
+						const scope = createHash("sha256")
+							.update(
+								JSON.stringify([
+									reference.sessionId,
+									reference.conversationId,
+									command.op === "resource.search" ? command.query : "",
+								]),
+							)
+							.digest("hex");
+						const now = Date.now();
+						for (const [key, p] of cursors) if (p.expires <= now) cursors.delete(key);
+						const prev =
+							command.op === "resource.search" && command.cursor ? cursors.get(command.cursor) : undefined;
+						if (
+							command.op === "resource.search" &&
+							command.cursor &&
+							(!prev || prev.login !== login || prev.scope !== scope)
+						) {
+							return {
+								kind: "resource-search",
+								reference,
+								query: command.query,
+								coverage: "changed",
+								version: "expired",
+								scanned: 0,
+								gaps: 0,
+								hits: [],
+							};
+						}
+						const query: TranscriptRequest =
+							command.op === "resource.search"
+								? {
+										kind: "search",
+										query: command.query,
+										limit: command.limit ?? 16,
+										...(prev ? { position: prev.position, version: prev.version } : {}),
+									}
+								: {
+										kind: "window",
+										limit: command.limit ?? 32,
+										...(command.anchor
+											? { anchor: command.anchor, direction: command.direction ?? "around" }
+											: {}),
+										...(command.version ? { version: command.version } : {}),
+									};
+						const raw = current
+							? await current.owner.readTranscript(current.target, check, query, active)
+							: await sessions?.readStored(actor, reference, query, active);
+						check();
+						const canSee = visible(actor, reference);
+						if (raw?.kind === "window" && command.op === "resource.window") {
+							const entries = scopeConversationEntries(raw.entries, canSee);
+							if (!isPocketEntries(entries, reference.conversationId))
+								throw new WebUiServiceRefusal("UNSUPPORTED");
+							return { ...raw, kind: "resource-window", reference, entries };
+						}
+						if (raw?.kind !== "search" || command.op !== "resource.search")
+							throw new WebUiServiceRefusal("UNSUPPORTED");
+						const hits = raw.hits.map(({ content, ...hit }) => {
+							if (!content) return hit;
+							const scoped = scopeContentReference(content, canSee);
+							if (!isPocketContentReference(scoped)) throw new WebUiServiceRefusal("UNSUPPORTED");
+							return { ...hit, content: scoped };
+						});
+						const partial = !!prev?.partial || raw.gaps > 0;
+						return {
+							kind: "resource-search",
+							reference,
+							query: command.query,
+							version: raw.version,
+							scanned: raw.scanned,
+							gaps: raw.gaps,
+							hits,
+							coverage: raw.coverage === "complete" && partial ? "partial" : raw.coverage,
+							...(raw.next
+								? {
+										next: remember({
+											login,
+											scope,
+											partial,
+											version: raw.version,
+											position: raw.next,
+											expires: Date.now() + 120000,
+										}),
+									}
+								: {}),
+						};
+					} catch (error) {
+						// A storage or cancellation error can coincide with loss of the read grant.
+						check();
+						throw error;
+					} finally {
+						inFlight--;
+					}
+				},
+			).catch(failure),
 		history: (
 			actor: PocketAuthority,
 			raw: ConversationReference,
@@ -198,6 +340,7 @@ export function createResourceHistory(options: {
 		close: (): Promise<void> => {
 			if (!closing) {
 				lifetime.abort();
+				cursors.clear();
 				closing = Promise.allSettled([...pending]).then(() => {});
 			}
 			return closing;

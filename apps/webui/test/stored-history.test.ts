@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createRuntime, type Runtime } from "@pakka/agent";
+import { createWebUiServiceClient } from "@pakka/client/webui";
 import { PocketRemoteError } from "@pakka/client/pocket";
 import {
 	WEBUI_SERVICE_API,
@@ -58,6 +59,123 @@ async function login(app: Product, token: string) {
 }
 
 // Removing confirmed-source resolution, original identity checks, fork attribution redaction, or read authorization must fail on real HTTP.
+test("Reading history: real HTTP and SDK find encoded middle bytes and navigate committed anchors", async () => {
+	const f = await fixture();
+	const app = await startPocket({
+		runtime: {
+			cwd: f.cwd,
+			dataDir: f.dataDir,
+			endpoint: f.endpoint,
+			model: "local-model",
+			apiKey: "local-only",
+			limits: runtimeLimits,
+		},
+		owner: "Owner",
+	});
+	try {
+		const o = await login(app, app.initialOwner!.token);
+		const ref = app.runtime.view().conversations[0]!;
+		const reference = address(ref);
+		const record = (id: string, text: string) =>
+			app.runtime.writeDisplay(
+				ref,
+				{ namespace: "history", actorId: o.personId, requestId: id, kind: "chat", text },
+				() => {},
+			);
+		const first = await record("first", "前文 NEEDLE");
+		const prefix = '\\\n"汉🙂'.repeat(300);
+		const middle = await record("middle", prefix + "中段Needle" + "乙".repeat(2000));
+		const last = await record("last", "末尾");
+		const search = { op: "resource.search" as const, query: "needle", reference, limit: 1 };
+		const client = createWebUiServiceClient({
+			endpoint: app.http.origin + "/pakka-webui/services",
+			bearerToken: o.token,
+			personId: () => o.personId,
+			serverId: () => app.http.serverId,
+		});
+		const page = await client.request(search);
+		const hit = page.hits[0]!;
+		assert.equal(hit.entryId, middle.entryId);
+		assert.equal(hit.snippet.slice(hit.start, hit.end), "Needle");
+		assert.equal(hit.field, "display");
+		assert.ok(hit.content);
+		assert.equal(hit.offset, Buffer.byteLength(JSON.stringify(prefix + "中段")) - 2);
+		const original = await client.request({
+			op: "resource.content",
+			reference,
+			content: hit.content,
+			range: { offset: hit.offset, length: 512 },
+		});
+		assert.ok(original.chunk.text.startsWith("Needle"));
+		assert.ok(page.next);
+
+		const stale = await client.request({ ...search, cursor: "no-such-position" });
+		assert.equal(stale.coverage, "changed");
+		assert.deepEqual(stale.hits, []);
+		assert.equal(
+			(await client.request({ ...search, query: "different", cursor: page.next })).coverage,
+			"changed",
+		);
+		const empty = await client.request({ ...search, query: "not-logged-here" });
+		assert.equal(empty.coverage, "complete");
+		assert.equal(empty.gaps, 0);
+		assert.deepEqual(empty.hits, []);
+		const aborted = new AbortController();
+		aborted.abort();
+		await assert.rejects(client.request(search, { signal: aborted.signal }));
+		const peerInvite = await app.people.invite(o.actor, {
+			requestId: "other-login",
+			personId: o.personId,
+			role: "admin",
+			resources: "*",
+			ttlMs: 60000,
+		});
+		const peer = (await app.people.redeem(peerInvite.token!)).token;
+		const second = createWebUiServiceClient({
+			endpoint: app.http.origin + "/pakka-webui/services",
+			bearerToken: peer,
+			personId: () => o.personId,
+			serverId: () => app.http.serverId,
+		});
+		assert.equal((await second.request({ ...search, cursor: page.next })).coverage, "changed");
+		assert.equal((await second.request(search)).hits[0]?.entryId, middle.entryId);
+		const otherNode = createWebUiServiceClient({
+			endpoint: app.http.origin + "/pakka-webui/services",
+			bearerToken: peer,
+			personId: () => o.personId,
+			serverId: () => crypto.randomUUID(),
+		});
+		await assert.rejects(otherNode.request(search));
+		const prior = await client.request({ ...search, cursor: page.next });
+		assert.equal(prior.hits[0]?.entryId, first.entryId);
+		const window = { op: "resource.window" as const, reference, anchor: middle.entryId, limit: 3 };
+		const view = await client.request({ ...window, version: page.version });
+		assert.equal(view.status, "ok");
+		assert.deepEqual(
+			view.entries.map((x) => x.id),
+			[first.entryId, middle.entryId, last.entryId],
+		);
+		assert.deepEqual(view.times, [null, null, null]);
+		const added = await record("new", "追加");
+		assert.equal((await client.request({ ...search, cursor: page.next })).coverage, "changed");
+		assert.equal((await client.request({ ...window, version: view.version })).status, "changed");
+		assert.deepEqual(
+			(await client.request({ ...window, direction: "newer" })).entries.map((x) => x.id),
+			[last.entryId, added.entryId],
+		);
+		assert.equal(
+			(await client.request({ ...window, direction: "older", limit: 1 })).entries[0]?.id,
+			first.entryId,
+		);
+		assert.equal((await client.request({ ...window, anchor: "99999999" })).status, "missing");
+		await app.people.logout(o.actor);
+		await assert.rejects(client.request({ ...search, cursor: page.next }));
+	} finally {
+		await app.close();
+		await f.close();
+	}
+});
+
 test("Stored history HTTP: an unloaded original Session is readable without taking its active writer or granting inherited source authority", async () => {
 	const f = await fixture();
 	const config = {
@@ -181,6 +299,26 @@ test("Stored history HTTP: an unloaded original Session is readable without taki
 		if (history.kind !== "resource-history" || history.history.status !== "unloaded")
 			throw Error("Expected original stored history");
 		const page = history.history.page;
+		const found = await viewer.service({
+			op: "resource.search",
+			reference: address(fork),
+			query: "child-last",
+		});
+		if (found.kind !== "resource-search") throw Error("Expected search");
+		assert.equal(found.hits[0]?.entryId, written.entryId);
+		assert.ok(found.hits[0]?.content);
+		assert.equal(found.hits[0].content.sourceConversationId, undefined);
+		const around = await viewer.service({
+			op: "resource.window",
+			reference: address(fork),
+			anchor: written.entryId,
+			version: found.version,
+		});
+		if (around.kind !== "resource-window") throw Error("Expected window");
+		assert.equal(around.entries.find((e) => e.id === written.entryId)?.sourceConversationId, undefined);
+		await assert.rejects(
+			viewer.service({ op: "resource.search", reference: address(parent), query: "child-last" }),
+		);
 		assert.deepEqual(page.reference, address(fork));
 		assert.equal("ref" in page, false);
 		assert.equal("live" in page, false);

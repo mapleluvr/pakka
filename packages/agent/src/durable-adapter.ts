@@ -42,6 +42,7 @@ import {
 	type Cursor,
 	type EntryRecord,
 	type EntryHeader,
+	type EntryArchive,
 	type EntryDraft,
 	type EntryId,
 	type TaskId,
@@ -97,6 +98,7 @@ import type { HistoricalPlan, HistoricalWork, HistoricalWorkOptions } from "./hi
 import type { JournalStorage, JournalMutation } from "./native-journal.ts";
 import { sourceWorkPlan, type StoredSourceWork, type SourceWorkMutation } from "./source-work.ts";
 import { planHistoryScan } from "./history-scan.ts";
+import { readTranscriptPage } from "./transcript-reader.ts";
 import { indexEntryJson, PreviewCapacityError } from "./entry-preview.ts";
 import {
 	projectConversationEntry,
@@ -195,6 +197,8 @@ import type {
 	ConversationSnapshot,
 	ConversationReadOptions,
 	ConversationPreviewOptions,
+	TranscriptRequest,
+	TranscriptResult,
 	ConversationContentReference,
 	ConversationContentRange,
 	ConversationContentChunk,
@@ -2576,6 +2580,64 @@ const RuntimeDoc = defineDoc<RuntimeRecord>({
 	}),
 });
 
+function transcriptSource(
+	archive: EntryArchive,
+	id: ReturnType<typeof conversationId>,
+	context: ReturnType<typeof executionContext>,
+	identity: readonly string[],
+	check: () => void,
+	load: (header: EntryHeader) => Promise<IndexedConversationEntry>,
+): Parameters<typeof readTranscriptPage>[0] {
+	return {
+		identity,
+		check,
+		load,
+		async header(entryId) {
+			check();
+			const header = await archive.header(id, entryId as EntryId, context);
+			check();
+			return header;
+		},
+		async scan(order, inclusive, limit) {
+			check();
+			const result = await archive.scan(
+				{
+					conversationId: id,
+					order,
+					...(inclusive === undefined
+						? {}
+						: order === "ascending"
+							? { minEntryId: inclusive as EntryId }
+							: { maxEntryId: inclusive as EntryId }),
+				},
+				limit,
+				undefined,
+				context,
+			);
+			check();
+			return result.items;
+		},
+		read: (header) => async (offset, length) => {
+			check();
+			const chunk = await archive.read(
+				id,
+				header.id,
+				{ offset, length, commitSeq: header.commitSeq },
+				context,
+			);
+			check();
+			if (
+				!chunk ||
+				chunk.commitSeq !== header.commitSeq ||
+				chunk.byteLength !== header.byteLength ||
+				chunk.offset !== offset
+			)
+				throw new StoredHistoryReadRefusal("identity-mismatch");
+			return chunk.bytes;
+		},
+	};
+}
+
 export class StoredHistoryReadRefusal extends Error {
 	readonly reason:
 		| "unavailable"
@@ -2612,7 +2674,7 @@ export async function readStoredConversation(
 		!uuid(reference.sessionId) ||
 		!nativeId(reference.conversationId) ||
 		!object(query) ||
-		!["source", "page", "content"].includes(query.kind)
+		!["source", "page", "content", "search", "window"].includes(query.kind)
 	)
 		throw new StoredHistoryReadRefusal("invalid-request");
 	const authorize = () => {
@@ -2710,6 +2772,18 @@ export async function readStoredConversation(
 					authorize();
 					return projectConversationEntry(index, header, reference);
 				};
+				if (query.kind === "search" || query.kind === "window")
+					return readTranscriptPage(
+						transcriptSource(
+							read.entryArchive,
+							id,
+							context,
+							[reference.sessionId, reference.conversationId, row.incarnation, before.stamp],
+							authorize,
+							indexed,
+						),
+						query,
+					);
 				if (query.kind === "content") {
 					const content = query.content;
 					if (!content || content.source !== "entry" || !nativeId(content.entryId))
@@ -2971,6 +3045,12 @@ export interface ManagedAdapterPort extends PrimaryWorkPort {
 	observationRevision(ref: ConversationRef, check: () => void): number;
 	prepareHistory(ref: ConversationRef, check: () => void): Promise<void>;
 	prepareExecution(ref: ConversationRef, check: () => void): Promise<void>;
+	readTranscript(
+		ref: ConversationRef,
+		check: () => void,
+		request: TranscriptRequest,
+		signal?: AbortSignal,
+	): Promise<TranscriptResult>;
 	previewConversation(
 		ref: ConversationRef,
 		check: () => void,
@@ -6975,6 +7055,37 @@ export class DurableAdapter {
 				await route.#prepareModels();
 				await route.refreshCache(true);
 				authorize();
+			},
+			readTranscript: async (
+				raw: ConversationRef,
+				check: () => void,
+				request: TranscriptRequest,
+				signal?: AbortSignal,
+			) => {
+				const ref = copy(raw);
+				const authorize = () => {
+					signal?.throwIfAborted();
+					checkAuthority(() => {
+						this.#validateReference(ref);
+						check();
+					});
+				};
+				authorize();
+				const archive = this.#storage?.entryArchive;
+				if (!archive) throw new MutationDenied("Bounded archive observation is unavailable");
+				const page = await readTranscriptPage(
+					transcriptSource(
+						archive,
+						conversationId(ref.conversationId),
+						executionContext(signal),
+						[ref.sessionId, ref.conversationId, ref.incarnation],
+						authorize,
+						(header) => this.#indexedEntry(ref, header, authorize),
+					),
+					copy(request),
+				);
+				authorize();
+				return copy(page);
 			},
 			previewConversation: (ref: ConversationRef, check: () => void, options?: ConversationPreviewOptions) =>
 				this.#previewConversation(ref, check, options),

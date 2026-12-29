@@ -80,6 +80,8 @@ export interface PocketPeople {
 	authenticate(token: string): Promise<PocketAuthority>;
 	/** Identity-bound synchronous checks for trusted services at publication/commit time. */
 	current(actor: PocketAuthority): PocketPerson;
+	/** Existing login identity for transient read continuations. Neither a token nor a resource grant. */
+	loginId(actor: PocketAuthority): string;
 	/** Existing Conversation grant identity; child Sessions cannot alias a bare native ID. */
 	resourceId(ref: Pick<ConversationRef, "sessionId" | "conversationId">): string;
 	check(actor: PocketAuthority, permission: PocketPermission, resourceId?: string): void;
@@ -984,6 +986,11 @@ async function openPeople(
 							.map((s) => ({ id: s.id, current: s.id === id, expiresAt: s.expiresAt }))
 					: [],
 			});
+		},
+		loginId: (actor: PocketAuthority) => {
+			const id = bindings.get(actor);
+			if (!id) return deny();
+			return sessionFor(id).s.id;
 		},
 		current: (actor: PocketAuthority) => {
 			const id = bindings.get(actor);
