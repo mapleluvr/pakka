@@ -1,5 +1,6 @@
 /** Inert, browser-safe public extension declarations. No server, Pi or provider imports. */
 export type * from "./mod.ts";
+export type * from "./material.ts";
 export type ExtensionJson =
 	| null
 	| boolean

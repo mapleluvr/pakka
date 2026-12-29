@@ -38,6 +38,7 @@ export interface WebUiServices {
 
 /** Service composition only: browser UI instances do not own these persistent services. */
 export async function createWebUiServices(options: {
+	readonly materialApi?: 1;
 	readonly runtime: Runtime;
 	readonly people: PocketPeople;
 	readonly workspace: PocketWorkspace;
@@ -247,6 +248,7 @@ export async function createWebUiServices(options: {
 								"input.history",
 								"primary-work.read",
 								"modAdmissionApi:1",
+								...(options.materialApi === 1 ? ["materialApi:1"] : []),
 								"resource.resolve",
 								"resource.history",
 								"resource.content",

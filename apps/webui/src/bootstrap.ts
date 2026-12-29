@@ -449,6 +449,7 @@ export async function startPocket(options: PocketProductOptions) {
 				services,
 			}).then((value) => (extensions = value)),
 			createWebUiServices({
+				materialApi: 1,
 				runtime,
 				people,
 				workspace,

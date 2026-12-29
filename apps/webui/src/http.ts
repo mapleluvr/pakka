@@ -1014,6 +1014,7 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 								webuiServiceApi: WEBUI_SERVICE_API,
 								extensionRpcApi: EXTENSION_VERSION,
 								...(options.extensions?.admission ? { modAdmissionApi: 1 as const } : {}),
+								...(options.extensions?.material ? { materialApi: 1 as const } : {}),
 								uiApiSupported: [1, 2],
 							},
 							summary: {
@@ -1323,6 +1324,10 @@ export async function createPocketHttp(options: PocketHttpOptions): Promise<Pock
 						switch (command.op) {
 							case "list":
 								result = { kind: "registrations", registrations: extensions.list(a, command.target) };
+								break;
+							case "material":
+								if (!extensions.material) throw new Refusal(404, "UNSUPPORTED");
+								result = { kind: "material", value: extensions.material(a, command.input, serverId) };
 								break;
 							case "admission":
 								if (!extensions.admission) throw new Refusal(404, "UNSUPPORTED");

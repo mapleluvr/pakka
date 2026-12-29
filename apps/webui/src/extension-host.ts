@@ -37,6 +37,7 @@ import type { createInferenceAccess } from "./inference-access.ts";
 export { ExtensionRefusal } from "./extension-source.ts";
 export type { ExtensionSource } from "./extension-source.ts";
 
+import { createMaterials } from "./materials.ts";
 export interface ExtensionHostOptions {
 	readonly captureInference?: ReturnType<typeof createInferenceAccess>["capture"];
 	readonly runtime: Runtime;
@@ -446,6 +447,7 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 			state: row.state === "done" ? "done" : "unknown",
 			...(row.state === "done" ? { value: row.value! } : {}),
 		});
+	const materials = createMaterials(people, authorize, entryFor);
 	const mods = createModActions({
 		people,
 		entries: accepted,
@@ -463,6 +465,7 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 	};
 	return Object.freeze({
 		admission: mods.admission,
+		material: materials.operate,
 		assembly: () => assemblyReport(pack, accepted),
 		ingress: (extension: string, service: string) => {
 			const entry = entryFor(extension, "backend"),
@@ -647,6 +650,7 @@ export async function createExtensionHost(options: ExtensionHostOptions): Promis
 		control: facets.control,
 		controlByRequest: facets.controlByRequest,
 		close: async () => {
+			materials.close();
 			mods.close();
 			await facets.close();
 		},

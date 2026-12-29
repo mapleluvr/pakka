@@ -22,7 +22,22 @@ import type { ExtensionCommandEnvelope, ExtensionResult } from "@pakka/protocol/
 
 import type { ModOffer, ModAdmission } from "@pakka/protocol/extensions";
 export type { ModOffer, ModAdmission, ModRequirement } from "@pakka/protocol/extensions";
+import { materialClient, type MaterialClient } from "./materials.ts";
+export type { MaterialClient } from "./materials.ts";
+export type {
+	MaterialPublish,
+	MaterialHandle,
+	MaterialLookup,
+	MaterialOrigin,
+	MaterialInfo,
+	MaterialMode,
+	MaterialSource,
+	MaterialRange,
+	MaterialChunk,
+	MaterialLocator,
+} from "@pakka/protocol/extensions";
 export interface ExtensionClient {
+	readonly materials?: MaterialClient;
 	/** A new selection replaces this client’s proof for the exact target. No effect is retried. */
 	admission?(
 		target: AgentRef,
@@ -282,6 +297,7 @@ export function createExtensionClient(
 		return operation;
 	};
 	return Object.freeze({
+		materials: materialClient(request, () => options.personId?.() ?? null),
 		admission: async (target: AgentRef, offers: readonly ModOffer[], input: PocketRequestOptions = {}) => {
 			const key = scope(target),
 				previous = selections.get(key);

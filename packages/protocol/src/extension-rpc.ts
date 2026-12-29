@@ -17,9 +17,46 @@ import type {
 	ExtensionControlReceipt,
 } from "./extensions.ts";
 
+import type {
+	MaterialHandle,
+	MaterialInfo,
+	MaterialLookup,
+	MaterialLocator,
+	MaterialSource,
+	MaterialRange,
+} from "./material.ts";
+export type MaterialCommand =
+	| {
+			readonly action: "head";
+			readonly target: AgentRef;
+			readonly source: Pick<MaterialSource, "extension" | "generation" | "resource">;
+	  }
+	| ({ readonly action: "publish"; readonly data: string; readonly previous: string | null } & MaterialInfo &
+			MaterialLookup)
+	| ({ readonly action: "lookup" } & MaterialLookup)
+	| ({ readonly action: "revoke" } & MaterialLocator)
+	| { readonly action: "check"; readonly handle: MaterialHandle }
+	| ({ readonly action: "chunk"; readonly handle: MaterialHandle } & MaterialRange);
+export type MaterialResult =
+	| { readonly action: "head"; readonly previous: string }
+	| {
+			readonly action: "publish" | "lookup" | "check";
+			readonly handle: MaterialHandle;
+			readonly requestId: string;
+	  }
+	| {
+			readonly action: "chunk";
+			readonly id: string;
+			readonly offset: number;
+			readonly data: string;
+			readonly nextOffset: number | null;
+	  }
+	| { readonly action: "revoke"; readonly id: string };
+
 export const EXTENSION_VERSION = 3;
 
 export type ExtensionCommandEnvelope =
+	| { readonly op: "material"; readonly input: MaterialCommand }
 	| { readonly op: "list"; readonly target?: AgentRef }
 	| {
 			readonly op: "admission";
@@ -38,6 +75,7 @@ export interface ExtensionRequest {
 	readonly command: ExtensionCommandEnvelope;
 }
 export type ExtensionResult =
+	| { readonly kind: "material"; readonly value: MaterialResult }
 	| { readonly kind: "admission"; readonly report: ModAdmission; readonly proof?: string }
 	| { readonly kind: "registrations"; readonly registrations: readonly ExtensionRegistration[] }
 	| { readonly kind: "operation"; readonly operation: ExtensionOperation }
@@ -153,6 +191,153 @@ export function decodeControlReceipt(value: unknown): ExtensionControlReceipt {
 	// SAFETY: closed receipt, original identity and matching publication were checked above.
 	return frozen(structuredClone(value)) as unknown as ExtensionControlReceipt;
 }
+const materialId = (v: unknown): v is string => typeof v === "string" && /^[a-zA-Z0-9_.:-]{1,128}$/.test(v);
+const whole = (v: unknown, max: number, min = 0): v is number =>
+	typeof v === "number" && Number.isSafeInteger(v) && v >= min && v <= max;
+function validData(v: unknown, limit: number) {
+	if (
+		typeof v !== "string" ||
+		v.length === 0 ||
+		v.length > Math.ceil(limit / 3) * 4 ||
+		v.length % 4 !== 0 ||
+		/[^a-zA-Z0-9+/]/.test(v.replace(/={1,2}$/, ""))
+	)
+		return false;
+	return (v.length / 4) * 3 - (v.endsWith("==") ? 2 : v.endsWith("=") ? 1 : 0) <= limit;
+}
+function invalidMaterial(): never {
+	throw new Error("Invalid material envelope");
+}
+function sourceFields(value: unknown, head: boolean, mediaType?: unknown) {
+	shape(
+		value,
+		["extension", "generation", "resource", ...(head ? [] : ["revision"])],
+		mediaType === "image/png" ? ["region"] : [],
+	);
+	if (
+		!extensionId(value.extension) ||
+		!identity(value.generation) ||
+		!materialId(value.resource) ||
+		(!head && !materialId(value.revision))
+	)
+		invalidMaterial();
+	if (mediaType === "image/png") {
+		const box = value.region;
+		shape(box, ["x", "y", "width", "height"]);
+		if (
+			!whole(box.x, 1_000_000) ||
+			!whole(box.y, 1_000_000) ||
+			!whole(box.width, 4096, 1) ||
+			!whole(box.height, 4096, 1) ||
+			box.width * box.height > 1_048_576
+		)
+			invalidMaterial();
+	}
+}
+function materialInfo(value: Record<string, unknown>) {
+	decodeTarget(value.target);
+	if (
+		(value.mediaType !== "image/png" && value.mediaType !== "text/plain") ||
+		(value.mode !== "snapshot" && value.mode !== "reference") ||
+		typeof value.note !== "string" ||
+		value.note.length > 512 ||
+		/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value.note)
+	)
+		invalidMaterial();
+	sourceFields(value.source, false, value.mediaType);
+}
+const infoFields = ["target", "source", "mediaType", "mode", "note"];
+function handleFields(value: unknown, serverId?: string) {
+	shape(value, [...infoFields, "id", "serverId", "actorId", "sha256", "byteLength", "expiresAt"]);
+	materialInfo(value);
+	if (
+		!identity(value.id) ||
+		!identity(value.actorId) ||
+		!identity(value.serverId) ||
+		(serverId !== undefined && value.serverId !== serverId) ||
+		typeof value.sha256 !== "string" ||
+		!/^[a-f0-9]{64}$/.test(value.sha256) ||
+		!whole(value.byteLength, 196608, 1) ||
+		!whole(value.expiresAt, Number.MAX_SAFE_INTEGER, 1)
+	)
+		invalidMaterial();
+}
+export function decodeMaterialCommand(v: unknown): MaterialCommand {
+	if (!isRecord(v)) invalidMaterial();
+	switch (v.action) {
+		case "head":
+			shape(v, ["action", "target", "source"]);
+			decodeTarget(v.target);
+			sourceFields(v.source, true);
+			break;
+		case "publish":
+			shape(v, ["action", ...infoFields, "data", "requestId", "previous"]);
+			materialInfo(v);
+			if (
+				!materialId(v.requestId) ||
+				(v.previous !== null && !identity(v.previous)) ||
+				!validData(v.data, 196608)
+			)
+				invalidMaterial();
+			break;
+		case "lookup":
+			shape(v, ["action", "target", "requestId"]);
+			decodeTarget(v.target);
+			if (!materialId(v.requestId)) invalidMaterial();
+			break;
+		case "revoke":
+			shape(v, ["action", "target", "id"]);
+			decodeTarget(v.target);
+			if (!identity(v.id)) invalidMaterial();
+			break;
+		case "check":
+			shape(v, ["action", "handle"]);
+			handleFields(v.handle);
+			break;
+		case "chunk":
+			shape(v, ["action", "handle", "offset", "length"]);
+			handleFields(v.handle);
+			if (!whole(v.offset, 196607) || !whole(v.length, 32768, 1)) invalidMaterial();
+			break;
+		default:
+			invalidMaterial();
+	}
+	// SAFETY: each action and all nested closed values have been validated above.
+	return frozen(structuredClone(v)) as MaterialCommand;
+}
+function materialResult(v: unknown, serverId: string) {
+	if (!isRecord(v)) invalidMaterial();
+	switch (v.action) {
+		case "head":
+			shape(v, ["action", "previous"]);
+			if (!identity(v.previous)) invalidMaterial();
+			break;
+		case "publish":
+		case "lookup":
+		case "check":
+			shape(v, ["action", "handle", "requestId"]);
+			handleFields(v.handle, serverId);
+			if (!materialId(v.requestId)) invalidMaterial();
+			break;
+		case "chunk":
+			shape(v, ["action", "id", "offset", "data", "nextOffset"]);
+			if (
+				!identity(v.id) ||
+				!whole(v.offset, 196607) ||
+				!validData(v.data, 32768) ||
+				(v.nextOffset !== null && !whole(v.nextOffset, 196607, 1))
+			)
+				invalidMaterial();
+			break;
+		case "revoke":
+			shape(v, ["action", "id"]);
+			if (!identity(v.id)) invalidMaterial();
+			break;
+		default:
+			invalidMaterial();
+	}
+}
+
 export function decodeExtensionRequest(value: unknown): ExtensionRequest {
 	shape(value, ["version", "requestId", "command"]);
 	if (value.version !== EXTENSION_VERSION || !identity(value.requestId))
@@ -160,6 +345,10 @@ export function decodeExtensionRequest(value: unknown): ExtensionRequest {
 	const command = value.command;
 	if (!isRecord(command)) throw new Error("Invalid extension command");
 	switch (command.op) {
+		case "material":
+			shape(command, ["op", "input"]);
+			decodeMaterialCommand(command.input);
+			break;
 		case "list":
 			shape(command, ["op"], ["target"]);
 			if (command.target !== undefined) decodeTarget(command.target);
@@ -315,7 +504,10 @@ export function decodeExtensionResponse(value: unknown, requestId: string): Exte
 		shape(value, ["version", "requestId", "serverId", "result"]);
 		const result = value.result;
 		if (!isRecord(result)) throw new Error("Invalid extension result");
-		if (result.kind === "admission") {
+		if (result.kind === "material") {
+			shape(result, ["kind", "value"]);
+			materialResult(result.value, value.serverId);
+		} else if (result.kind === "admission") {
 			shape(result, ["kind", "report"], ["proof"]);
 			if ("proof" in result && !identity(result.proof)) throw Error("Invalid admission proof");
 			validateAdmission(result.report, value.serverId);

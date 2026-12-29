@@ -116,6 +116,11 @@ export interface ExtensionIngressRoute {
 }
 export interface ExtensionHost {
 	readonly extensionCount: number;
+	material?(
+		actor: import("@pakka/server/pocket").PocketAuthority,
+		input: import("@pakka/protocol/extension-rpc").MaterialCommand,
+		serverId: string,
+	): import("@pakka/protocol/extension-rpc").MaterialResult;
 	assembly?(): import("./mod-loader.ts").ModAssembly;
 	modpack(
 		actor: import("@pakka/server/pocket").PocketAuthority,

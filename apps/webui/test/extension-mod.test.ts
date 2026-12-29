@@ -511,6 +511,185 @@ const controlled = async (m: ModFixture, body: string) => {
 		},
 	};
 };
+async function materialFixture(t: import("node:test").TestContext) {
+	const m = await fixture();
+	t.after(() => m.close());
+	const root = join(m.f.root, "swatches");
+	await mkdir(join(root, "web"), { recursive: true });
+	await writeFile(join(root, "web", "index.js"), "export const Main = () => null;");
+	const manifest = {
+		api: 1,
+		id: "swatches",
+		version: "1.0.0",
+		title: "Swatches",
+		metadata: {
+			description: "Swatches",
+			publisher: "Example",
+			source: "Local",
+			interaction: "Select",
+			capabilities: "Share",
+		},
+		commands: [],
+		actions: [],
+		interfaces: [],
+		facets: { webui: { api: 2, runtime: "react19-astryx0.7.15", publicDir: "web", entry: "index.js" } },
+	};
+	await writeFile(join(root, "manifest.json"), JSON.stringify(manifest));
+	await writeFile(
+		join(root, "mod.json"),
+		JSON.stringify({
+			api: 1,
+			id: manifest.id,
+			version: manifest.version,
+			provides: [],
+			requires: [],
+			actions: [],
+		}),
+	);
+	const ext = await openLocked(m, { root, lock: await host.lockMod({ root }) });
+	const http = await createPocketHttp({
+		runtime: m.runtime,
+		people: m.people,
+		workspace: m.workspace,
+		extensions: ext,
+	});
+	t.after(async () => {
+		await http.close();
+		await ext.close();
+	});
+	const token = /pakka_pocket=([^;]+)/.exec(m.admin.cookies)![1]!;
+	const client = (bearerToken = token, transport: typeof fetch = fetch) =>
+		createExtensionClient({
+			endpoint: http.origin + "/pakka-webui/extensions/rpc",
+			bearerToken,
+			personId: () => m.actor.person.id,
+			serverId: () => http.serverId,
+			fetch: transport,
+		});
+	const target = m.ref,
+		ui = (await client().list(target)).find((row) => row.facet === "webui");
+	assert.equal(ui?.phase, "ready");
+	const source = {
+		extension: manifest.id,
+		generation: ui!.generation,
+		resource: "warm",
+		revision: "edition-1",
+	};
+	const input = {
+		target,
+		source,
+		mode: "reference" as const,
+		mediaType: "text/plain" as const,
+		note: "选区",
+		requestId: "share-1",
+		bytes: new TextEncoder().encode("留白。".repeat(8000)),
+	};
+	const materials = client().materials;
+	assert.ok(materials, "public material operations");
+	return { m, input, client, materials, ext, token };
+}
+
+test("The original publish survives rotation as a receipt only; old and mixed ranges cannot deliver", async (t) => {
+	const { input, materials, client } = await materialFixture(t);
+	const { target, source } = input;
+	const previous = await materials.head({ target, source });
+	const a = await materials.publish({ ...input, previous });
+	assert.deepEqual(await client().materials!.read(a), input.bytes);
+	const first = await materials.chunk(a, { offset: 0, length: 32000 });
+	assert.equal(first.nextOffset, 32000);
+	const next = {
+		...input,
+		source: { ...source, revision: "edition-2" },
+		bytes: new TextEncoder().encode("改版"),
+		requestId: "share-2",
+	};
+	const b = await materials.publish({ ...next, previous: await materials.head(next) });
+	await assert.rejects(materials.chunk(a, { offset: 32000, length: 32000 }));
+	await assert.rejects(materials.publish({ ...input, previous, requestId: "late" }));
+	assert.deepEqual(await materials.publish({ ...input, previous }), a);
+	assert.deepEqual(await materials.lookup({ target, requestId: input.requestId }), a);
+	await assert.rejects(materials.check(a));
+	await assert.rejects(materials.publish({ ...next, previous, requestId: input.requestId }));
+	await assert.rejects(materials.read({ ...b, note: "modified" }));
+	await assert.rejects(materials.read({ ...b, target: { ...target, incarnation: "new" } }));
+	assert.deepEqual(await materials.read(b), next.bytes);
+	await client().materials!.revoke({ target, id: b.id });
+	await assert.rejects(materials.read(b));
+	assert.deepEqual(await materials.lookup({ target, requestId: next.requestId }), b);
+});
+
+test("Expired material stays queryable only under the original login and current disclosure rights", async (t) => {
+	const { m, input, client, materials } = await materialFixture(t);
+	const invite = await m.people.invite(m.actor, {
+		requestId: "second-login",
+		personId: m.actor.person.id,
+		role: "admin",
+		resources: "*",
+		ttlMs: 60000,
+	});
+	const other = client((await m.people.redeem(invite.token!)).token).materials!;
+	const { target, requestId } = input;
+	const handle = await materials.publish({ ...input, previous: await materials.head(input) });
+	const original = { target, requestId };
+	// Move Date.now across the read deadline; People captured its real clock before this mock.
+	let now = handle.expiresAt - 1;
+	t.mock.method(Date, "now", () => now);
+	const first = await materials.chunk(handle, { offset: 0, length: 32768 });
+	assert.equal(first.nextOffset, 32768);
+	now = handle.expiresAt;
+	const sameLogin = client().materials!;
+	assert.deepEqual(await sameLogin.lookup(original), handle);
+	await assert.rejects(sameLogin.chunk(handle, { offset: 32768, length: 32768 }), { code: "FORBIDDEN" });
+	await assert.rejects(sameLogin.read(handle), { code: "FORBIDDEN" });
+	await assert.rejects(other.lookup(original), { code: "FORBIDDEN" });
+	await assert.rejects(materials.lookup({ ...original, target: { ...target, incarnation: "new" } }), {
+		code: "FORBIDDEN",
+	});
+	now += 20 * 60 * 1000 - 1;
+	assert.deepEqual(await materials.lookup(original), handle);
+	now++;
+	await assert.rejects(materials.lookup(original), { code: "FORBIDDEN" });
+});
+
+test("Material publication checks fresh authority and content; abort and revoke never publish partial bytes", async (t) => {
+	const { input, materials, m, client, token } = await materialFixture(t);
+	const { source, target } = input;
+	const previous = await materials.head({ target, source });
+	for (const bytes of [new Uint8Array([255]), new Uint8Array(), new Uint8Array(196609)])
+		await assert.rejects(materials.publish({ ...input, bytes, previous }));
+	await assert.rejects(materials.publish({ ...input, source: { ...source, generation: "wrong" }, previous }));
+	await assert.rejects(
+		materials.publish({
+			...input,
+			source: { ...source, region: { x: 1, y: 0, width: 1, height: 1 } },
+			mediaType: "image/png",
+			previous,
+		}),
+	);
+	const a = await materials.publish({ ...input, previous });
+	const cancel = new AbortController();
+	cancel.abort();
+	await assert.rejects(materials.read(a, { signal: cancel.signal }));
+	await assert.rejects(materials.chunk(a, { offset: 0, length: 32769 }));
+	let count = 0;
+	const interrupted = client(token, async (...args) => {
+		const r = await fetch(...args);
+		if (++count === 1) await materials.revoke({ target, id: a.id });
+		return r;
+	});
+	await assert.rejects(interrupted.materials!.read(a));
+	assert.ok(count >= 1);
+	const b = await materials.publish({
+		...input,
+		source: { ...source, revision: "v2" },
+		requestId: "renew",
+		previous: await materials.head({ target, source }),
+	});
+	await m.people.logout(m.actor);
+	await assert.rejects(materials.check(b));
+	await assert.rejects(materials.lookup({ target, requestId: "renew" }));
+});
+
 test("Same-login windows can refresh independently while a staged save retains only live authority", async (t) => {
 	const m = await fixture(),
 		wait = barrier();
