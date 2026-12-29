@@ -206,6 +206,51 @@ export type ConversationResolution =
 			readonly history: "unsupported";
 			readonly reason?: "unsupported" | "invalid-source" | "busy";
 	  };
+export interface HistoryHit {
+	readonly entryId: string;
+	readonly messageIndex?: number;
+	readonly partIndex?: number;
+	readonly callId?: string;
+	readonly field:
+		| "text"
+		| "thinking"
+		| "arguments"
+		| "toolName"
+		| "toolCallId"
+		| "error"
+		| "display"
+		| "stopReason";
+	readonly snippet: string;
+	/** UTF-16 half-open range within snippet. */
+	readonly start: number;
+	readonly end: number;
+	/** Source byte cursor for resource.content; original encoded bytes count escapes. */
+	readonly offset: number;
+	readonly timestamp: number | null;
+	readonly content?: PocketContentReference;
+}
+export interface HistorySearchResult {
+	readonly kind: "resource-search";
+	readonly reference: ConversationReference;
+	readonly query: string;
+	readonly version: string;
+	readonly hits: readonly HistoryHit[];
+	readonly coverage: "complete" | "partial" | "changed";
+	readonly scanned: number;
+	readonly gaps: number;
+	readonly next?: string;
+}
+export interface HistoryWindowResult {
+	readonly kind: "resource-window";
+	readonly reference: ConversationReference;
+	readonly version: string;
+	readonly status: "ok" | "changed" | "missing";
+	readonly entries: PocketSnapshot["entries"];
+	readonly times: readonly (number | null)[];
+	readonly older: boolean;
+	readonly newer: boolean;
+	readonly gaps: number;
+}
 export interface ConversationHistoryOptions {
 	readonly limit?: number;
 	readonly beforeEntryId?: string;
@@ -344,6 +389,21 @@ import {
 	type NotebookResults,
 } from "./webui-notebook.ts";
 export type WebUiCommand =
+	| {
+			readonly op: "resource.search";
+			readonly reference: ConversationReference;
+			readonly query: string;
+			readonly cursor?: string;
+			readonly limit?: number;
+	  }
+	| {
+			readonly op: "resource.window";
+			readonly reference: ConversationReference;
+			readonly anchor?: string;
+			readonly direction?: "around" | "older" | "newer";
+			readonly version?: string;
+			readonly limit?: number;
+	  }
 	| NotebookCommand
 	| { readonly op: "notification.lookup"; readonly original: NotificationRequest }
 	| { readonly op: "collaboration.read"; readonly target: AgentRef }
@@ -404,6 +464,8 @@ export type WebUiCommand =
 	| { readonly op: "model-defaults.write"; readonly change: ModelDefaultsChange }
 	| { readonly op: "model-defaults.lookup"; readonly original: ModelDefaultsChange };
 export interface WebUiResults extends NotebookResults {
+	"resource.window": HistoryWindowResult;
+	"resource.search": HistorySearchResult;
 	"notification.lookup": NotificationOperation;
 	"collaboration.read": { readonly kind: "collaboration"; readonly view: CollaborationView };
 	"collaboration.write": { readonly kind: "collaboration-receipt"; readonly receipt: CollaborationReceipt };
@@ -822,6 +884,51 @@ export function decodeOriginalConversationInput(value: unknown): OriginalConvers
 	if (checked.op !== "submit") throw new Error("Invalid original input");
 	return frozen({ target: checked.target, input: checked.input });
 }
+const historyId = (v: unknown): v is string =>
+	typeof v === "string" && /^[1-9]\d*$/.test(v) && Number.isSafeInteger(Number(v));
+const phrase = (v: unknown): v is string =>
+	typeof v === "string" && v.length <= 128 && v.trim().length > 0 && !/[\uD800-\uDFFF]/u.test(v);
+function decodeSearchHit(hit: unknown, query: string) {
+	shape(
+		hit,
+		["entryId", "field", "snippet", "start", "end", "offset", "timestamp"],
+		["messageIndex", "partIndex", "callId", "content"],
+	);
+	if (
+		!historyId(hit.entryId) ||
+		!member(hit.field, [
+			"text",
+			"thinking",
+			"arguments",
+			"toolName",
+			"toolCallId",
+			"error",
+			"display",
+			"stopReason",
+		]) ||
+		typeof hit.snippet !== "string" ||
+		hit.snippet.length > 258 ||
+		!count(hit.start) ||
+		!count(hit.end, hit.snippet.length) ||
+		hit.end - hit.start !== query.length ||
+		!count(hit.offset) ||
+		!(hit.timestamp === null || count(hit.timestamp)) ||
+		(hit.messageIndex !== undefined && !count(hit.messageIndex, 16383)) ||
+		(hit.partIndex !== undefined && (!count(hit.partIndex, 16383) || hit.messageIndex === undefined)) ||
+		(hit.callId !== undefined && !text(hit.callId, 4096)) ||
+		(hit.content !== undefined &&
+			(!isPocketContentReference(hit.content) ||
+				hit.content.source !== "entry" ||
+				hit.content.entryId !== hit.entryId ||
+				hit.content.encoding === "base64" ||
+				hit.offset >= hit.content.byteLength ||
+				(hit.content.callId !== undefined && hit.content.callId !== hit.callId)))
+	)
+		throw new Error("Invalid transcript hit");
+	const fold = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+	if (fold(hit.snippet.slice(hit.start, hit.end)) !== fold(query)) throw new Error("Wrong transcript match");
+}
+
 export function decodeWebUiCommand(command: unknown): WebUiCommand {
 	if (!isRecord(command)) throw new Error("Invalid WebUI service command");
 	switch (command.op) {
@@ -938,6 +1045,28 @@ export function decodeWebUiCommand(command: unknown): WebUiCommand {
 		case "resource.resolve":
 			shape(command, ["op", "reference"]);
 			decodeConversationReference(command.reference);
+			break;
+		case "resource.search":
+			shape(command, ["op", "reference", "query"], ["limit", "cursor"]);
+			decodeConversationReference(command.reference);
+			if (
+				!phrase(command.query) ||
+				(command.cursor !== undefined && !text(command.cursor, 128)) ||
+				(command.limit !== undefined && (!count(command.limit, 32) || command.limit === 0))
+			)
+				throw new Error("Invalid history search");
+			break;
+		case "resource.window":
+			shape(command, ["op", "reference"], ["anchor", "limit", "direction", "version"]);
+			decodeConversationReference(command.reference);
+			if (
+				(command.anchor !== undefined && !historyId(command.anchor)) ||
+				(command.direction !== undefined &&
+					(!command.anchor || !member(command.direction, ["older", "newer", "around"]))) ||
+				(command.version !== undefined && !text(command.version, 128)) ||
+				(command.limit !== undefined && (!count(command.limit, 64) || command.limit === 0))
+			)
+				throw new Error("Invalid history window");
 			break;
 		case "resource.history": {
 			shape(command, ["op", "reference"], ["options"]);
@@ -1266,6 +1395,51 @@ export function decodeWebUiResult(value: unknown): WebUiResult {
 				)
 					throw new Error("Invalid unavailable resource");
 			}
+			break;
+		}
+		case "resource-search": {
+			shape(
+				value,
+				["kind", "reference", "query", "version", "hits", "scanned", "gaps", "coverage"],
+				["next"],
+			);
+			decodeConversationReference(value.reference);
+			if (
+				!phrase(value.query) ||
+				!text(value.version, 128) ||
+				!Array.isArray(value.hits) ||
+				value.hits.length > 32 ||
+				!count(value.scanned, 128) ||
+				!count(value.gaps, 128) ||
+				!member(value.coverage, ["complete", "partial", "changed"]) ||
+				(value.next !== undefined && (!text(value.next, 128) || value.coverage !== "partial")) ||
+				(value.coverage === "complete" && value.gaps !== 0) ||
+				(value.coverage === "changed" && (value.scanned || value.gaps || value.hits.length))
+			)
+				throw new Error("Invalid search coverage");
+			for (const hit of value.hits) decodeSearchHit(hit, value.query);
+			break;
+		}
+		case "resource-window": {
+			shape(value, ["kind", "reference", "version", "entries", "times", "older", "newer", "gaps", "status"]);
+			const ref = decodeConversationReference(value.reference);
+			if (
+				!text(value.version, 128) ||
+				!member(value.status, ["ok", "missing", "changed"]) ||
+				!isPocketEntries(value.entries, ref.conversationId) ||
+				value.entries.length > 64 ||
+				!Array.isArray(value.times) ||
+				value.entries.length !== value.times.length ||
+				!value.times.every((t) => t === null || count(t)) ||
+				!count(value.gaps, value.entries.length) ||
+				typeof value.older !== "boolean" ||
+				typeof value.newer !== "boolean" ||
+				(value.status !== "ok" && (value.entries.length || value.older || value.newer)) ||
+				!value.entries.every(
+					(e, i, all) => historyId(e.id) && (i === 0 || Number(e.id) > Number(all[i - 1]!.id)),
+				)
+			)
+				throw new Error("Invalid history window");
 			break;
 		}
 		case "resource-history":

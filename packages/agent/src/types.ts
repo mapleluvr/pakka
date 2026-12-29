@@ -916,7 +916,67 @@ export interface ConversationHistoryPage {
 	readonly saved: ConversationSnapshot["live"];
 	readonly usage: UsageDTO;
 }
+/** Exact stable positions in committed transcript history. They never carry access. */
+export type TranscriptPosition = { readonly entryId: string; readonly field: number };
+export type TranscriptRequest =
+	| {
+			readonly kind: "window";
+			readonly limit?: number;
+			readonly anchor?: string;
+			readonly direction?: "around" | "older" | "newer";
+			readonly version?: string;
+	  }
+	| {
+			readonly kind: "search";
+			readonly limit?: number;
+			readonly query: string;
+			readonly position?: TranscriptPosition;
+			readonly version?: string;
+	  };
+export type TranscriptHit = {
+	readonly entryId: string;
+	readonly field:
+		| "text"
+		| "thinking"
+		| "arguments"
+		| "toolName"
+		| "toolCallId"
+		| "error"
+		| "display"
+		| "stopReason";
+	readonly messageIndex?: number;
+	readonly partIndex?: number;
+	readonly callId?: string;
+	readonly timestamp: number | null;
+	readonly snippet: string;
+	readonly start: number;
+	readonly end: number;
+	readonly offset: number;
+	readonly content?: ConversationContentReference;
+};
+export type TranscriptResult =
+	| {
+			readonly kind: "window";
+			readonly version: string;
+			readonly status: "ok" | "missing" | "changed";
+			readonly entries: ConversationSnapshot["entries"];
+			readonly times: readonly (number | null)[];
+			readonly gaps: number;
+			readonly older: boolean;
+			readonly newer: boolean;
+	  }
+	| {
+			readonly kind: "search";
+			readonly version: string;
+			readonly coverage: "complete" | "partial" | "changed";
+			readonly hits: readonly TranscriptHit[];
+			readonly gaps: number;
+			readonly scanned: number;
+			readonly next?: TranscriptPosition;
+	  };
+
 export type StoredConversationQuery =
+	| TranscriptRequest
 	| { readonly kind: "source" }
 	| { readonly kind: "page"; readonly options?: ConversationPreviewOptions }
 	| {
@@ -925,6 +985,7 @@ export type StoredConversationQuery =
 			readonly range: ConversationContentRange;
 	  };
 export type StoredConversationResult =
+	| TranscriptResult
 	| { readonly kind: "source"; readonly reference: ConversationHistoryAddress; readonly sequence: string }
 	| { readonly kind: "page"; readonly page: ConversationHistoryPage }
 	| {
@@ -1383,6 +1444,13 @@ export interface Runtime extends PrimaryWorkPort {
 	/** Materialize a read-only complete execution frame when explicitly needed; never resumes tasks by itself. */
 	prepareExecution(ref: ConversationRef, check: () => void): Promise<void>;
 	/** Bounded passive display projection, independent of the execution frame and complete archive. */
+	/** Passive, bounded original transcript access. No live state, execution frame or writer effects. */
+	readTranscript(
+		ref: ConversationRef,
+		check: () => void,
+		request: TranscriptRequest,
+		signal?: AbortSignal,
+	): Promise<TranscriptResult>;
 	previewConversation(
 		ref: ConversationRef,
 		check: () => void,

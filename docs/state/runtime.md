@@ -38,7 +38,7 @@ Pi 集成使用公开 API。下游 [Durable 源补丁](durable-patch.md)为 gene
 
 同 Session Catalog 按请求 ID 保存独立投递记录，接纳索引只保存成员、顺序指针及每个收件人的未完成工作。新输入的接纳核对该收件人的 queued/placed 集合；已完成历史增长不构成累计次数额度。每次接纳仍满足当前权限、原生调度、预算和单次载荷条件。原请求复用、内容冲突、unknown 和 writer 约束按原身份继续执行。
 
-历史通过有界页读取；按 ID 核对原回执与历史页的选择相互独立。受控迁移在同一原生提交中保存拆分记录和索引，并保留原生 submission、Conversation 与 Session 身份。详细兼容条件见 [MAS API](../reference/MAS-API.md)，采用和迁移依据见[长期投递记录](../changes/long-lived-deliveries.md)。
+历史通过有界页读取；按 ID 核对原回执与历史页的选择相互独立。检索与定位复用同一可见档案和原文跨度，区分覆盖、缺口和提交水位变化，仅投影可显示的历史字段及可证时间。参见[读取端口](../reference/RUNTIME-API.md#conversation-读取与显示端口)。受控迁移在同一原生提交中保存拆分记录和索引，并保留原生 submission、Conversation 与 Session 身份。详细兼容条件见 [MAS API](../reference/MAS-API.md)，采用和迁移依据见[长期投递记录](../changes/long-lived-deliveries.md)。
 
 ## 契约定位
 

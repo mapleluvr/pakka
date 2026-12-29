@@ -27,6 +27,7 @@ export type IndexedConversationEntry = {
 	readonly header: EntryHeader;
 	readonly entry: ConversationSnapshot["entries"][number];
 	readonly contents: ReadonlyMap<string, PreviewContent>;
+	readonly times: readonly (number | null)[];
 };
 const object = (value: unknown): value is JsonObject =>
 	value !== null && typeof value === "object" && !Array.isArray(value);
@@ -333,9 +334,19 @@ export function projectConversationEntry(
 		};
 		return result;
 	};
+	const times: (number | null)[] = [];
 	const messages = Array.isArray(raw.model)
 		? raw.model.flatMap((item, at) => {
 				const value = message(item, at);
+				if (value)
+					times.push(
+						object(item) &&
+							typeof item.timestamp === "number" &&
+							Number.isSafeInteger(item.timestamp) &&
+							item.timestamp >= 0
+							? item.timestamp
+							: null,
+					);
 				return value ? [value] : [];
 			})
 		: [];
@@ -369,7 +380,7 @@ export function projectConversationEntry(
 				}
 			: {}),
 	};
-	return { header, entry, contents };
+	return { header, entry, contents, times };
 }
 
 /** Read only a projected, source-bound display span; arbitrary native JSON paths are never public content. */

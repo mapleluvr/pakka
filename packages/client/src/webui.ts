@@ -59,6 +59,8 @@ const kinds: { readonly [K in keyof WebUiResults]: WebUiResults[K]["kind"] } = {
 	"input.history": "input-history",
 	"resource.resolve": "resource",
 	"resource.history": "resource-history",
+	"resource.window": "resource-window",
+	"resource.search": "resource-search",
 	"resource.content": "resource-content",
 	"model-connections.read": "model-configuration",
 	"model-connections.reload": "model-reload",
@@ -285,6 +287,30 @@ function correlate(command: WebUiCommand, result: WebUiResult, personId: string 
 			result.resolution.reference.sessionId === command.reference.sessionId &&
 			result.resolution.reference.conversationId === command.reference.conversationId
 		);
+	if (command.op === "resource.search" && result.kind === "resource-search")
+		return (
+			result.reference.sessionId === command.reference.sessionId &&
+			result.reference.conversationId === command.reference.conversationId &&
+			result.query === command.query &&
+			result.hits.length <= (command.limit ?? 16)
+		);
+	if (command.op === "resource.window" && result.kind === "resource-window") {
+		if (
+			result.reference.sessionId !== command.reference.sessionId ||
+			result.reference.conversationId !== command.reference.conversationId ||
+			result.entries.length > (command.limit ?? 32)
+		)
+			return false;
+		if (result.status === "changed") return true;
+		if (command.version !== undefined && command.version !== result.version) return false;
+		if (result.status === "missing") return !!command.anchor;
+		if (!command.anchor) return !result.newer;
+		if (command.direction === "newer")
+			return result.entries.every((e) => Number(e.id) > Number(command.anchor));
+		if (command.direction === "older")
+			return result.entries.every((e) => Number(e.id) < Number(command.anchor));
+		return result.entries.some((e) => e.id === command.anchor);
+	}
 	if (command.op === "resource.history" && result.kind === "resource-history") {
 		const page = result.history.status === "loaded" ? result.history.snapshot : result.history.page;
 		const reference =
@@ -490,7 +516,12 @@ export function createWebUiServiceClient(
 				throw new Error("Service identity changed");
 			if ("error" in decoded)
 				throw new PocketRemoteError(decoded.error.code, decoded.error.outcome, requestId);
-			if (encoded.command.op === "primary-work.read") controller.signal.throwIfAborted();
+			if (
+				encoded.command.op === "primary-work.read" ||
+				encoded.command.op === "resource.search" ||
+				encoded.command.op === "resource.window"
+			)
+				controller.signal.throwIfAborted();
 			if (!response.ok || !correlate(encoded.command, decoded.result, personId))
 				throw new Error("Uncorrelated service result");
 			if (
