@@ -7,6 +7,7 @@ import {
 	streamCopy,
 	declaredRoots,
 	createProductBackup,
+	inspectBackupReader,
 	verifyProductBackup,
 	walk,
 	storageDescriptor,
@@ -195,10 +196,11 @@ function safeEnvironment(home: string) {
 		if (process.env[key]) env[key] = process.env[key];
 	return { ...env, PAKKA_HOME: home, PI_OFFLINE: "1", DO_NOT_TRACK: "1" };
 }
-async function child(args: string[], cwd: string, env: NodeJS.ProcessEnv, timeout: number) {
+async function child(args: string[], cwd: string, env: NodeJS.ProcessEnv, timeout: number, detached = false) {
 	return new Promise<{ stdout: string; stderr: string; code: number | null }>((resolveResult, reject) => {
 		const task = spawn(process.execPath, args, {
 			cwd,
+			detached,
 			env,
 			stdio: ["ignore", "pipe", "pipe"],
 			windowsHide: true,
@@ -213,7 +215,7 @@ async function child(args: string[], cwd: string, env: NodeJS.ProcessEnv, timeou
 				4 * 1024 * 1024
 			) {
 				overflow = true;
-				task.kill();
+				if (!detached) task.kill();
 				return;
 			}
 			if (kind === "stdout") stdout += value;
@@ -223,7 +225,9 @@ async function child(args: string[], cwd: string, env: NodeJS.ProcessEnv, timeou
 		task.stderr.setEncoding("utf8").on("data", (value) => take(value, "stderr"));
 		const timer = setTimeout(() => {
 			expired = true;
-			task.kill();
+			// A confirmed host update may already have taken the gate. Never kill it for a missing response.
+			if (!detached) task.kill();
+			else reject(new Error("Detached upgrade still requires reconciliation"));
 		}, timeout);
 		task.once("error", (error) => {
 			clearTimeout(timer);
@@ -424,6 +428,40 @@ function validatedProfiles(row: Record<string, unknown>, target: MaintenanceTarg
 		);
 	return row as unknown as Preflight;
 }
+/** The host can inspect and request a normal upgrade; it has no profile-approval channel. */
+export async function runEnrolledUpgrade(
+	cli: string,
+	home: string,
+	env: NodeJS.ProcessEnv,
+	target: MaintenanceTarget,
+	release: { id: string; manifest: string },
+	preflight: boolean,
+) {
+	const { id, manifest } = release;
+	const args = [cli, "upgrade", preflight ? "--preflight" : "--to", manifest, "--release-id", id];
+	if (!preflight) args.push("--confirm", target.sessionId);
+	const result = await child(args, home, env, 900000, !preflight);
+	const row = object(JSON.parse(result.stdout));
+	if (row.sessionId !== target.sessionId || row.releaseId !== id)
+		throw Error("Enrolled upgrade identity mismatch");
+	if (preflight && result.code === 0 && row.status === "preflight") {
+		const profiles = validatedProfiles(object(row.profiles), target, id);
+		return profiles.status === "compatible" ? "compatible" : "not-activated";
+	}
+	if (!preflight && result.code === 2 && row.status === "not-activated") {
+		const profiles = validatedProfiles(object(row.profiles), target, id);
+		if (profiles.status === "approval-required" || profiles.status === "blocked") return "not-activated";
+	}
+	if (
+		!preflight &&
+		result.code === 0 &&
+		row.status === "activated" &&
+		(await upgradeStatus(home, target, id)).phase === "activated"
+	)
+		return "activated";
+	throw Error("Upgrade outcome requires reconciliation");
+}
+
 /** Read-only reconciliation: absence is unknown, never permission to replay an effect. */
 export async function upgradeStatus(home: string, target: MaintenanceTarget, id: string) {
 	if (!hash(id)) throw new Error("Invalid original upgrade identity");
@@ -475,6 +513,15 @@ export async function upgradeProduct(
 		throw new Error("Confirmation must match original Session identity");
 	const installed = await installRelease(home, path, release, id),
 		directory = join(home, "maintenance", `upgrade-${id}`);
+	// This CLI, not the staged candidate, will read the cold source.
+	try {
+		await inspectBackupReader(target);
+	} catch (cause) {
+		throw Error(
+			"当前备份执行器无法读取全部原存储。核对声明的存储和程序版本，使用能读取原库的 CLI 重新预检。",
+			{ cause },
+		);
+	}
 	async function candidate(action: "profiles" | "check", apply?: { digest: string; gate: string }) {
 		const result = await child(
 			[
@@ -490,6 +537,7 @@ export async function upgradeProduct(
 			{
 				...safeEnvironment(home),
 				PAKKA_RELEASE_ID: id,
+				PAKKA_BACKUP_CHECKED: id,
 				...(apply ? { PAKKA_APPROVAL_GATE: apply.gate } : {}),
 			},
 			120000,
@@ -517,7 +565,7 @@ export async function upgradeProduct(
 			profiles: proposed,
 			next:
 				proposed.status === "blocked"
-					? "Resolve unavailable model bindings or pending work in the original program, then repeat preflight"
+					? "Check blocked Session and Conversation bindings, original directories and pending work, then repeat preflight"
 					: proposed.status === "approval-required"
 						? "Review all proposed grants. To accept, repeat upgrade --to with --release-id " +
 							id +
@@ -693,7 +741,9 @@ export async function rollbackProduct(home: string, target: MaintenanceTarget, i
 		throw new Error("Original upgrade backup identity mismatch");
 	// Restore revokes access through a real writer. Check every cold domain before acquiring
 	// gates or publishing a hold: an incompatible writer could strand the previous release.
+	const { checkRollbackIdentity, restoreProduct } = await import("./maintenance-restore.ts");
 	if (state.phase !== "rolled-back") {
+		await checkRollbackIdentity(home, state.backup, backup);
 		for (const domain of backup.domains) {
 			const storageDir = join(state.backup, "roots", String(domain.root), ...domain.path.split("/"));
 			await assertPlainPath(storageDir);
@@ -753,11 +803,67 @@ export async function rollbackProduct(home: string, target: MaintenanceTarget, i
 		}
 	}
 	for (const gate of gates.reverse()) await gate.close();
-	const { restoreProduct } = await import("./maintenance-restore.ts");
 	const result = await restoreProduct(home, state.backup, target, confirm, backup);
 	const previous = state.previous === null ? null : decodeActive(state.previous, home);
-	await publishActive(home, previous);
-	await replacePrivateJson(path, { ...state, phase: "rolled-back" });
+	if (result.status !== "held" || result.restoreId !== backup.id)
+		throw Error("Rollback requires the original held restore");
+	// The previous selection, if any, is an independent program. Let that CLI
+	// preview (never confirm) the held product with its own Reader.
+	if (previous) {
+		await assertPlainPath(previous.entry);
+		if ((await digest(previous.entry)).sha256 !== previous.sha256)
+			throw Error("Previous release program changed");
+		const probe = await child(
+			[previous.entry, "restore", "--resume", backup.id, "--data-dir", target.dataDir],
+			dirname(previous.entry),
+			{ ...safeEnvironment(home), PAKKA_RELEASE_ID: previous.id },
+			120000,
+		);
+		if (probe.code !== 0)
+			throw Error("Previous release cannot read the restored Sessions; keep the restore held");
+		const view = object(JSON.parse(probe.stdout));
+		const domains = view.domains;
+		if (
+			view.operation !== "resume" ||
+			view.phase !== "held" ||
+			view.restoreId !== backup.id ||
+			view.sessionId !== target.sessionId ||
+			!Array.isArray(domains) ||
+			domains.length !== backup.domains.length ||
+			backup.domains.some((domain, i) => domains[i]?.sessionId !== domain.sessionId)
+		)
+			throw Error("Previous release did not confirm the held restore");
+	}
+	// Revalidate actual published roots under the gates, even on a retry after
+	// interrupted selection. With no previous selection this CLI is the target.
+	const finalGates: typeof gates = [];
+	try {
+		for (const root of backup.roots) finalGates.push(await resumeMaintenanceGate(root, "upgrade:" + id));
+		await checkRollbackIdentity(home, state.backup, backup);
+		for (const [index, root] of backup.roots.entries()) {
+			const hold = object(await readPrivateJson(join(root, "pakka-restored-hold.json")));
+			if (
+				hold.restoreId !== backup.id ||
+				hold.root !== index ||
+				hold.sessionId !== target.sessionId ||
+				hold.backupId !== backup.id
+			)
+				throw Error("Restored hold identity changed before rollback");
+		}
+		for (const domain of backup.domains) {
+			const storageDir = join(backup.roots[domain.root], ...domain.path.split("/"));
+			await assertPlainPath(storageDir);
+			const info = await inspectStorageCompatibility({ storageDir, expectedSessionId: domain.sessionId });
+			if (info.kind !== domain.kind || info.requiresWriterMigration !== false)
+				throw Error("Restored Session format mismatch; keep the restore held");
+		}
+		if (JSON.stringify(await active(home)) !== JSON.stringify(selected))
+			throw Error("Active release changed during rollback");
+		await publishActive(home, previous);
+		await replacePrivateJson(path, { ...state, phase: "rolled-back" });
+	} finally {
+		for (const gate of finalGates.reverse()) await gate.close();
+	}
 	return {
 		status: "rolled-back-held",
 		releaseId: id,

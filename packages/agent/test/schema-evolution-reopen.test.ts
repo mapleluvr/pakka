@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -18,6 +18,45 @@ import {
 import { validateAndNormalizeToolResult } from "../src/internal/tool-contract.ts";
 import { fixture } from "./fixture.ts";
 import { runtimeFixture } from "./runtime-fixture.ts";
+
+test("offline reopen checks the saved provider and each actual Conversation cwd, including a late move", async () => {
+	const m = await runtimeFixture({ model: "same/id" });
+	try {
+		const nested = join(m.f.cwd, "nested");
+		mkdirSync(nested);
+		const catalog = m.runtime.catalog({ namespace: "reopen.plan", maxPending: 2 });
+		const [member] = await catalog.enroll([{ key: "worker", data: { phase: "active" } }], () => {});
+		await catalog.configureAgent(member!.ref, { cwd: nested }, () => {});
+		const { sessionId, sessionFile } = m.runtime.view();
+		await m.runtime.close();
+		const original = readFileSync(sessionFile);
+		const input = { storageDir: dirname(sessionFile), expectedSessionId: sessionId, runtime: m.config };
+		const before = await migrateRuntimeProfiles(input);
+		assert.equal(before.reopen, "compatible");
+		const moved = { ...input, runtime: { ...m.config, endpoint: m.config.endpoint + "/other" } };
+		const plan = await migrateRuntimeProfiles(moved);
+		assert.equal(plan.reopen, "blocked");
+		assert.equal(plan.blockedConversations[0]?.reason, "model");
+		await assert.rejects(migrateRuntimeProfiles({ ...moved, confirmDigest: plan.digest }), /approved source/);
+		renameSync(nested, nested + "-away");
+		await assert.rejects(
+			migrateRuntimeProfiles({ ...input, confirmDigest: before.digest }),
+			/digest|working directory/,
+		);
+		const missing = await migrateRuntimeProfiles(input);
+		assert.equal(missing.reopen, "blocked");
+		assert.deepEqual(
+			missing.blockedConversations.map((b) => [b.conversationId, b.reason]),
+			[[member!.ref.conversationId, "directory"]],
+		);
+		renameSync(nested + "-away", nested);
+		assert.equal((await migrateRuntimeProfiles(input)).reopen, "compatible");
+		assert.deepEqual(readFileSync(sessionFile), original);
+		assert.equal(m.f.requests.length, 0);
+	} finally {
+		await m.close();
+	}
+});
 
 function buildNestedObject(depth: number): Record<string, unknown> {
 	let current: Record<string, unknown> = { leaf: 1 };

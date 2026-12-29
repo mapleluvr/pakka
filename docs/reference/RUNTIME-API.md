@@ -172,7 +172,7 @@ if (work?.eligibility.status === "continue" && confirmed) {
 把 `pakka.local-resources` 从 `ephemeral-tail` / `per-request` 改为 `durable-prefix` / `explicit` 会改变已批准的 profile。沿用旧配置的 managed Session 需在升级时逐库离线批准；日常 `refreshContextSources` 只负责更新已批准来源的进程内快照。
 
 1. 停止原 writer，核对原 Session 身份和备份。由受信任宿主用原物理目录、原 Session ID 和完整目标配置调用 `migrateRuntimeProfiles({ storageDir, expectedSessionId, runtime })`，省略 `confirmDigest` 只读预览。
-2. 对照 `currentApproval` 与 `targetApproval`、逐 profile 的 `changes` 和当前模型的 `blockedConversations`。仅有旧哈希时 `currentApproval` 为 `null`，`legacyUnprovable` 为真，须逐项审批拟采用值。即便 `current` 和 `target` 的兼容哈希相同，位置和刷新方式也可能不同。
+2. 对照 `currentApproval` 与 `targetApproval`、逐 profile 的 `changes` 和逐对话的 `blockedConversations`。其中 `reason` 是 `model`（固定 Provider 或模型无法沿用）、`directory`（保存的工作目录不可用）或 `unverified`（原绑定无法验证）。`currentModel` 在无可报告值时为空字符串。仅有旧哈希时 `currentApproval` 为 `null`，`legacyUnprovable` 为真，须逐项审批拟采用值。即便 `current` 和 `target` 的兼容哈希相同，位置和刷新方式也可能不同。
 3. 先处理无法重绑的模型和未完成工作（`pendingTasks`、`queuedInputs`、`pendingRecords`）。明确批准后用同一组参数附加 `confirmDigest: preview.digest` 确认。独占复核发现批准值、演进序号或其他摘要输入变化时，重新预览和审批。成功后用原 `reopenSessionFile` 重开。
 
 ## Coordinator store 与明确 storage 地址
@@ -191,7 +191,7 @@ if (work?.eligibility.status === "continue" && confirmed) {
 
 ## 离线存储维护
 
-`inspectStorageCompatibility({ storageDir, expectedSessionId })` 对现有 Runtime 或 Compresser 返回冻结的 `{ sessionId, kind, requiresWriterMigration }`。只读核对该身份与文件格式，`true` 表示当前配对 writer 打开它会迁移 SQLite schema。调用者还需单独检查 Profile、任务、原备份和程序选择。需要保留源格式时，在实际 `openStorageMaintenance` 时传入 `preserveSchema: true`，由独占路径再次核对并在迁移前拒绝。试开副本仍可迁移副本。
+`inspectStorageCompatibility({ storageDir, inventory: true })` 供受信任维护程序对声明根内尚无预期 ID 的存储做只读盘点，返回值仍须对照原登记或备份清单。已有目标身份时用 `inspectStorageCompatibility({ storageDir, expectedSessionId })`，对现有 Runtime 或 Compresser 返回冻结的 `{ sessionId, kind, requiresWriterMigration }`。只读核对该身份与文件格式，`true` 表示当前配对 writer 打开它会迁移 SQLite schema。调用者还需单独检查 Profile、任务、原备份和程序选择。需要保留源格式时，在实际 `openStorageMaintenance` 时传入 `preserveSchema: true`，由独占路径再次核对并在迁移前拒绝。试开副本仍可迁移副本。
 
 `migrateRuntimeProfiles` 的 `status` 指示预览差异或写入结果；`reopen` 使用 Runtime 的批准判定，分别返回 `compatible`、`approval-required`、`blocked`。即使有预览差异，兼容的声明演进仍可重开。身份、工作目录、执行配置及已用 Profile 需先通过校验；调用抛错时不能推定兼容。
 

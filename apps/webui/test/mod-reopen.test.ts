@@ -121,7 +121,14 @@ test("Only a managed confirmed original can preserve and compete for an exited w
 		await once(proc, "exit");
 		const old = JSON.stringify({ schema: "pakka.writer.v1", pid: proc.pid, nonce: randomUUID() }) + "\n";
 		await writeFile(path, old, { flag: "wx" });
-		const changed = { ...options, runtime: { ...options.runtime, endpoint: "http://127.0.0.1:1/changed" } };
+		const moved = { ...options, runtime: { ...options.runtime, endpoint: "http://127.0.0.1:1/changed" } };
+		await assert.rejects(host.startPocket(moved), {
+			name: "SessionReopenBlocked",
+			reason: "profile-blocked",
+			sessionId,
+		});
+		assert.equal((await host.inspectModSession(moved)).approval, "blocked");
+		const changed = { ...options, runtime: { ...options.runtime, cwdRoots: [f.f.cwd] } };
 		const before = await readFile(sessionFile);
 		await assert.rejects(host.startPocket(changed), {
 			name: "SessionReopenBlocked",

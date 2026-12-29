@@ -25,6 +25,7 @@ import { preserveOriginalBytes } from "./maintenance-preserve.ts";
 type RestorePhase = "prepared" | "staged" | "publishing" | "held" | "resuming" | "resumed";
 interface RestoreJournal {
 	schema: 1;
+	purpose?: "restore" | "rollback";
 	id: string;
 	backupId: string;
 	backup: string;
@@ -63,6 +64,7 @@ function journal(value: unknown): RestoreJournal {
 		row.schema !== 1 ||
 		!uuid(row.id) ||
 		!uuid(row.backupId) ||
+		(row.purpose !== undefined && row.purpose !== "restore" && row.purpose !== "rollback") ||
 		!uuid(row.sessionId) ||
 		typeof row.backup !== "string" ||
 		typeof row.dataDir !== "string" ||
@@ -113,6 +115,7 @@ function journal(value: unknown): RestoreJournal {
 	return {
 		schema: 1,
 		id: row.id,
+		...(row.purpose ? { purpose: row.purpose } : {}),
 		backupId: row.backupId,
 		backup: row.backup,
 		sessionId: row.sessionId,
@@ -149,6 +152,40 @@ async function recoverStagedClaim(storageDir: string) {
 		throw new Error("Staged writer identity invalid");
 	await recoverStorageWriter({ storageDir, expectedClaim: { pid: value.pid, nonce: value.nonce } });
 }
+// Old rollback executors look up exactly restore-<backupId>. Reserve that name
+// for rollback. Ordinary restores get a stable, distinct operation and hold.
+function ordinaryRestoreId(backupId: string) {
+	const hex = createHash("sha256")
+		.update("pakka.restore.v1:" + backupId)
+		.digest("hex");
+	return [
+		hex.slice(0, 8),
+		hex.slice(8, 12),
+		"8" + hex.slice(13, 16),
+		"a" + hex.slice(17, 20),
+		hex.slice(20, 32),
+	].join("-");
+}
+
+export async function checkRollbackIdentity(home: string, source: string, manifest: ProductBackup) {
+	const path = join(home, "maintenance", "restore-" + manifest.id, "operation.json");
+	if (!(await exists(path))) return;
+	const prior = journal(await readPrivateJson(path));
+	if (
+		prior.purpose !== "rollback" ||
+		prior.id !== manifest.id ||
+		prior.backupId !== manifest.id ||
+		prior.backup !== resolve(source) ||
+		prior.sessionId !== manifest.control.sessionId ||
+		prior.dataDir !== manifest.control.dataDir ||
+		prior.phase === "resuming" ||
+		prior.phase === "resumed"
+	)
+		throw Error(
+			"Cannot prove an unfinished rollback of this backup. Verify the original restore and selected release before continuing.",
+		);
+}
+
 export async function restoreProduct(
 	home: string,
 	source: string,
@@ -171,12 +208,23 @@ export async function restoreProduct(
 			external: manifest.external,
 		};
 	if (confirm !== target.sessionId) throw new Error("Confirmation must match original Session identity");
-	const folder = await operationDirectory(home, manifest.id),
+	const purpose = rollback ? "rollback" : "restore";
+	if (rollback) await checkRollbackIdentity(home, source, manifest);
+	let id = rollback ? manifest.id : ordinaryRestoreId(manifest.id);
+	if (!rollback && !(await exists(join(home, "maintenance", "restore-" + id, "operation.json")))) {
+		// Preserve the original idempotency key of a restore begun by a prior version.
+		const legacy = join(home, "maintenance", "restore-" + manifest.id, "operation.json");
+		if ((await exists(legacy)) && journal(await readPrivateJson(legacy)).purpose === undefined)
+			id = manifest.id;
+	}
+	const folder = await operationDirectory(home, id),
 		recordPath = join(folder, "operation.json");
 	let state: RestoreJournal;
 	if (await exists(recordPath)) {
 		state = journal(await readPrivateJson(recordPath));
 		if (
+			state.id !== id ||
+			(state.purpose !== purpose && !(state.purpose === undefined && !rollback && id === manifest.id)) ||
 			state.backup !== resolve(source) ||
 			state.backupId !== manifest.id ||
 			state.sessionId !== target.sessionId ||
@@ -199,7 +247,8 @@ export async function restoreProduct(
 		const present = await Promise.all(manifest.roots.map(exists));
 		state = {
 			schema: 1,
-			id: manifest.id,
+			id,
+			purpose,
 			backupId: manifest.id,
 			backup: resolve(source),
 			sessionId: target.sessionId,
@@ -207,8 +256,8 @@ export async function restoreProduct(
 			preserved: join(folder, "current-data"),
 			roots: manifest.roots.map((root, n) => ({
 				source: root,
-				stage: root + ".restore." + manifest.id,
-				parked: root + ".before-restore." + manifest.id,
+				stage: root + ".restore." + id,
+				parked: root + ".before-restore." + id,
 				published: false,
 				missing: !present[n],
 			})),
@@ -346,6 +395,14 @@ export async function resumeRestoredProduct(
 	if (state.phase === "resumed") return { status: "resumed", restoreId: id, sessionId: target.sessionId };
 	if (!["held", "resuming"].includes(state.phase))
 		throw new Error("Restore publication is incomplete; reconcile the original restore first");
+	// Another operation may now own the hold (e.g. a rollback after an ordinary
+	// restore). Reject a stale resume before it can claim that operation's gate.
+	if (state.phase === "held") {
+		for (const [n, root] of state.roots.entries()) {
+			const marker = object(await readPrivateJson(join(root.source, "pakka-restored-hold.json")));
+			if (marker.restoreId !== id || marker.root !== n) throw Error("Restored hold identity changed");
+		}
+	}
 	const manifest = await verifyProductBackup(state.backup),
 		gates: Awaited<ReturnType<typeof resumeMaintenanceGate>>[] = [];
 	let safeRelease = false;

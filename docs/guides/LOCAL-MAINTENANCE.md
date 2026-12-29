@@ -29,6 +29,8 @@ pakka host-management serve
 
 `serve` 是前台独立管理进程；由运维者安排其保活。随后正常启动原 Runtime 并在 GUI 登录/配对，从 Fleet「版本与运行」接入管理，核对 OS 确认中的地址、Session 与证书。业务 Runtime 停止后仍通过此通道核对原操作、启动与更新。登录撤销/过期后需重新取得有效登录；其他独立有效登录继续可用。
 
+运行中的实例先用登记的 CLI 检查固定发行。若需本机审批或发现无法重开的对象，保留原服务。管理端 `not-activated` 表示已确认本次没有切换。按 `next` 提示回到目标机检查配置与批准；若服务已停止，可另行请求启动。管理端不代为批准。不能识别此结果的客户端可能仍显示待核对，须按原 request ID 查管理回执，再单独核对主机运行状态。
+
 网络响应中断时保留原 request ID 并查询。已接纳更新可在管理进程退出后继续；管理进程重开后据原维护 journal 收口。未知或检查失败时保持原门禁，勿删除 authority、journal 或换 ID 重做。`host-management/` 位于业务备份之外，恢复旧业务备份须保留其当前撤销记录。
 
 ## 恢复登录
@@ -126,6 +128,8 @@ pakka restore --from <同一备份目录> --confirm <原 Session ID>
 
 当前数据库损坏或缺失时仍可恢复已验证备份。保全副本明确标注为原始字节资料，不冒充健康备份；原目录的停写状态仍须可确认。原 Session/Conversation 身份不变。跨机器搬迁或改变存储位置不属于此入口。
 
+记下恢复回执中的 `restoreId`，后续 `--resume` 必须使用这个值。同一备份的普通恢复与升级回退使用各自的恢复记录。不要从备份 ID 推算恢复 ID；原有恢复的回执继续使用其原 ID。
+
 发生发布中断时，重跑原 `restore --from` 命令；不要删除门禁、临时目录或操作记录。普通启动在目录缺失窗口也会拒绝，不会补建空工作区。
 
 恢复撤销备份中的旧登录和待兑换邀请。先重新发行登录凭据，再查看执行恢复预览：
@@ -161,7 +165,13 @@ pakka upgrade --preflight <同一 release.json> --release-id <上一步 releaseI
 
 先保留可单独调用的升级前 CLI 和原安装，记下原 Session ID 与 `PAKKA_HOME`。核对可信来源、七个核心包和可选归档的身份。首条命令只验清单和字节；若返回中没有 `reopenProtocol: 1`，先准备带有该能力的独立 CLI，沿用原 `PAKKA_HOME` 运行以上命令。不要用旧升级器直接确认。第二条命令按固定 ID 在独立目录执行标准 npm 安装（禁用安装脚本、保留锁文件），由候选读取原配置与所有登记的 Session。此时可以保持主机运行。单独运行 `pakka recover profiles` 只检查当前程序的装配。
 
-检查 `profiles.sessions` 中每个原 Session 的工作目录、Profile 变化和未完成工作，再按 `profiles.status` 选择操作：
+检查 `profiles.sessions` 中每个原 Session 的工作目录、Profile 变化和未完成工作。先处理以下阻断原因：
+
+- `blockedConversations[].reason`：`model` 检查保存的 Provider 和模型（同名模型换端点也会改变身份）；`directory` 恢复原 Conversation 工作目录或在原程序显式改选；`unverified` 回原程序核对原记录。批准新权限不会重写这些绑定。
+- 子 Session 的 `directoryIdentity: "unverified"`：核对初始目录、原登记与原目录根；当前对话目录不能证明创建时的位置。仍可在原版本使用可用的其他会话。
+- `profiles.backupReader: "unverified"`：实际备份由发起升级的 CLI 完成。沿用旧入口连续升级时，即使候选能读取现有库，也可能缺少备份执行器的证明。保留原服务，在目标机核对 `profiles.next` 给出的候选入口与固定包来源，使用相同 `PAKKA_HOME`，通过 `node <已核验的候选入口> upgrade ...` 重新预检和确认。保留原程序供回退。
+
+阻断原因解除后重新预检，再按 `profiles.status` 选择操作：
 
 - `compatible`：可按原批准重开。正常停止主机，执行下方第一条命令。
 - `approval-required`：逐项核对 `previous` 与 `proposed` 中的目录、模型来源、工具、Facet、上下文来源和执行策略。旧库标记 `legacyUnprovable` 时，原摘要无法证明原有授权；按整份新权限核对。端点只显示 origin 和摘要，核对完整目标与辅助推理策略须查本机受信配置。确认接受后正常停止主机，**只执行第二条**，使用本次返回的 `profiles.binding`。无法确认时保留原版本。
@@ -174,6 +184,8 @@ pakka upgrade --to <同一 release.json> --release-id <releaseId> --confirm <原
 
 返回 `not-activated`（退出码 2）时本次未切换，按新预检结果核对；不要重放旧批准。进入维护后建立冷备份，在一致副本上检查所有声明的存储域。仅在复核通过后写入需要迁移的批准，再检查一次，成功才发布 `PAKKA_HOME/active-release.json`。离线检查不运行模型、工具、任务或可信宿主模块，不能证明在线账号可用。若结果未知，用 `pakka upgrade --status <releaseId>` 查询；若为 `failed-held`，保持停机，使用与升级前备份兼容的原程序按原 release ID 回退。
 
+若旧升级器曾在备份阶段因读取格式失败而留下维护门，先用原 release ID 查询 `upgrade --status`。仅在确认原进程退出、仍为同次 `installed`、原选择与存储未变且没有无法解释的工作时，才由兼容 CLI 沿用原 HOME、同一清单和 release ID 重新预检、核对后继续该次升级。保全先前的备份和未完成材料。无法确认来源、阶段、存储或操作归属时，保持停机核对；不要删除门或创建替代库。
+
 ### 从 Pi 1.7 升到 1.10 后如何回退
 
 1. 停止新主机，查回原升级的 release ID 和冷备份位置。保留升级后产生的工作；回退会恢复到升级前的数据时间点。
@@ -185,7 +197,7 @@ pakka upgrade --rollback <原 release ID>
 pakka upgrade --rollback <原 release ID> --confirm <原 Session ID>
 ```
 
-回退先保全升级后的数据，再恢复该升级自己的备份与先前程序选择，随后进入恢复停机流程。需重新登录并显式核对执行。重复已完成回退只查询原回执，不再覆盖之后的新工作。旧备份、原归档、保全目录与操作日志不会被自动删除。
+回退先保全升级后的数据，再恢复该升级自己的备份。交接前核对各恢复域和原程序的可读性。普通恢复的成功回执不能用于交还程序；若历史记录用途不明或原程序无法读取，保留当前选择、数据和停机记录，核对原恢复与对应程序，勿用旧命令绕过。完成切换后按回退返回的 `restoreId` 进入恢复停机流程。需重新登录并显式核对执行。重复已完成回退只查询原回执，不再覆盖之后的新工作。旧备份、原归档、保全目录与操作日志不会被自动删除。
 
 ## 故障处理边界
 

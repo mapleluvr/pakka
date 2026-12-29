@@ -242,7 +242,6 @@ import type {
 import {
 	buildProfileApprovalDescriptor,
 	computeDeclarationDigest,
-	evaluateConversationModelRebindability,
 	evaluateManagedReopen,
 	evaluateSingleHostReopen,
 	stableDigest,
@@ -2085,18 +2084,18 @@ async function maintenanceOwner(storageDir: string, expected: string | undefined
 }
 
 /** Read an existing Runtime or Compresser without acquiring a writer or starting recovery. */
-export async function inspectStorageCompatibility(options: {
-	readonly storageDir: string;
-	readonly expectedSessionId: string;
-}) {
+export async function inspectStorageCompatibility(
+	options: {
+		readonly storageDir: string;
+	} & ({ readonly expectedSessionId: string } | { readonly inventory: true }),
+) {
 	const storageDir = realpathSync(options.storageDir);
-	if (resolve(options.storageDir) !== storageDir || !options.expectedSessionId)
+	const inventory = !("expectedSessionId" in options) && options.inventory === true;
+	const expected = "expectedSessionId" in options ? options.expectedSessionId : undefined;
+	if (resolve(options.storageDir) !== storageDir || (!inventory && !expected))
 		throw new Error("Maintenance physical storage identity mismatch");
 	await probeExistingStorage(storageDir);
-	const { sessionId, kind, requiresWriterMigration } = await maintenanceOwner(
-		storageDir,
-		options.expectedSessionId,
-	);
+	const { sessionId, kind, requiresWriterMigration } = await maintenanceOwner(storageDir, expected);
 	return Object.freeze({ sessionId, kind, requiresWriterMigration });
 }
 
@@ -3395,29 +3394,37 @@ function evaluateRuntimeReopen(runtime: RuntimeRecord, resolved: ReturnType<type
 	});
 }
 
+// Both the offline plan and live attachment must accept the same saved identity.
+// Approval of a new endpoint does not rewrite an existing Conversation's provider.
+function acceptsStoredModel(
+	profile: HostOptions,
+	profiles: ReadonlyMap<string, HostOptions>,
+	model: { provider: string; modelId: string } | null | undefined,
+) {
+	return (
+		!!profile.models ||
+		(!!model &&
+			model.provider === "pakka-provider-" + hash(profile.endpoint).slice(0, 12) &&
+			[...profiles.values()].some((row) => row.model === model.modelId))
+	);
+}
+
+function conversationDirectory(cwd: unknown, selected: unknown, roots: readonly string[]) {
+	return approvedDirectory(cwd, selected === cwd ? undefined : roots);
+}
+
+type BlockedBinding = RuntimeProfileMigrationResult["blockedConversations"][number];
+
 /** Read-only pre-open inspection: zero database writes, zero task recovery, zero writer claim. */
-async function inspectStorageReadOnly(storageDir: string): Promise<{
-	readonly runtime: RuntimeRecord | undefined;
-	readonly pendingTasks: number;
-	readonly queuedInputs: number;
-	readonly pendingRecords: number;
-	readonly conversationModels: readonly {
-		readonly key: string;
-		readonly conversationId: string;
-		readonly profile: string;
-		readonly currentModel: string | null;
-	}[];
-}> {
+async function inspectStorageReadOnly(
+	storageDir: string,
+	target?: ReturnType<typeof resolveRuntimeApproval>,
+) {
 	const dbFile = toNamespacedPath(join(storageDir, SQLITE_DESCRIPTION.file));
 	const reader = await openNodeSqliteReader(dbFile);
 	let runtime: RuntimeRecord | undefined;
 	let pendingRecords = 0;
-	const conversationModels: {
-		key: string;
-		conversationId: string;
-		profile: string;
-		currentModel: string | null;
-	}[] = [];
+	const blockedConversations: BlockedBinding[] = [];
 	try {
 		await reader.snapshot(async (read) => {
 			runtime = await readRuntimeRecord(read);
@@ -3431,44 +3438,50 @@ async function inspectStorageReadOnly(storageDir: string): Promise<{
 				const items = (recSaved?.value as { items?: Record<string, unknown> } | undefined)?.items;
 				pendingRecords = items && typeof items === "object" ? Object.keys(items).length : 0;
 			}
-			if (runtime) {
-				for (const [key, ref] of Object.entries(runtime.resources)) {
-					let currentModel: string | null = null;
-					try {
-						const agentMeta = await read.findDocument(
-							{
-								kind: AgentDoc.definition.kind,
-								scope: { kind: "conversation", conversationId: conversationId(ref.conversationId) },
-							},
-							"current",
-							BACKGROUND_CONTEXT,
-						);
-						if (agentMeta) {
-							const agentSaved = await read.document(agentMeta.id, "current", BACKGROUND_CONTEXT);
-							const modelRef = (agentSaved?.value as { model?: unknown } | undefined)?.model;
-							if (typeof modelRef === "string" && modelRef) {
-								currentModel = modelRef;
-							} else if (modelRef && typeof modelRef === "object" && !Array.isArray(modelRef)) {
-								const rec = modelRef as { provider?: unknown; modelId?: unknown };
-								if (typeof rec.modelId === "string" && rec.modelId) {
-									currentModel =
-										typeof rec.provider === "string" && rec.provider
-											? `${rec.provider}/${rec.modelId}`
-											: rec.modelId;
-								}
-							}
-						}
-					} catch {
-						// Missing or uninitialized AgentDoc leaves currentModel null.
+			if (!runtime || !target) return;
+			for (const [key, ref] of Object.entries(runtime.resources)) {
+				const profile = target.profiles.get(ref.profile);
+				let currentModel = "";
+				let reason: BlockedBinding["reason"] | undefined;
+				try {
+					const scope = { kind: "conversation" as const, conversationId: conversationId(ref.conversationId) };
+					const readCurrent = async (kind: string) => {
+						const doc = await read.findDocument({ kind, scope }, "current", BACKGROUND_CONTEXT);
+						if (!doc) return;
+						const saved = await read.document(doc.id, "current", BACKGROUND_CONTEXT);
+						if (!saved) throw Error("Missing current document");
+						return saved.value as Record<string, unknown>;
+					};
+					const agent = await readCurrent(AgentDoc.definition.kind);
+					const directory = await readCurrent(ConversationDirectoryDoc.definition.kind);
+					if (!profile || !agent) throw Error("Missing stored binding");
+					const model = agent.model as { provider: string; modelId: string } | null;
+					if (model != null) {
+						if (typeof model.provider !== "string" || typeof model.modelId !== "string")
+							throw Error("Invalid stored model");
+						currentModel = model.provider + "/" + model.modelId;
 					}
-					conversationModels.push({
+					if (!acceptsStoredModel(profile, target.profiles, model)) reason = "model";
+					else {
+						try {
+							conversationDirectory(agent.cwd, directory?.cwd, target.selectionRoots);
+						} catch {
+							reason = "directory";
+						}
+					}
+				} catch {
+					reason = "unverified";
+				}
+				if (reason)
+					blockedConversations.push({
 						key,
 						conversationId: ref.conversationId,
 						profile: ref.profile,
 						currentModel,
+						reason,
 					});
-				}
 			}
+			blockedConversations.sort((a, b) => a.key.localeCompare(b.key));
 		}, BACKGROUND_CONTEXT);
 	} finally {
 		await reader.close(BACKGROUND_CONTEXT);
@@ -3489,7 +3502,7 @@ async function inspectStorageReadOnly(storageDir: string): Promise<{
 	} finally {
 		roDb.close();
 	}
-	return { runtime, pendingTasks, queuedInputs, pendingRecords, conversationModels };
+	return { runtime, pendingTasks, queuedInputs, pendingRecords, blockedConversations };
 }
 
 /** Explicit offline read-only preview and exclusive-writer migration for stored RuntimeDoc approvals. */
@@ -3523,12 +3536,7 @@ export async function migrateRuntimeProfiles(
 
 	const buildPlan = (
 		runtime: RuntimeRecord,
-		conversationModels: readonly {
-			readonly key: string;
-			readonly conversationId: string;
-			readonly profile: string;
-			readonly currentModel: string | null;
-		}[],
+		blockedConversations: readonly BlockedBinding[],
 		counts: { readonly pendingTasks: number; readonly queuedInputs: number; readonly pendingRecords: number },
 	) => {
 		if (runtime.sessionId !== options.expectedSessionId || !Object.hasOwn(runtime.profiles, "default"))
@@ -3572,10 +3580,6 @@ export async function migrateRuntimeProfiles(
 		}
 		if (changes.some((change) => change.kind === "removed" && (change.profile === "default" || change.inUse)))
 			throw new Error("Cannot migrate runtime profiles: existing Conversation references removed profile");
-		const blockedConversations = evaluateConversationModelRebindability(
-			conversationModels,
-			resolved.approvalDescriptor.profiles,
-		);
 		const descriptorChanged =
 			!runtime.approvalDescriptor ||
 			stableDigest(runtime.approvalDescriptor) !== stableDigest(resolved.approvalDescriptor) ||
@@ -3610,9 +3614,9 @@ export async function migrateRuntimeProfiles(
 
 	// Preview path: strictly read-only, zero writer claim, zero SQLite recovery writes.
 	if (options.confirmDigest === undefined) {
-		const inspected = await inspectStorageReadOnly(storageDir);
+		const inspected = await inspectStorageReadOnly(storageDir, resolved);
 		if (!inspected.runtime) throw new Error("Single-Host storage does not support offline profile migration");
-		const plan = buildPlan(inspected.runtime, inspected.conversationModels, inspected);
+		const plan = buildPlan(inspected.runtime, inspected.blockedConversations, inspected);
 		const status: RuntimeProfileMigrationResult["status"] =
 			plan.changes.length === 0 && !plan.descriptorChanged ? "unchanged" : "preview";
 		return Object.freeze({
@@ -3645,14 +3649,14 @@ export async function migrateRuntimeProfiles(
 	let handleClosed = false;
 	try {
 		// Re-inspect read-only under exclusive writer claim before opening writable storage.
-		const preCheck = await inspectStorageReadOnly(storageDir);
+		const preCheck = await inspectStorageReadOnly(storageDir, resolved);
 		if (!preCheck.runtime) throw new Error("Single-Host storage does not support offline profile migration");
-		const prePlan = buildPlan(preCheck.runtime, preCheck.conversationModels, preCheck);
+		const prePlan = buildPlan(preCheck.runtime, preCheck.blockedConversations, preCheck);
 		if (options.confirmDigest !== prePlan.digest)
 			throw new Error("Runtime profile migration digest mismatch; re-preview before confirming");
 		if (prePlan.blockedConversations.length > 0)
 			throw new Error(
-				"Cannot migrate runtime profiles: existing Conversation models have no remaining approved source",
+				"Cannot migrate runtime profiles: existing Conversation has no remaining approved source, working directory or verified binding",
 			);
 		const totalPending =
 			prePlan.counts.pendingTasks + prePlan.counts.queuedInputs + prePlan.counts.pendingRecords;
@@ -6335,12 +6339,7 @@ export class DurableAdapter {
 			BACKGROUND_CONTEXT,
 		);
 		this.#validateReference(ref);
-		if (
-			!profile.models &&
-			(!agent.model ||
-				agent.model.provider !== "pakka-provider-" + hash(profile.endpoint).slice(0, 12) ||
-				![...managed.profiles.values()].some((row) => row.model === agent.model!.modelId))
-		)
+		if (!acceptsStoredModel(profile, managed.profiles, agent.model))
 			throw new Error("Stored model is not approved");
 		const selected = agent.model
 			? profile.models
@@ -6351,7 +6350,7 @@ export class DurableAdapter {
 			...profile,
 			model: selected,
 			thinkingLevel: agent.thinkingLevel,
-			cwd: approvedDirectory(agent.cwd, directory?.cwd === agent.cwd ? undefined : managed.selectionRoots),
+			cwd: conversationDirectory(agent.cwd, directory?.cwd, managed.selectionRoots),
 		};
 	}
 	async #budgetRead<T>(check: () => void, read: () => Promise<T>): Promise<T> {

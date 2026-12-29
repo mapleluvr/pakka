@@ -31,8 +31,9 @@ test("independent host HTTP admits once, preserves queryable receipts and denies
 			releases: ["approved-release"],
 			status: async () => ({ state: "stopped" }),
 			reconcile: async () => (observedComplete ? "completed" : undefined),
-			execute: async (action) => {
+			execute: async (action, id) => {
 				effects.push(action.op);
+				if (id === "needs-local-check") return "not-activated" as const;
 				await new Promise<void>((resolve) => {
 					finish = resolve;
 				});
@@ -95,6 +96,20 @@ test("independent host HTTP admits once, preserves queryable receipts and denies
 			"completed",
 		);
 		assert.deepEqual(effects, ["update"], "reconciliation must never execute another effect");
+		const denied = { ...original, requestId: "needs-local-check" };
+		assert.equal((await request(b, denied)).status, 202);
+		await new Promise((resolve) => setImmediate(resolve));
+		for (const body of [{ op: "lookup", targetId: "target", requestId: denied.requestId }, denied]) {
+			const result = await (await request(b, body)).json();
+			assert.equal(result.phase, "not-activated");
+			assert.match(result.next, /目标机/);
+		}
+		assert.deepEqual(effects, ["update", "update"]);
+		assert.equal(
+			(await request(b, { op: "start", targetId: "target", requestId: "resume-original" })).status,
+			202,
+		);
+		finish();
 		assert.equal((await request(b, { op: "stop", targetId: "target", requestId: "operation" })).status, 409);
 		assert.equal(
 			(
