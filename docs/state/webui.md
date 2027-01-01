@@ -1,5 +1,7 @@
 # WebUI 服务与扩展
 
+支持[主生成重试](../reference/GENERATION-RETRY.md)的节点单独发布 `generation-retry.read`，授权用户可按原条目读回次数和资格，跨页按原操作核对。重连或倒计时到期只触发读取。旧端保留原生记录和输入。
+
 ## 前端宿主、接入与交付
 
 pakka-webui 是独立维护、构建和发布的前端。前端宿主拥有共享 React 19 / TypeScript/TSX / Astryx 环境、通用容器、导航、组件和插件实例；Pakka 接入层负责认证接线、公开客户端、资源解析、发现与受控调用。执行、权限、持久化、Backend 服务和 Node 产品启动由 Pakka 管理。
@@ -31,6 +33,8 @@ RSI、MAS、Memo 的可视化、业务控制及管线由各自插件按[开发�
 `GET /pakka-webui/modpack` 中可读取的 WebUI 资产提供 `url`、`sha256` 和字节数。带正确 `?sha256=<digest>` 的 URL 允许私有不可变缓存。相同版本的无摘要 URL 使用强 ETag 并要求重新验证。服务只返回当前已发布快照的字节。
 
 ## 人类身份与资源
+
+实时流的每个目标绑定当前登录的撤销通知与连接寿命。登录截止和主动撤权在空闲时仍终止观察，载荷交付前逐次核验。一个目标失效可结束整条多目标流；独立流按自身登录和目标判断。管理员变更人员授权时，原有登录按既定策略失效。观察不延长通用短期授权、邀请、材料或插件调用的时限。
 
 pakka-webui 的人类身份与权限由服务端绑定，浏览器请求按该绑定解释。邀请消费、登录 session/role、资源 scope 与当前 driver 分别约束读取和相应效果；整组 Agent profile ceiling 约束工具/指令预设。单独选择模型共用 Conversation 配置权限，完整模型目录来自可信宿主注入的 Pi Models；原生 provider/modelId、真实能力和可用认证状态不以 Agent profile 数量或伪造的统一元数据代替。
 
@@ -133,6 +137,10 @@ Agent 贡献由可信启动明确批准 profiles，以 pi-durable 的公开 Regi
 | browser-safe 协议与独立的 WebUI 桥接                                                 | [应用 API](../guides/MAS-APPLICATION-API.md)、[桥接场景](../../openspec/changes/pakka-webui/specs/authenticated-mas-apps/spec.md) |
 
 ## Conversation 历史阅读
+
+实时观察只确认当前有界末段。客户端按自己的阅读预算保留已交付范围，不能用末段变化证明更早记录已删除或两段相邻。观察服务在本连接积压时合并通知，保留当前授权、版本与传输基线校验；恢复后允许用已授权的原档案坐标继续阅读。详见[实时观察与存档](../reference/CONVERSATION-READING.md#实时观察与存档)。
+
+节点单独发布[当前助手正文](../reference/ASSISTANT-TEXT.md)的可选读取能力，每次按当前主体和原 Conversation 核权。运行中的来源只用于观察与核对提交位置。重新接入先核服务、人员和目标。旧版本仍可读原有快照和档案。
 
 [历史检索与定位](../reference/CONVERSATION-READING.md)按原节点、登录和目标核权，分别发现搜索与邻近窗口能力，按命中跳到原条目或取原文。搜索范围只含可见的已提交字段，缺口、过期、版本变化与权限拒绝分别表示。受权范围内始终保留独立可用的原页与原文能力，单节点状态不推断其他节点。切主体或撤权后不再披露原受限内容。
 

@@ -54,12 +54,17 @@ const kinds: { readonly [K in keyof WebUiResults]: WebUiResults[K]["kind"] } = {
 	"session-budget.write": "session-budget-receipt",
 	"session-budget.lookup": "session-budget-operation",
 	capabilities: "capabilities",
+	"generation-retry.settings": "generation-retry-settings",
+	"generation-retry.read": "generation-retry",
+	"generation-retry.write": "generation-retry-receipt",
+	"generation-retry.lookup": "generation-retry-receipt",
 	"primary-work.read": "primary-work",
 	"input.lookup": "input-operation",
 	"input.history": "input-history",
 	"resource.resolve": "resource",
 	"resource.history": "resource-history",
 	"resource.window": "resource-window",
+	"resource.assistant-text": "resource-assistant-text",
 	"resource.search": "resource-search",
 	"resource.content": "resource-content",
 	"model-connections.read": "model-configuration",
@@ -75,8 +80,31 @@ const kinds: { readonly [K in keyof WebUiResults]: WebUiResults[K]["kind"] } = {
 	"model-defaults.write": "model-defaults-receipt",
 	"model-defaults.lookup": "model-defaults-operation",
 };
+function sameData(a: unknown, b: unknown): boolean {
+	if (a === b) return true;
+	return (
+		isRecord(a) &&
+		isRecord(b) &&
+		Object.keys(a).length === Object.keys(b).length &&
+		Object.keys(a).every((k) => Object.hasOwn(b, k) && sameData(a[k], b[k]))
+	);
+}
 function correlate(command: WebUiCommand, result: WebUiResult, personId: string | null): boolean {
 	if (kinds[command.op] !== result.kind) return false;
+	if (command.op === "generation-retry.settings" && result.kind === "generation-retry-settings")
+		return sameData(command.scope, result.scope);
+	if (command.op === "generation-retry.write" || command.op === "generation-retry.lookup")
+		return result.kind === "generation-retry-receipt" && sameData(command.change, result.change);
+	if (command.op === "generation-retry.read" && result.kind === "generation-retry") {
+		const ids = new Set(command.entryIds);
+		return (
+			sameData(command.target, result.target) &&
+			result.items.every(
+				(row) =>
+					ids.has(row.inputEntryId) || row.attempts.some((a) => a.entryId !== null && ids.has(a.entryId)),
+			)
+		);
+	}
 	if (command.op === "notebook.list")
 		return (
 			result.kind === "notebook-page" &&
@@ -287,6 +315,20 @@ function correlate(command: WebUiCommand, result: WebUiResult, personId: string 
 			result.resolution.reference.sessionId === command.reference.sessionId &&
 			result.resolution.reference.conversationId === command.reference.conversationId
 		);
+	if (command.op === "resource.assistant-text" && result.kind === "resource-assistant-text") {
+		if (
+			result.reference.sessionId !== command.reference.sessionId ||
+			result.reference.conversationId !== command.reference.conversationId
+		)
+			return false;
+		if (result.status === "absent") return true;
+		if (result.status === "stored") return result.sourceId === command.sourceId;
+		return (
+			(!command.sourceId || command.sourceId === result.sourceId) &&
+			(command.partIndex === undefined || command.partIndex === result.partIndex) &&
+			result.offset === (command.offset ?? 0)
+		);
+	}
 	if (command.op === "resource.search" && result.kind === "resource-search")
 		return (
 			result.reference.sessionId === command.reference.sessionId &&
@@ -517,7 +559,9 @@ export function createWebUiServiceClient(
 			if ("error" in decoded)
 				throw new PocketRemoteError(decoded.error.code, decoded.error.outcome, requestId);
 			if (
+				encoded.command.op.startsWith("generation-retry.") ||
 				encoded.command.op === "primary-work.read" ||
+				encoded.command.op === "resource.assistant-text" ||
 				encoded.command.op === "resource.search" ||
 				encoded.command.op === "resource.window"
 			)

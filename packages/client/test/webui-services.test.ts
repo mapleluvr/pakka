@@ -7,6 +7,140 @@ import { createWebUiServiceClient } from "../src/webui.ts";
 import { PocketRemoteError } from "../src/pocket.ts";
 import { WEBUI_SERVICE_API, decodeWebUiRequest } from "@pakka/protocol/webui";
 
+test("Generation retry service binds settings, old actions and history to their exact scope", async () => {
+	const target = {
+		key: "reader",
+		sessionId: "s",
+		conversationId: "1",
+		incarnation: "first",
+		profile: "default",
+	};
+	const change = {
+		kind: "action" as const,
+		target,
+		action: "now" as const,
+		requestId: "request",
+		revision: "old",
+		workId: "original",
+		generationId: "g1",
+	};
+	const receipt = { kind: "generation-retry-receipt", status: "accepted", change };
+	let response: unknown = receipt,
+		calls = 0;
+	const client = createWebUiServiceClient({
+		endpoint: "http://127.0.0.1/pakka-webui/services",
+		personId: () => "person",
+		serverId: () => "server",
+		fetch: async (_url, init) => {
+			calls++;
+			const { requestId } = decodeWebUiRequest(JSON.parse(String(init?.body)));
+			return Response.json({ api: WEBUI_SERVICE_API, serverId: "server", requestId, result: response });
+		},
+	});
+	assert.deepEqual(await client.request({ op: "generation-retry.write", change }), receipt);
+	for (const diff of [
+		{ action: "stop" },
+		{ revision: "other" },
+		{ requestId: "other" },
+		{ target: { ...target, sessionId: "other" } },
+	]) {
+		response = { ...receipt, change: { ...change, ...diff } };
+		await assert.rejects(client.request({ op: "generation-retry.lookup", change }));
+	}
+	const scope = { kind: "personal" as const },
+		policy = { mode: "fixed" as const, exponentialAttempts: 3, fixedAttempts: 20, fixedSeconds: 5 };
+	const settings = {
+		kind: "generation-retry-settings",
+		scope,
+		policy,
+		source: "personal",
+		revision: "r1",
+		maxAttempts: 20,
+		maxFixedSeconds: 600,
+		writable: true,
+	};
+	response = settings;
+	assert.deepEqual(await client.request({ op: "generation-retry.settings", scope }), settings);
+	await assert.rejects(
+		client.request({ op: "generation-retry.settings", scope: { kind: "conversation", target } }),
+	);
+	const before = calls;
+	for (const bad of [
+		{ fixedSeconds: 0 },
+		{ exponentialAttempts: -1 },
+		{ fixedAttempts: 21 },
+		{ fixedSeconds: 601 },
+		{ implicit: true },
+	])
+		await assert.rejects(
+			client.request({
+				op: "generation-retry.write",
+				change: { kind: "policy", requestId: "save", revision: "r1", scope, policy: { ...policy, ...bad } },
+			}),
+		);
+	assert.equal(calls, before);
+	const query = { op: "generation-retry.read" as const, target, entryIds: ["4"] };
+	const attempt = { attemptId: "retry", trigger: "manual", entryId: "4", state: "done", reason: null };
+	const item = {
+		workId: "w1",
+		generationId: "g1",
+		inputEntryId: "1",
+		receiptId: null,
+		state: "done",
+		reason: null,
+		retries: 1,
+		automatic: 0,
+		limit: 0,
+		dueAt: null,
+		actions: [],
+		revision: "t",
+		truncated: false,
+		attempts: [
+			{
+				...attempt,
+				entryId: "3",
+				attemptId: "first",
+				state: "failed",
+				reason: "overload",
+				trigger: "initial",
+			},
+			attempt,
+		],
+	};
+	const page = { kind: "generation-retry", now: 0, current: null, items: [item], target, truncated: false };
+	const paused = {
+		...item,
+		state: "waiting",
+		limit: 1,
+		reason: "rate-limit",
+		manualAt: 50,
+		dueAt: 100,
+		actions: ["stop"],
+		attempts: [{ ...attempt, reason: "rate-limit", trigger: "initial", state: "failed" }],
+		retries: 0,
+	};
+	response = { ...page, current: paused };
+	assert.deepEqual(await client.request(query), response);
+	for (const wrong of [{ manualAt: -1 }, { manualAt: 104 }, { actions: ["now"] }]) {
+		response = { ...page, current: { ...paused, ...wrong } };
+		await assert.rejects(client.request(query));
+	}
+	response = page;
+	assert.deepEqual(await client.request(query), page);
+	for (const wrong of [
+		{ retries: 0 },
+		{ attempts: [attempt, attempt] },
+		{ actions: ["now"] },
+		{ secret: true },
+		{ automatic: 2 },
+	]) {
+		response = { ...page, items: [{ ...item, ...wrong }] };
+		await assert.rejects(client.request(query));
+	}
+	response = page;
+	await assert.rejects(client.request({ ...query, entryIds: ["8"] }));
+});
+
 test("Work inspection: check the original person, receipt, target, pinned work and exact page", async () => {
 	const target = {
 		key: "work",

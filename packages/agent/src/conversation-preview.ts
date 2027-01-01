@@ -33,6 +33,30 @@ const object = (value: unknown): value is JsonObject =>
 	value !== null && typeof value === "object" && !Array.isArray(value);
 const text = (value: unknown): value is string => typeof value === "string";
 
+type SavedRows = Pick<ConversationSnapshot, "entries" | "entriesTruncated" | "olderBeforeId">;
+
+/** One bounded, actor-neutral projection per managed archive. The byte cost of
+ * the changing live envelope may shrink or widen the visible suffix. Reuse is
+ * exact only between the cost of this page and that of its next omitted row. */
+export class SavedPreview {
+	#epoch = 0;
+	#slot?: { key: string; rows: SavedRows; min: number; next: number };
+	get epoch() {
+		return this.#epoch;
+	}
+	invalidate() {
+		this.#epoch++;
+		this.#slot = undefined;
+	}
+	remember(epoch: number, key: string, rows: SavedRows, min: number, next: number) {
+		if (epoch === this.#epoch) this.#slot = { key, rows, min, next };
+	}
+	get(key: string, budget: number) {
+		const s = this.#slot;
+		return s && key === s.key && budget >= s.min && budget < s.next ? s.rows : undefined;
+	}
+}
+
 type Entry = ConversationSnapshot["entries"][number];
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 const clipped = "[Truncated preview]";

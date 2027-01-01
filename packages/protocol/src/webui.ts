@@ -37,6 +37,14 @@ export {
 } from "./webui-primary-work.ts";
 export type * from "./webui-primary-work.ts";
 import {
+	checkGenerationRetryCommand,
+	checkGenerationRetryResult,
+	type GenerationRetryCommand,
+	type GenerationRetryResults,
+} from "./webui-generation-retry.ts";
+export { checkGenerationRetryChange } from "./webui-generation-retry.ts";
+export type * from "./webui-generation-retry.ts";
+import {
 	decodeProfileChange,
 	decodePresetChange,
 	checkPresetCatalog,
@@ -388,7 +396,36 @@ import {
 	type NotebookCommand,
 	type NotebookResults,
 } from "./webui-notebook.ts";
+export type AssistantTextResult = {
+	readonly kind: "resource-assistant-text";
+	readonly reference: ConversationReference;
+} & (
+	| { readonly status: "absent" }
+	| {
+			readonly status: "stored";
+			readonly sourceId: string;
+			readonly entryId: string;
+			readonly messageIndex: 0;
+	  }
+	| {
+			readonly status: "live";
+			readonly sourceId: string;
+			readonly partIndex: number;
+			readonly offset: number;
+			readonly text: string;
+			readonly nextOffset: number;
+			readonly more: boolean;
+			readonly nextPartIndex?: number;
+	  }
+);
 export type WebUiCommand =
+	| {
+			readonly op: "resource.assistant-text";
+			readonly reference: ConversationReference;
+			readonly sourceId?: string;
+			readonly partIndex?: number;
+			readonly offset?: number;
+	  }
 	| {
 			readonly op: "resource.search";
 			readonly reference: ConversationReference;
@@ -436,6 +473,7 @@ export type WebUiCommand =
 			readonly original: SessionBudgetChange;
 	  }
 	| { readonly op: "capabilities" }
+	| GenerationRetryCommand
 	| PrimaryWorkRead
 	| { readonly op: "input.lookup"; readonly original: OriginalConversationInput }
 	| { readonly op: "input.history"; readonly target: AgentRef; readonly cursor?: string }
@@ -463,8 +501,9 @@ export type WebUiCommand =
 	| { readonly op: "model-defaults.read" }
 	| { readonly op: "model-defaults.write"; readonly change: ModelDefaultsChange }
 	| { readonly op: "model-defaults.lookup"; readonly original: ModelDefaultsChange };
-export interface WebUiResults extends NotebookResults {
+export interface WebUiResults extends NotebookResults, GenerationRetryResults {
 	"resource.window": HistoryWindowResult;
+	"resource.assistant-text": AssistantTextResult;
 	"resource.search": HistorySearchResult;
 	"notification.lookup": NotificationOperation;
 	"collaboration.read": { readonly kind: "collaboration"; readonly view: CollaborationView };
@@ -1018,6 +1057,12 @@ export function decodeWebUiCommand(command: unknown): WebUiCommand {
 			if (!identity(command.sessionId)) throw new Error("Invalid budget Session identity");
 			decodeSessionBudgetChange(command.op === "session-budget.write" ? command.change : command.original);
 			break;
+		case "generation-retry.settings":
+		case "generation-retry.read":
+		case "generation-retry.write":
+		case "generation-retry.lookup":
+			checkGenerationRetryCommand(command);
+			break;
 		case "primary-work.read":
 			checkPrimaryWorkRead(command);
 			break;
@@ -1045,6 +1090,16 @@ export function decodeWebUiCommand(command: unknown): WebUiCommand {
 		case "resource.resolve":
 			shape(command, ["op", "reference"]);
 			decodeConversationReference(command.reference);
+			break;
+		case "resource.assistant-text":
+			shape(command, ["op", "reference"], ["sourceId", "partIndex", "offset"]);
+			decodeConversationReference(command.reference);
+			if (
+				(command.sourceId !== undefined && !text(command.sourceId, 128)) ||
+				(command.partIndex !== undefined && (!count(command.partIndex, 255) || !command.sourceId)) ||
+				(command.offset !== undefined && (!count(command.offset, 1048576) || command.partIndex === undefined))
+			)
+				throw new Error("Invalid assistant range");
 			break;
 		case "resource.search":
 			shape(command, ["op", "reference", "query"], ["limit", "cursor"]);
@@ -1319,6 +1374,11 @@ export function decodeWebUiResult(value: unknown): WebUiResult {
 			if (value.kind === "session-budget-receipt" || value.receipt !== null)
 				decodeSessionBudgetReceipt(value.receipt);
 			break;
+		case "generation-retry-settings":
+		case "generation-retry":
+		case "generation-retry-receipt":
+			checkGenerationRetryResult(value);
+			break;
 		case "primary-work":
 			checkPrimaryWorkResult(value);
 			break;
@@ -1395,6 +1455,41 @@ export function decodeWebUiResult(value: unknown): WebUiResult {
 				)
 					throw new Error("Invalid unavailable resource");
 			}
+			break;
+		}
+		case "resource-assistant-text": {
+			const common = ["kind", "reference", "status"];
+			decodeConversationReference(value.reference);
+			if (value.status === "absent") {
+				shape(value, common);
+				break;
+			}
+			if (!text(value.sourceId, 128)) throw new Error("Missing text source");
+			if (value.status === "stored") {
+				shape(value, [...common, "sourceId", "entryId", "messageIndex"]);
+				if (!historyId(value.entryId) || value.messageIndex !== 0) throw new Error("Invalid text entry");
+				break;
+			}
+			shape(
+				value,
+				[...common, "sourceId", "partIndex", "text", "offset", "nextOffset", "more"],
+				["nextPartIndex"],
+			);
+			if (
+				value.status !== "live" ||
+				!count(value.partIndex, 255) ||
+				typeof value.text !== "string" ||
+				value.text.length > 16384 ||
+				/[\uD800-\uDFFF]/u.test(value.text) ||
+				!count(value.offset, 1048576) ||
+				!count(value.nextOffset, 1048576) ||
+				value.nextOffset !== value.offset + value.text.length ||
+				typeof value.more !== "boolean" ||
+				(value.more && !value.text.length) ||
+				(value.nextPartIndex !== undefined &&
+					(!count(value.nextPartIndex, 255) || value.nextPartIndex <= value.partIndex))
+			)
+				throw new Error("Invalid assistant text");
 			break;
 		}
 		case "resource-search": {

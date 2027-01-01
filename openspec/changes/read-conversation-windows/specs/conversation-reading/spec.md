@@ -1,5 +1,17 @@
 ## ADDED Requirements
 
+### Requirement: Independent observation and reading windows
+
+A managed host SHALL deliver authorized bounded previews independently of a consumer's retention and rendering schedules. Progress coalescing SHALL preserve the observation base and allow reconstruction of the current committed state.
+
+#### Scenario: Live progress changes the available byte budget
+- **WHEN** an authorized reader follows a busy conversation
+- **THEN** a reusable saved projection fits the same ordered suffix under the new budget; a changed archive or a budget crossing a row boundary requires a fresh projection
+
+#### Scenario: A subscriber falls behind
+- **WHEN** new hints arrive during an expensive preview publication
+- **THEN** that connection may coalesce notifications, rechecks authority before disclosure and retains any concurrent resynchronization request
+
 ### Requirement: Read committed history by anchor
 
 The service SHALL return bounded authorized windows around a known committed entry and on either side of it, with original message time where available.

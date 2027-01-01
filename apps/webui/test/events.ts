@@ -1,9 +1,10 @@
 import { strict as assert } from "node:assert";
 import { decodePocketEvent } from "@pakka/protocol/pocket";
 
-export async function stream(origin: string, id: string, cookie: string, cursor?: string) {
+export async function stream(origin: string, id: string | URLSearchParams, cookie: string, cursor?: string) {
 	const abort = new AbortController();
-	const response = await fetch(origin + "/pocket/events?conversationId=" + encodeURIComponent(id), {
+	const query = typeof id === "string" ? new URLSearchParams({ conversationId: id }) : id;
+	const response = await fetch(origin + "/pocket/events?" + query, {
 		headers: { Cookie: cookie, ...(cursor ? { "Last-Event-ID": cursor } : {}) },
 		signal: abort.signal,
 	});

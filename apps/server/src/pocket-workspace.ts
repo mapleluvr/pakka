@@ -273,6 +273,8 @@ export interface PocketWorkspaceOptions {
 	readonly runtime: Runtime;
 	readonly people: PocketPeople;
 	readonly catalog: CatalogOptions;
+	/** Shared controller owns personal defaults for all of this host's Sessions. */
+	readonly retryDefaults?: Pick<Runtime["generationRetry"], "settings">;
 	/** Host-owned selection only; the browser never supplies this ceiling. */
 	readonly profileCeiling: (person: PocketPerson) => readonly string[];
 	/** Optional shared host selection policy for collaboration across multiple Sessions. */
@@ -364,6 +366,7 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 			throw new Error("Scheduled collaboration authority is not configured");
 		options.beforeScheduledInput?.(actorId, ref);
 	};
+	runtime.generationRetry.attach(checkScheduledInput);
 	return Object.freeze({
 		registerResources(source: PocketConversationSource) {
 			if (sources.has(source)) throw Error("Conversation source already registered");
@@ -621,10 +624,17 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 							? await profileDirectory(saved.profile)
 							: await resolveDirectory(selectedCwd, roots());
 					authorize();
+					const retries = await (options.retryDefaults ?? runtime.generationRetry).settings(
+						personId,
+						null,
+						authorize,
+					);
+					authorize();
 					const rows = await catalog.enroll(
 						[
 							{
 								key: id,
+								...(retries.source === "personal" ? { initialRetryPolicy: retries.policy } : {}),
 								profile: saved.profile,
 								lifetime: "persistent",
 								data: {

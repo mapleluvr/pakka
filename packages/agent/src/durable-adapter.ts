@@ -98,6 +98,7 @@ import type { HistoricalPlan, HistoricalWork, HistoricalWorkOptions } from "./hi
 import type { JournalStorage, JournalMutation } from "./native-journal.ts";
 import { sourceWorkPlan, type StoredSourceWork, type SourceWorkMutation } from "./source-work.ts";
 import { planHistoryScan } from "./history-scan.ts";
+import { AssistantTextFeed } from "./assistant-text.ts";
 import { readTranscriptPage } from "./transcript-reader.ts";
 import { indexEntryJson, PreviewCapacityError } from "./entry-preview.ts";
 import {
@@ -106,6 +107,7 @@ import {
 	previewLiveArguments,
 	fitLivePreview,
 	minimalEntryPreview,
+	SavedPreview,
 	type IndexedConversationEntry,
 } from "./conversation-preview.ts";
 import { legacyModels, primaryModels, modelReference, modelKey, modelDTO } from "./model-access.ts";
@@ -138,6 +140,21 @@ import { capacity, measure, limitReason, type RequestScope } from "./primary-cap
 import type { RequestEncoding, ProjectedRequest } from "./strategy-control.ts";
 import { primaryHistory, primaryHolds, unresolved, type WorkRecord, type Mutable } from "./primary-work.ts";
 import { emptyPrimaryError, rejection } from "./primary-stream.ts";
+import {
+	classifyRetry,
+	retryDefault,
+	validPolicy,
+	settleChain,
+	retriesAllowed,
+	unresolvedForDispatch,
+	type RetryChain,
+	type RetryStep,
+	type RetryTarget,
+	type RetryPort,
+	type RetryPolicy,
+	type RetryCheck,
+	type RetryCommand,
+} from "./generation-retry.ts";
 import type {
 	HostOptions,
 	WriterRecoveryOptions,
@@ -197,6 +214,8 @@ import type {
 	ConversationSnapshot,
 	ConversationReadOptions,
 	ConversationPreviewOptions,
+	AssistantTextRequest,
+	AssistantTextResult,
 	TranscriptRequest,
 	TranscriptResult,
 	ConversationContentReference,
@@ -743,6 +762,15 @@ function usageDTO(usage?: Usage): UsageDTO {
 }
 
 // Both offline and live readers scan newest first. Reserve the cursor before admitting any row.
+function rowBudget(envelope: object, maxBytes: number) {
+	return (
+		maxBytes -
+		Buffer.byteLength(
+			JSON.stringify({ ...envelope, entries: [], entriesTruncated: false, olderBeforeId: "9".repeat(20) }),
+		)
+	);
+}
+
 async function previewRows(
 	headers: { readonly items: readonly EntryHeader[]; readonly next?: unknown },
 	conversationId: string,
@@ -750,13 +778,12 @@ async function previewRows(
 	maxBytes: number,
 	authorize: () => void,
 	load: (header: EntryHeader) => Promise<ConversationSnapshot["entries"][number]>,
+	measured?: (min: number, next: number) => void,
 ) {
 	const entries: ConversationSnapshot["entries"][number][] = [];
-	let remaining =
-		maxBytes -
-		Buffer.byteLength(
-			JSON.stringify({ ...envelope, entries, entriesTruncated: false, olderBeforeId: "9".repeat(20) }),
-		);
+	const budget = rowBudget(envelope, maxBytes);
+	let remaining = budget,
+		next = Infinity;
 	for (const header of headers.items) {
 		let entry: ConversationSnapshot["entries"][number];
 		try {
@@ -772,12 +799,17 @@ async function previewRows(
 			entry.messages.length > 256 ||
 			entry.messages.some((m) => Array.isArray(m.content) && m.content.length > 256)
 		) {
-			if (!entries.length) entries.push(minimalEntryPreview(entry, remaining));
+			if (!entries.length) {
+				// A minimal preview depends on the exact remaining bytes.
+				entries.push(minimalEntryPreview(entry, remaining));
+				measured = undefined;
+			} else next = budget - remaining + size;
 			break;
 		}
 		entries.push(entry);
 		remaining -= size;
 	}
+	measured?.(budget - remaining, next);
 	const older = headers.next !== undefined || entries.length < headers.items.length;
 	const first = entries.at(-1);
 	return {
@@ -2976,6 +3008,8 @@ async function recordBudgetChange(
 	return receipt;
 }
 interface ManagedState {
+	retryAuthority?: RetryCheck;
+	retryWake?: (id: ConversationId, delay?: number) => void;
 	profiles: Map<string, HostOptions>;
 	profileHashes: Record<string, string>;
 	cwdRoots: readonly string[];
@@ -3045,6 +3079,11 @@ export interface ManagedAdapterPort extends PrimaryWorkPort {
 	observationRevision(ref: ConversationRef, check: () => void): number;
 	prepareHistory(ref: ConversationRef, check: () => void): Promise<void>;
 	prepareExecution(ref: ConversationRef, check: () => void): Promise<void>;
+	readAssistantText(
+		ref: ConversationRef,
+		check: () => void,
+		request: AssistantTextRequest,
+	): AssistantTextResult;
 	readTranscript(
 		ref: ConversationRef,
 		check: () => void,
@@ -3865,7 +3904,13 @@ async function claimWriter(storageDir: string, offline = false) {
 	return Object.assign(release, {
 		verify() {
 			const stat = lstatSync(path);
-			if (released || held() || !stat.isFile() || stat.nlink !== 1 || readFileSync(path, "utf8") !== published)
+			if (
+				released ||
+				held() ||
+				!stat.isFile() ||
+				stat.nlink !== 1 ||
+				readFileSync(path, "utf8") !== published
+			)
 				throw Error("Managed writer ownership changed");
 		},
 	});
@@ -4418,6 +4463,57 @@ const PrimaryIndexDoc = defineDocFamily<{ workId: string; first: string }, null>
 	family: true,
 	initial: () => ({ workId: "", first: "" }),
 });
+const RetryPolicyDoc = defineDocFamily<
+	{ policy: JsonRepresentation<RetryPolicy> | null; revision: string; personal: boolean },
+	null
+>({
+	kind: "pakka.retry-policy",
+	version: 1,
+	checkpointWhen: () => true,
+	scope: "session",
+	family: true,
+	initial: () => ({ policy: null, revision: "default", personal: false }),
+});
+const RetryDecisionDoc = defineDocFamily<{ fingerprint: string; accepted: boolean }, null>({
+	kind: "pakka.retry-decision",
+	version: 1,
+	checkpointWhen: () => true,
+	scope: "session",
+	family: true,
+	initial: () => ({ fingerprint: "", accepted: false }),
+});
+const retrySettingsKey = (person: string, target: ConversationRef | null) =>
+	hash(
+		target
+			? ["conversation", target.sessionId, target.key, target.conversationId, target.incarnation]
+			: ["person", person],
+	);
+const retryRouteKey = (
+	source: { route: string; generation?: unknown; policy: unknown },
+	ref: ConversationRef,
+) => hash([source.route, source.generation ?? null, source.policy, ref.profile]);
+const retryIndexKey = (id: ConversationId, kind: "task" | "entry", key: string) =>
+	hash([String(id), "retry", kind, key]);
+async function storedStep(tx: Tx, id: ConversationId, step: RetryStep) {
+	const page = await tx.scanEntries(
+		{ conversationId: id, minEntryId: Number(step.anchor) as EntryId, order: "ascending" },
+		2,
+	);
+	const [anchor, e] = page.items;
+	if (
+		!anchor ||
+		String(anchor.id) !== step.anchor ||
+		!e ||
+		e.kind !== AssistantEntry.kind ||
+		String(e.byTaskId) !== step.taskId ||
+		e.conversationId !== id ||
+		e.model?.length !== 1 ||
+		e.model[0]?.role !== "assistant"
+	)
+		return null;
+	return { entryId: String(e.id), message: e.model[0] };
+}
+
 function primaryKey(id: ConversationId, kind: "latest" | "receipt" | "continuation", value = "") {
 	return hash([String(id), kind, value]);
 }
@@ -4433,8 +4529,11 @@ async function registerPrimary(
 	sub: SubmissionId,
 	receiptId: string,
 	first: EntryId,
+	recipient?: { principal: string; target: ConversationRef },
 ) {
 	const workId = randomUUID();
+	if (recipient)
+		(await tx.doc(PrimaryIndexDoc, retryIndexKey(id, "entry", String(first)), null)).workId = workId;
 	const head = await tx.doc(PrimaryIndexDoc, primaryKey(id, "latest"), null);
 	head.workId = workId;
 	head.first ||= String(first);
@@ -4442,6 +4541,7 @@ async function registerPrimary(
 	const doc = await tx.doc(PrimaryWorkDoc, workId, null);
 	doc.value = {
 		workId,
+		...(recipient ? { retry: { ...recipient, chains: [] } } : {}),
 		first: String(first),
 		leaf: String(first),
 		runInputs: [String(sub)],
@@ -4554,6 +4654,7 @@ interface PrimaryDispatch {
 		statuses: readonly number[],
 		partial: boolean,
 		setup: boolean,
+		retryAfter?: string,
 	) => Promise<boolean>;
 	check: () => void;
 	verify: (body: unknown) => void;
@@ -4576,6 +4677,7 @@ function primaryModelsGuard(base: Models): Models {
 				const run = async () => {
 					for (let step = 0; step < 2; step++) {
 						const statuses: number[] = [];
+						let retryAfter: string | undefined;
 						let partial = false;
 						// Pi Models runs transformHeaders after resolving auth and before entering
 						// the provider. Track that boundary separately on the adjusted attempt.
@@ -4597,6 +4699,7 @@ function primaryModelsGuard(base: Models): Models {
 							},
 							onResponse: async (response, actual) => {
 								statuses.push(response.status);
+								retryAfter = response.headers?.["retry-after"];
 								await options?.onResponse?.(response, actual);
 							},
 						});
@@ -4607,7 +4710,7 @@ function primaryModelsGuard(base: Models): Models {
 							output.push(event);
 						}
 						const message = await inner.result();
-						if ((await gate.settle(message, statuses, partial, setup)) && step === 0) continue;
+						if ((await gate.settle(message, statuses, partial, setup, retryAfter)) && step === 0) continue;
 						if (message.stopReason === "error" || message.stopReason === "aborted")
 							output.push({ type: "error", reason: message.stopReason, error: message });
 						else
@@ -4762,7 +4865,8 @@ export class DurableAdapter {
 				retryOf: null,
 			};
 			const previous = work.attempts.at(-1);
-			const retryUnsafe = work.attempts.some(unresolved);
+			const prior = storedJson<WorkRecord>(work);
+			const retryUnsafe = prior.attempts.some((a) => unresolvedForDispatch(prior, a));
 			work.attempts.push(attempt);
 			return {
 				attempt,
@@ -4969,7 +5073,7 @@ export class DurableAdapter {
 				if (
 					!record ||
 					record.attempts.at(-1)?.attemptId !== attempt.attemptId ||
-					record.attempts.slice(0, -1).some(unresolved)
+					record.attempts.slice(0, -1).some((a) => unresolvedForDispatch(storedJson<WorkRecord>(record), a))
 				)
 					throw new MutationDenied("No retry authority");
 				const live = await tx.doc(LiveDoc, this.#conversation.id);
@@ -5031,6 +5135,58 @@ export class DurableAdapter {
 						await this.#recordPrimary(workId, attempt);
 						if ((adjustment || continuation) && !(await this.#persist(queueClear)))
 							throw Error("Dispatch boundary moved");
+						// The public provider has passed its single-payload checks. Count a
+						// replacement only after this transaction, never on the timer or claim.
+						await this.#persist(async (tx) => {
+							const r = (await tx.doc(PrimaryWorkDoc, workId, null)).value;
+							if (!r?.retry || !r.leaf) return;
+							if (r.attempts.at(-1)?.attemptId !== attempt.attemptId)
+								throw new MutationDenied("Stale generation");
+							const retry = r.retry;
+							const id = this.#conversation.id;
+							const key = retrySettingsKey("", retry.target);
+							const config = (await tx.doc(RetryPolicyDoc, key, null)).policy;
+							const pending = retry.chains.at(-1)?.pending;
+							const replacement =
+								!!pending && pending.id === attempt.continuationId && opened.firstContinuation;
+							if (!replacement && !adjustment) {
+								retry.chains.push({
+									generationId: attempt.attemptId,
+									policy: storedJson(config ?? retryDefault),
+									route: retryRouteKey(route, retry.target),
+									steps: [],
+									due: null,
+									stopped: false,
+								});
+							}
+							const chain = retry.chains.at(-1)!;
+							if (adjustment) {
+								const prev = chain.steps.at(-1);
+								if (!prev) throw new MutationDenied("Missing previous generation");
+								prev.attemptId = attempt.attemptId;
+								prev.state = "started";
+								prev.reason = "unknown";
+								prev.manual = false;
+								prev.automatic = false;
+								chain.due = null;
+							} else {
+								chain.steps.push({
+									attemptId: attempt.attemptId,
+									taskId: String(taskId),
+									anchor: r.leaf,
+									trigger: replacement ? pending!.trigger : "initial",
+									state: "started",
+									reason: "unknown",
+									automatic: false,
+									manual: false,
+									notBefore: null,
+								});
+								delete chain.pending;
+							}
+							(await tx.doc(PrimaryIndexDoc, retryIndexKey(id, "task", String(taskId)), null)).workId =
+								workId;
+							checkAuthority(guard);
+						});
 						guard();
 						collected = body;
 						actualDigest = hash(JSON.parse(JSON.stringify(body)));
@@ -5041,7 +5197,7 @@ export class DurableAdapter {
 						return undefined;
 					}
 				},
-				settle: async (message, statuses, partial, setup) => {
+				settle: async (message, statuses, partial, setup, retryAfter) => {
 					if (denied) return false;
 					const setupFailure =
 						!dispatched &&
@@ -5078,7 +5234,27 @@ export class DurableAdapter {
 								? "inconsistent"
 								: "transport";
 					}
+					const ended = attempt.status === "response";
+					const readOnly = message.content.every((p) => p.type === "thinking");
+					const eligible = matched && !message.deferred && readOnly;
+					const classification = classifyRetry(
+						statuses,
+						retryAfter,
+						eligible && !partial && emptyPrimaryError(attempt, message),
+						message.errorMessage ?? "",
+						eligible && message.content.length > 0 && message.stopReason === "error",
+						eligible && message.stopReason === "aborted",
+					);
+					let nextDue: number | null = null;
 					await this.#recordPrimary(workId, attempt, (w) => {
+						const chain = w.retry?.chains.at(-1);
+						const step = chain?.steps.at(-1);
+						if (chain && step && step.attemptId === attempt.attemptId) {
+							Object.assign(step, classification);
+							step.state = ended ? "done" : classification.reason === "unknown" ? "unknown" : "failed";
+							if (!ended) settleChain(chain, step);
+							nextDue = chain.due;
+						}
 						if (setupFailure) w.setupFailure = { attemptId: attempt.attemptId, timestamp: message.timestamp };
 						if (attempt.status === "response") delete w.holds;
 						if (refusal) {
@@ -5089,6 +5265,8 @@ export class DurableAdapter {
 									: null;
 						}
 					});
+					if (nextDue !== null)
+						this.#managed?.retryWake?.(this.#conversation.id, Math.max(50, Number(nextDue) - Date.now()));
 					if (!refusal?.fit || adjustment || signal.aborted) return false;
 					try {
 						if (!(await this.#persist(queueClear))) return false;
@@ -5176,6 +5354,8 @@ export class DurableAdapter {
 	#previewPages = new Map<string, { value: ConversationSnapshot; bytes: number }>();
 	#previewPagesBytes = 0;
 	#previewVersion = 0;
+	#savedPreview?: SavedPreview;
+	#assistantText = new AssistantTextFeed();
 	#liveVersion = 0;
 	#feed = new ObservationFeed();
 	#closingObservations = false;
@@ -5644,6 +5824,8 @@ export class DurableAdapter {
 							return adapterRef && adapterRef.#boundedRecords ? 0 : undefined;
 						},
 						steeringMode: options.steeringMode ?? "one-at-a-time",
+						// Batch model deltas independently of tool output and history reads.
+						...(managedOptions ? { progress: { partialIntervalMs: 50 } } : {}),
 						stream: { maxRetries: 0 },
 						compaction: { enabled: false },
 						retry: { enabled: false },
@@ -5825,9 +6007,14 @@ export class DurableAdapter {
 					state: savedRuntime!,
 					closed: false,
 				};
+				const saved = (adapter.#savedPreview = new SavedPreview());
 				const observation = harness.observeCommits({
 					advance: (publication) => {
 						adapter.#previewVersion++;
+						// Only committed native writes establish archive changes. Live
+						// hints can be coalesced or lost, and never establish continuity.
+						if (publication.changes.some((c) => c.type === "entry" || c.type === "conversation"))
+							saved.invalidate();
 						for (const change of publication.changes)
 							if (
 								change.type === "document" &&
@@ -5836,7 +6023,10 @@ export class DurableAdapter {
 							)
 								adapter.#managed!.state = change.value as RuntimeRecord;
 					},
-					end: () => {},
+					end: () => {
+						saved.invalidate();
+						adapter.#savedPreview = undefined;
+					},
 				});
 				adapter.#managed.unsubscribe = () => observation.detach();
 			}
@@ -6028,9 +6218,17 @@ export class DurableAdapter {
 				const env = await this.#execution();
 				admit();
 				if (!env) throw new Error("Execution environment is not configured");
-				const access = boundExecutionAccess(env.driver, check, admit, track, context.abortSignal, resources, () => {
-					taskEffect.mutated = true;
-				});
+				const access = boundExecutionAccess(
+					env.driver,
+					check,
+					admit,
+					track,
+					context.abortSignal,
+					resources,
+					() => {
+						taskEffect.mutated = true;
+					},
+				);
 				return nativeName === "edit" || nativeName === "read"
 					? nativeFileAccess(nativeName, access, env.driver.exists === undefined)
 					: access;
@@ -6828,8 +7026,420 @@ export class DurableAdapter {
 		return result;
 	}
 
+	async #retryRead<T>(check: () => void, read: (tx: Tx) => Promise<T>): Promise<T> {
+		checkAuthority(check);
+		const rollback = new MutationDenied("read retry evidence");
+		let result: T;
+		try {
+			await this.#harness.commit(async (tx) => {
+				result = copy(await read(tx));
+				throw rollback;
+			}, BACKGROUND_CONTEXT);
+		} catch (error) {
+			if (error !== rollback) throw error;
+		}
+		checkAuthority(check);
+		return result!;
+	}
+	#retryTimers = new Map<ConversationId, ReturnType<typeof setTimeout>>();
+	#retrySchedule(id: ConversationId, delay = 0) {
+		if (!this.#managed || this.#managed.closed || this.#disposed) return;
+		clearTimeout(this.#retryTimers.get(id));
+		const timer = setTimeout(
+			() => {
+				if (this.#retryTimers.get(id) === timer) {
+					this.#retryTimers.delete(id);
+					void this.#retryWake(id).catch(() => {});
+				}
+			},
+			Math.max(0, Math.min(delay, 2_147_000_000)),
+		);
+		timer.unref();
+		this.#retryTimers.set(id, timer);
+	}
+	async #retryWake(id: ConversationId) {
+		const managed = this.#managedReady();
+		const target = Object.values(managed.state.resources).find((r) => r.conversationId === String(id));
+		if (!target) return;
+		const check = () => {
+			this.#managedReady();
+			this.#validateReference(target);
+		};
+		const pending = await this.#retryRead(check, async (tx) => {
+			const { workId } = await tx.doc(PrimaryIndexDoc, primaryKey(id, "latest"), null);
+			const retry = workId ? (await tx.doc(PrimaryWorkDoc, workId, null)).value?.retry : null;
+			const chain = retry?.chains.at(-1);
+			if (!retry || !chain || chain.stopped || chain.due === null || chain.pending) return;
+			return { workId, generationId: chain.generationId, principal: retry.principal, due: chain.due };
+		});
+		if (!pending) return;
+		const remaining = pending.due - Date.now();
+		if (remaining > 0) {
+			this.#retrySchedule(id, remaining);
+			return;
+		}
+		const route = this.#routes.get(id);
+		if (!route) return;
+		await route.#prepareModels();
+		const result = await this.#retryDecision(
+			pending.principal,
+			{
+				kind: "action",
+				target,
+				workId: pending.workId,
+				generationId: pending.generationId,
+				requestId: "timer-" + pending.generationId,
+				action: "now",
+				revision: "timer",
+			},
+			false,
+			check,
+			true,
+		);
+		if (result === "unknown") this.#retrySchedule(id, 250);
+	}
+	#retryPort(): RetryPort {
+		const port: RetryPort = {
+			attach: (check) => {
+				const m = this.#managedReady();
+				if (m.retryAuthority) return;
+				m.retryAuthority = check;
+				m.retryWake = (id, delay) => this.#retrySchedule(id, delay);
+				for (const id of this.#routes.keys()) this.#retrySchedule(id);
+			},
+			settings: async (principal, target, check) => {
+				const ref = target && copy(target);
+				return this.#retryRead(target ? this.#workGuard(ref!, check) : check, async (tx) => {
+					const saved = await tx.doc(RetryPolicyDoc, retrySettingsKey(principal, ref), null);
+					return {
+						policy: storedJson<RetryPolicy>(saved.policy ?? retryDefault),
+						revision: saved.revision,
+						source: !saved.policy ? "default" : !target || saved.personal ? "personal" : "conversation",
+					} as const;
+				});
+			},
+			read: (principal, target, entries, check) => {
+				const ref = copy(target),
+					keys = copy(entries);
+				if (
+					keys.length > 64 ||
+					!keys.every(
+						(v) => typeof v === "string" && /^[1-9][0-9]*$/.test(v) && Number.isSafeInteger(Number(v)),
+					)
+				)
+					throw new MutationDenied("Invalid retry anchors");
+				return this.#retryRead(this.#workGuard(ref, check), async (tx) => {
+					const id = conversationId(ref.conversationId);
+					const latest = (await tx.doc(PrimaryIndexDoc, primaryKey(id, "latest"), null)).workId;
+					const works = new Set<string>(latest ? [latest] : []);
+					for (const key of keys) {
+						const entry = await tx.entry(Number(key) as EntryId);
+						if (!entry || entry.conversationId !== id) continue;
+						const index =
+							entry.kind === AssistantEntry.kind && entry.byTaskId !== undefined
+								? retryIndexKey(id, "task", String(entry.byTaskId))
+								: retryIndexKey(id, "entry", key);
+						const { workId } = await tx.doc(PrimaryIndexDoc, index, null);
+						if (workId) works.add(workId);
+					}
+					const items: RetryTarget[] = [];
+					let current: RetryTarget | null = null,
+						truncated = false;
+					for (const workId of works) {
+						const raw = (await tx.doc(PrimaryWorkDoc, workId, null)).value;
+						if (!raw?.retry) continue;
+						const work = storedJson<WorkRecord>(raw);
+						const chains = work.retry!.chains;
+						for (const chain of [...chains].reverse()) {
+							if (!chain.steps.length || (chain.steps.length === 1 && chain.steps[0]!.state === "done"))
+								continue;
+							const active = workId === latest && chain === chains.at(-1);
+							const row = await this.#retryFacts(tx, ref, work, chain, principal, active);
+							if (active) current = row;
+							if (
+								keys.includes(row.inputEntryId) ||
+								row.attempts.some((a) => a.entryId && keys.includes(a.entryId))
+							) {
+								if (items.length < 64) items.push(row);
+								else truncated = true;
+							}
+						}
+					}
+					return { now: Date.now(), current, items, truncated };
+				});
+			},
+			decide: (principal, change, lookup, check) =>
+				this.#retryDecision(principal, copy(change), lookup, check, false),
+		};
+		return Object.freeze(port);
+	}
+	async #retryFacts(
+		tx: Tx,
+		ref: ConversationRef,
+		work: WorkRecord,
+		chain: RetryChain,
+		principal: string,
+		active: boolean,
+	): Promise<RetryTarget> {
+		const id = conversationId(ref.conversationId),
+			last = chain.steps.at(-1)!,
+			owner = work.retry!;
+		const route = this.#routes.get(id);
+		// A durable start proves a counted attempt, not a live writer. Reopening
+		// loses both the local dispatch gate and any unpublished continuation.
+		const attempts: RetryTarget["attempts"] = [];
+		for (const step of chain.steps.slice(-32)) {
+			const committed = await storedStep(tx, id, step);
+			const state =
+				step.state === "started" && (!route || String(route.#primaryGate?.taskId) !== step.taskId)
+					? "unknown"
+					: step.state;
+			attempts.push({
+				trigger: step.trigger,
+				attemptId: step.attemptId,
+				entryId: committed?.entryId ?? null,
+				state,
+				reason: state === "done" || state === "started" ? null : step.reason,
+			});
+		}
+		const automatic = chain.steps.filter((s) => s.trigger === "automatic").length,
+			limit = retriesAllowed(chain.policy);
+		const lostPending = chain.pending && (!route || !route.#continuationGuards.has(chain.pending.id));
+		const latest = attempts.at(-1)!;
+		const item: RetryTarget = {
+			workId: work.workId,
+			generationId: chain.generationId,
+			revision: hash([work.workId, chain]),
+			inputEntryId: work.first,
+			receiptId: principal === owner.principal ? work.inputs[0]!.receiptId : null,
+			state: lostPending
+				? "unknown"
+				: chain.pending || latest.state === "started"
+					? "running"
+					: last.state === "failed" && chain.stopped
+						? "stopped"
+						: latest.state,
+			reason: lostPending ? "unknown" : latest.reason,
+			retries: chain.steps.length - 1,
+			automatic,
+			limit,
+			actions: [],
+			dueAt: null,
+			attempts,
+			truncated: chain.steps.length > 32,
+		};
+		if (
+			!active ||
+			last.state !== "failed" ||
+			chain.pending ||
+			!last.manual ||
+			!work.managed ||
+			!work.toolGroups.every((g) => g.complete) ||
+			!isDeepStrictEqual(owner.target, ref)
+		)
+			return item;
+		const live = await tx.doc(LiveDoc, id);
+		const failure = live.runFailure;
+		const native = work.attempts.at(-1);
+		if (
+			!native ||
+			native.attemptId !== last.attemptId ||
+			native.taskId !== last.taskId ||
+			!native.reserved ||
+			live.run ||
+			!failure ||
+			String(failure.taskId) !== last.taskId ||
+			!["model_error", "aborted"].includes(failure.reason) ||
+			String(failure.first) !== work.first ||
+			!isDeepStrictEqual(failure.inputs.map(String), work.runInputs) ||
+			(await tx.doc(InboxDoc, id)).items.length ||
+			work.attempts.slice(0, -1).some((a) => unresolvedForDispatch(work, a))
+		)
+			return item;
+		const phase = await tx.submission(Number(work.inputs[0]!.submissionId) as SubmissionId);
+		if (
+			!phase ||
+			phase.conversationId !== id ||
+			phase.type !== "input" ||
+			phase.status !== "unanswered" ||
+			String(phase.entry) !== work.first
+		)
+			return item;
+		const leaf = String(await tx.latestEntryId(id));
+		const terminal = await storedStep(tx, id, last);
+		if (
+			!terminal ||
+			terminal.entryId !== leaf ||
+			!["error", "aborted"].includes(terminal.message.stopReason) ||
+			terminal.message.content.some((p) => p.type !== "thinking")
+		)
+			return item;
+		if (!route || route.#disposed || route.#failedReason || route.#run) return item;
+		const state = await tx.doc(RuntimeDoc);
+		if (
+			!isDeepStrictEqual(storedJson(state.resources[ref.key]), ref) ||
+			exceedsSessionLimit(state.budget.primaryAttempts, state.limits.maxPrimaryAttempts)
+		) {
+			item.state = "exhausted";
+			item.reason = "unavailable";
+			return item;
+		}
+		try {
+			const source = route.#primaryRoute();
+			source.check();
+			if (retryRouteKey(source, ref) !== chain.route || Object.hasOwn(primaryHolds(work), source.route))
+				return item;
+			if (!this.#managed?.retryAuthority) return item;
+			this.#managed.retryAuthority(owner.principal, ref);
+		} catch {
+			return item;
+		}
+		const allowed = principal === owner.principal;
+		if (allowed) {
+			if (!last.notBefore || Date.now() >= last.notBefore) item.actions.push("now");
+			else item.manualAt = last.notBefore;
+		}
+		if (chain.due !== null && !chain.stopped) {
+			item.state = "waiting";
+			item.dueAt = chain.due;
+			if (allowed) item.actions.push("stop");
+		} else if (limit && automatic >= limit && last.automatic && !chain.stopped) item.state = "exhausted";
+		return item;
+	}
+	async #retryDecision(
+		principal: string,
+		change: RetryCommand,
+		lookup: boolean,
+		check: () => void,
+		automatic: boolean,
+	): Promise<"accepted" | "rejected" | "unknown"> {
+		const target =
+			change.kind === "action"
+				? change.target
+				: change.scope.kind === "personal"
+					? null
+					: change.scope.target;
+		const guard = target && !lookup ? this.#workGuard(target, check) : check;
+		checkAuthority(guard);
+		if (
+			!validKey(change.requestId) ||
+			!validKey(principal) ||
+			!validKey(change.revision) ||
+			(change.kind === "policy" && !validPolicy(change.policy))
+		)
+			throw new MutationDenied("Invalid retry command");
+		const key = hash([principal, change.requestId]);
+		const fingerprint = hash([
+			change.kind,
+			target && [target.sessionId, target.key, target.conversationId, target.incarnation, target.profile],
+			change.revision,
+			change.kind === "policy"
+				? [
+						change.policy.mode,
+						change.policy.fixedSeconds,
+						change.policy.fixedAttempts,
+						change.policy.exponentialAttempts,
+					]
+				: [change.action, change.workId, change.generationId],
+		]);
+		if (lookup)
+			return this.#retryRead(guard, async (tx) => {
+				const saved = await tx.doc(RetryDecisionDoc, key, null);
+				return saved.fingerprint !== fingerprint ? "unknown" : saved.accepted ? "accepted" : "rejected";
+			});
+		let claimed: { route: DurableAdapter; id: string } | undefined;
+		try {
+			const outcome = await this.#persist(async (tx): Promise<"accepted" | "rejected" | "unknown"> => {
+				checkAuthority(guard);
+				const saved = automatic ? null : await tx.doc(RetryDecisionDoc, key, null);
+				if (saved?.fingerprint)
+					return saved.fingerprint !== fingerprint ? "rejected" : saved.accepted ? "accepted" : "rejected";
+				const finish = (accepted: boolean) => {
+					checkAuthority(guard);
+					if (saved) {
+						saved.fingerprint = fingerprint;
+						saved.accepted = accepted;
+					}
+					return accepted ? ("accepted" as const) : ("rejected" as const);
+				};
+				if (change.kind === "policy") {
+					const policy = await tx.doc(RetryPolicyDoc, retrySettingsKey(principal, target), null);
+					if (policy.revision !== change.revision) return finish(false);
+					policy.policy = storedJson(change.policy);
+					policy.revision = randomUUID();
+					policy.personal = !target;
+					return finish(true);
+				}
+				const ref = change.target,
+					id = conversationId(ref.conversationId),
+					route = this.#routes.get(id);
+				if (
+					!route ||
+					(await tx.doc(PrimaryIndexDoc, primaryKey(id, "latest"), null)).workId !== change.workId
+				)
+					return finish(false);
+				const record = (await tx.doc(PrimaryWorkDoc, change.workId, null)).value;
+				if (!record?.retry || record.retry.principal !== principal) return finish(false);
+				const work = storedJson<WorkRecord>(record);
+				const chain = work.retry!.chains.at(-1);
+				if (!chain || chain.generationId !== change.generationId || chain.pending || !chain.steps.length)
+					return finish(false);
+				const facts = await this.#retryFacts(tx, ref, work, chain, principal, true);
+				const actual = record.retry.chains.at(-1)!;
+				if (automatic) {
+					if (chain.stopped || chain.due === null || chain.due > Date.now()) return finish(false);
+					if (!facts.actions.includes("now")) {
+						if ((await tx.doc(LiveDoc, id)).run) return "unknown";
+						actual.stopped = true;
+						actual.due = null;
+						return finish(false);
+					}
+				} else if (change.revision !== facts.revision || !facts.actions.includes(change.action))
+					return finish(false);
+				actual.due = null;
+				if (!automatic) actual.stopped = true;
+				if (change.action === "stop") return finish(true);
+				const source = route.#primaryRoute();
+				const authorize = () => {
+					guard();
+					source.check();
+					const authority = this.#managedReady().retryAuthority;
+					if (!authority) throw new MutationDenied("Inactive retry authority");
+					authority(principal, ref);
+				};
+				checkAuthority(authorize);
+				const continuationId = randomUUID();
+				actual.pending = { id: continuationId, trigger: automatic ? "automatic" : "manual" };
+				const sub = await route.#conversation.admit(tx, {
+					type: "continue",
+					requestId: "pakka.primary." + continuationId,
+				});
+				const index = await tx.doc(PrimaryIndexDoc, primaryKey(id, "continuation", continuationId), null);
+				index.workId = work.workId;
+				record.continuations.push({
+					continuationId,
+					submissionId: String(sub),
+					principal,
+					revision: facts.revision,
+					cut: false,
+					target: null,
+				});
+				checkAuthority(authorize);
+				claimed = { route, id: continuationId };
+				route.#continuationGuards.set(continuationId, authorize);
+				return finish(true);
+			});
+			if (claimed) this.#harness.resume();
+			checkAuthority(guard);
+			return outcome;
+		} catch (error) {
+			if (claimed) claimed.route.#continuationGuards.delete(claimed.id);
+			throw error;
+		}
+	}
 	#managedPort(): ManagedAdapterPort {
 		return Object.freeze({
+			generationRetry: this.#retryPort(),
 			primaryWork: this.#primaryWork.bind(this),
 			continuePrimary: this.#continuePrimary.bind(this),
 			budgetPolicy: (check: () => void) => this.#budgetPolicy(check),
@@ -7005,6 +7615,7 @@ export class DurableAdapter {
 				for (const route of this.#routes.values()) {
 					route.#closingObservations = true;
 					route.#feed.close();
+					route.#assistantText.reset();
 					route.#contextSlots.clear();
 				}
 			},
@@ -7055,6 +7666,22 @@ export class DurableAdapter {
 				await route.#prepareModels();
 				await route.refreshCache(true);
 				authorize();
+			},
+			readAssistantText: (raw: ConversationRef, check: () => void, request: AssistantTextRequest) => {
+				const ref = copy(raw),
+					input = copy(request);
+				const route = this.#routes.get(conversationId(ref.conversationId));
+				if (!route) throw new MutationDenied("Observation unavailable");
+				const authorize = () =>
+					runSyncContextCheck(() => {
+						this.#validateReference(ref);
+						if (this.#closingObservations || route.#disposed || route.#failedReason)
+							throw new MutationDenied("Observation closed");
+					}, check);
+				authorize();
+				const page = route.#assistantText.read(input);
+				authorize();
+				return copy(page);
 			},
 			readTranscript: async (
 				raw: ConversationRef,
@@ -7212,6 +7839,8 @@ export class DurableAdapter {
 			close: async () => {
 				if (this.#managed!.closed) return;
 				this.#managed!.closed = true;
+				for (const timer of this.#retryTimers.values()) clearTimeout(timer);
+				this.#retryTimers.clear();
 				for (const route of this.#routes.values()) route.#contextSlots.clear();
 				for (const unsubscribe of this.#facetSubscriptions.splice(0)) unsubscribe();
 				await this.#harness.close(BACKGROUND_CONTEXT);
@@ -7457,34 +8086,57 @@ export class DurableAdapter {
 			authorize();
 			if (!boundary) throw new MutationDenied("Unknown Conversation preview boundary");
 		}
-		const headers = await archive.scan(
-			{
-				conversationId: id,
-				order: "descending",
-				...(options.beforeEntryId ? { maxEntryId: (Number(options.beforeEntryId) - 1) as EntryId } : {}),
-			},
-			options.limit ?? (transcript ? 256 : 64),
-			undefined,
-			BACKGROUND_CONTEXT,
-		);
-		authorize();
-		const [live, usage] = await Promise.all([
-			this.#harness.snapshot(LiveDoc, id, BACKGROUND_CONTEXT),
-			this.#harness.snapshot(UsageDoc, id, BACKGROUND_CONTEXT),
-		]);
-		authorize();
+		const limit = options.limit ?? (transcript ? 256 : 64);
 		const maxBytes = transcript ? 2 * 1024 * 1024 : (options.maxBytes ?? 256 * 1024);
-		const state = previewState(live, usage);
-		const envelope = { ref, usage: state.usage, live: fitLivePreview(state.live, Math.floor(maxBytes / 2)) };
-		const page: ConversationSnapshot = {
-			...envelope,
-			...(await previewRows(headers, ref.conversationId, envelope, maxBytes, authorize, async (header) => {
-				if (transcript && header.byteLength <= 32768)
-					return this.#smallTranscriptEntry(ref, header, authorize);
-				const item = await this.#indexedEntry(ref, header, authorize);
-				return item.entry;
-			})),
+		const slot = !transcript && options.beforeEntryId === undefined ? this.#savedPreview : undefined;
+		const savedKey = JSON.stringify([ref, limit]);
+		const epoch = slot?.epoch;
+		const presentation = async () => {
+			const [live, usage] = await Promise.all([
+				this.#harness.snapshot(LiveDoc, id, BACKGROUND_CONTEXT),
+				this.#harness.snapshot(UsageDoc, id, BACKGROUND_CONTEXT),
+			]);
+			authorize();
+			const state = previewState(live, usage);
+			return { ref, usage: state.usage, live: fitLivePreview(state.live, Math.floor(maxBytes / 2)) };
 		};
+		let envelope = await presentation();
+		let rows = slot && slot.epoch === epoch ? slot.get(savedKey, rowBudget(envelope, maxBytes)) : undefined;
+		if (!rows) {
+			const headers = await archive.scan(
+				{
+					conversationId: id,
+					order: "descending",
+					...(options.beforeEntryId ? { maxEntryId: (Number(options.beforeEntryId) - 1) as EntryId } : {}),
+				},
+				limit,
+				undefined,
+				BACKGROUND_CONTEXT,
+			);
+			authorize();
+			// A newly stored answer may have overtaken the first live read.
+			// Re-sample after the scan rather than displaying both copies.
+			if (version !== this.#previewVersion + route.#liveVersion) envelope = await presentation();
+			let cost: { min: number; next: number } | undefined;
+			rows = await previewRows(
+				headers,
+				ref.conversationId,
+				envelope,
+				maxBytes,
+				authorize,
+				async (header) => {
+					if (transcript && header.byteLength <= 32768)
+						return this.#smallTranscriptEntry(ref, header, authorize);
+					const item = await this.#indexedEntry(ref, header, authorize);
+					return item.entry;
+				},
+				(min, next) => {
+					cost = { min, next };
+				},
+			);
+			if (slot && epoch !== undefined && cost) slot.remember(epoch, savedKey, rows, cost.min, cost.next);
+		}
+		const page: ConversationSnapshot = { ...envelope, ...rows };
 		const measured = Buffer.byteLength(JSON.stringify(page), "utf8");
 		if (version === this.#previewVersion + route.#liveVersion && measured <= 2 * 1024 * 1024) {
 			for (; this.#previewPagesBytes + measured > 2 * 1024 * 1024 && this.#previewPages.size; ) {
@@ -8806,6 +9458,7 @@ export class DurableAdapter {
 					return {
 						key: s.key,
 						profile,
+						initialRetryPolicy: s.initialRetryPolicy === undefined ? undefined : copy(s.initialRetryPolicy),
 						data: storedJson<JsonObject>(s.data),
 						lifetime,
 						taskId,
@@ -8967,6 +9620,13 @@ export class DurableAdapter {
 							profile: spec.profile,
 						};
 						runtime.resources[resourceKey] = ref;
+						if (spec.initialRetryPolicy) {
+							if (!validPolicy(spec.initialRetryPolicy)) throw new MutationDenied("Invalid retry policy");
+							const target = await tx.doc(RetryPolicyDoc, retrySettingsKey("", ref), null);
+							target.policy = storedJson(spec.initialRetryPolicy);
+							target.personal = true;
+							target.revision = randomUUID();
+						}
 						runtime.conversationCount++;
 						const member: StoredMember = {
 							creation: storedJson({
@@ -9421,7 +10081,14 @@ export class DurableAdapter {
 							);
 							live.run = { taskId, inputs: [sub.id], turns: 0, first: entry.id };
 							delete live.runFailure;
-							await registerPrimary(tx, to, sub.id, id, entry.id);
+							await registerPrimary(
+								tx,
+								to,
+								sub.id,
+								id,
+								entry.id,
+								spec.source === null ? { principal: spec.principal, target: spec.target } : undefined,
+							);
 						}
 						checkAuthority(check);
 						const record: StoredDelivery = { id, spec, fingerprint, submissionId, at: Date.now() };
@@ -9584,6 +10251,7 @@ export class DurableAdapter {
 		this.#statusUnsubscribe?.();
 		this.#liveObservation?.detach();
 		this.#liveObservation = undefined;
+		this.#assistantText.reset();
 		const epoch = ++this.#statusEpoch;
 		const id = this.#conversation.id;
 		const current = () => !this.#disposed && epoch === this.#statusEpoch;
@@ -9600,9 +10268,14 @@ export class DurableAdapter {
 				for (const change of publication.changes) {
 					if (change.type === "entry" && change.value.conversationId === id) {
 						changed = true;
-						if (change.value.kind === "pi.assistant")
-							for (const message of change.value.model ?? [])
+						if (change.value.kind === "pi.assistant") {
+							const model = change.value.model;
+							const single =
+								model?.length === 1 && model[0]?.role === "assistant" ? model[0].content : undefined;
+							this.#assistantText.commit(change.value.byTaskId, String(change.value.id), single);
+							for (const message of model ?? [])
 								if (message.role === "assistant") this.#feed.message(message.content, true);
+						}
 						this.#feed.emit({ kind: "changed" });
 					} else if (change.type === "submission" && change.value.conversationId === id) {
 						if (
@@ -9653,6 +10326,18 @@ export class DurableAdapter {
 					advanced = true;
 					this.#liveVersion++;
 					const state = call.value;
+					const generation = state.generation;
+					const active = state.run;
+					this.#assistantText.advance(
+						!call.retired && active && generation?.message?.role === "assistant"
+							? {
+									task: active.taskId,
+									turn: active.turns,
+									attempt: generation.attempt,
+									parts: generation.message.content,
+								}
+							: undefined,
+					);
 					if (state.generation?.message) this.#feed.message(state.generation.message.content, false);
 					this.#feed.progress([...(state.tools ?? []), ...(state.nestedTools ?? [])]);
 					this.#feed.emit({ kind: "changed" });
@@ -11008,6 +11693,8 @@ export class DurableAdapter {
 		await this.#closeExecution();
 		this.#previewEntries.clear();
 		this.#previewEntriesBytes = 0;
+		this.#savedPreview?.invalidate();
+		this.#savedPreview = undefined;
 		this.#previewPages.clear();
 		this.#previewPagesBytes = 0;
 		if (this.#lazyObservation) {

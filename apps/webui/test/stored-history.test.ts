@@ -1,10 +1,12 @@
 import { test } from "node:test";
+import { createServer } from "node:http";
+import { listenHttp } from "@pakka/server/http-listener";
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createRuntime, type Runtime } from "@pakka/agent";
 import { createWebUiServiceClient } from "@pakka/client/webui";
-import { PocketRemoteError } from "@pakka/client/pocket";
+import { createPocketClient, PocketRemoteError } from "@pakka/client/pocket";
 import {
 	WEBUI_SERVICE_API,
 	WEBUI_CONTENT_DOWNLOAD_PATH,
@@ -13,7 +15,7 @@ import {
 	type WebUiCommand,
 } from "@pakka/protocol/webui";
 import { startPocket } from "../src/bootstrap.ts";
-import { fixture } from "../../../packages/agent/test/fixture.ts";
+import { deferred, fixture } from "../../../packages/agent/test/fixture.ts";
 import { runtimeLimits } from "../../../packages/agent/test/runtime-fixture.ts";
 
 type Product = Awaited<ReturnType<typeof startPocket>>;
@@ -57,6 +59,130 @@ async function login(app: Product, token: string) {
 	}
 	return { actor, personId, token: sessionToken, cookie, raw, service };
 }
+
+test("Authorized assistant text survives a long preview gap and binds only the observed generation", async () => {
+	const f = await fixture(),
+		release = deferred();
+	const answer = "a".repeat(16383) + "🙂中" + "b".repeat(105000) + "end";
+	let calls = 0;
+	const model = createServer(async (request, response) => {
+		for await (const _chunk of request) {
+		}
+		calls++;
+		response.writeHead(200, { "content-type": "text/event-stream" });
+		const send = (delta: unknown, finish_reason: string | null = null) =>
+			response.write(
+				"data: " +
+					JSON.stringify({
+						id: "sample",
+						model: "local-model",
+						object: "chat.completion.chunk",
+						created: 1730000000,
+						choices: [{ index: 0, delta, finish_reason }],
+					}) +
+					"\n\n",
+			);
+		send({ role: "assistant" });
+		send({ content: answer });
+		await release.promise;
+		send({}, "stop");
+		response.end("data: [DONE]\n\n");
+	});
+	const port = await listenHttp(model, { host: "127.0.0.1" });
+	let app: Product | undefined;
+	try {
+		app = await startPocket({
+			runtime: {
+				cwd: f.cwd,
+				dataDir: f.dataDir,
+				endpoint: "http://127.0.0.1:" + port.port + "/v1",
+				apiKey: "local-only",
+				model: "local-model",
+				limits: runtimeLimits,
+			},
+			owner: "Owner",
+			initial: [{ name: "Output", profile: "default" }],
+		});
+		const token = app.initialOwner!.token;
+		const origin = app.http.origin;
+		const rpc = createPocketClient({ endpoint: origin + "/pakka-webui/rpc", bearerToken: token });
+		const hello = await rpc.request({ op: "hello" });
+		assert.equal(hello.kind, "hello");
+		const client = createWebUiServiceClient({
+			endpoint: origin + "/pakka-webui/services",
+			personId: () => hello.person.id,
+			serverId: () => hello.serverId,
+			bearerToken: token,
+		});
+		const list = await rpc.request({ op: "list" });
+		assert.equal(list.kind, "list");
+		const target = list.conversations[0]!;
+		const reference = address(target);
+		const command = { op: "resource.assistant-text" as const, reference };
+		assert.ok((await client.request({ op: "capabilities" })).capabilities.features.includes(command.op));
+		assert.equal((await client.request(command)).status, "absent");
+		const submitted = await rpc.request(
+			{
+				op: "submit",
+				target,
+				input: { requestId: "one", mode: "prompt", text: "sample" },
+			},
+			{ requestId: "one" },
+		);
+		assert.equal(submitted.kind, "receipt");
+		const deadline = Date.now() + 8000;
+		let part = await client.request(command);
+		while (part.status === "absent" && Date.now() < deadline) {
+			await new Promise((r) => setTimeout(r, 25));
+			part = await client.request(command);
+		}
+		assert.equal(part.status, "live");
+		const { sourceId, partIndex } = part;
+		assert.equal(part.offset, 0);
+		assert.equal(part.nextOffset, 16383);
+		assert.equal(part.partIndex, 0);
+		assert.ok(part.more);
+		assert.equal(
+			(await client.request({ ...command, sourceId: crypto.randomUUID(), partIndex, offset: 0 })).status,
+			"absent",
+		);
+		const read = { ...command, sourceId, partIndex };
+		assert.equal((await client.request({ ...read, offset: 16384 })).status, "absent");
+		let text = part.text;
+		while (part.more) {
+			const next: number = part.nextOffset;
+			part = await client.request({ ...read, offset: next });
+			assert.equal(part.status, "live");
+			assert.equal(part.offset, next);
+			text += part.text;
+		}
+		assert.equal(text, answer);
+		release.resolve();
+		const done = await rpc.request({ op: "wait", sessionId: target.sessionId, id: submitted.receipt.id });
+		assert.equal(done.kind, "receipt");
+		assert.equal(done.receipt.status, "done");
+		const slot = await client.request({ ...command, sourceId });
+		assert.equal(slot.status, "stored");
+		const archived = await client.request({
+			op: "resource.window",
+			reference,
+			anchor: slot.entryId,
+			limit: 1,
+		});
+		assert.equal(archived.entries[0]?.messages[slot.messageIndex]?.role, "assistant");
+		assert.equal((await client.request(command)).status, "absent");
+		const actor = await app.people.authenticate(token);
+		await app.people.logout(actor);
+		await assert.rejects(client.request({ ...command, sourceId }));
+		assert.equal(calls, 1);
+	} finally {
+		release.resolve();
+		await app?.close();
+		model.closeAllConnections();
+		await new Promise<void>((r) => model.close(() => r()));
+		await f.close();
+	}
+});
 
 // Removing confirmed-source resolution, original identity checks, fork attribution redaction, or read authorization must fail on real HTTP.
 test("Reading history: real HTTP and SDK find encoded middle bytes and navigate committed anchors", async () => {

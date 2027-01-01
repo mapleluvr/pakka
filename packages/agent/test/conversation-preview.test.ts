@@ -7,7 +7,93 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { createRuntime, readStoredConversation } from "../src/index.ts";
 import { runtimeFixture } from "./runtime-fixture.ts";
 
+import { SavedPreview } from "../src/conversation-preview.ts";
+
 const allow = () => {};
+
+test("The saved range survives progress only inside its measured byte interval and commit epoch", () => {
+	const cache = new SavedPreview();
+	const saved = { entries: [], entriesTruncated: false };
+	const first = cache.epoch;
+	cache.remember(first, "ref/32", saved, 75, 100);
+	assert.equal(cache.get("ref/32", 74), undefined);
+	assert.equal(cache.get("ref/32", 75), saved);
+	assert.equal(cache.get("ref/32", 99), saved);
+	assert.equal(cache.get("ref/32", 100), undefined, "the next omitted entry can now fit");
+	assert.equal(cache.get("ref/16", 80), undefined);
+	cache.invalidate();
+	cache.remember(first, "ref/32", saved, 75, 100);
+	assert.equal(cache.get("ref/32", 80), undefined, "a late reader cannot republish the old head");
+	cache.remember(cache.epoch, "ref/32", saved, 75, Infinity);
+	assert.equal(cache.get("ref/32", 100), saved);
+	cache.invalidate();
+	assert.equal(cache.get("ref/32", 100), undefined);
+});
+
+import { AssistantTextFeed } from "../src/assistant-text.ts";
+
+test("Assistant source identities end on revision, retry and a new tool round; late and unrelated commits cannot bind", async () => {
+	const stream = new AssistantTextFeed();
+	const parts = [
+		{ type: "thinking" },
+		{ type: "text", text: "first" },
+		{ type: "toolCall" },
+		{ type: "text", text: "second" },
+	];
+	const live = { task: 9, turn: 0, attempt: 1, parts };
+	const issue = () => {
+		const a = stream.read({});
+		assert.equal(a.status, "live");
+		assert.equal(a.partIndex, 1);
+		assert.equal(a.nextPartIndex, 3);
+		assert.equal(a.text, "first");
+		assert.equal(stream.read({ sourceId: a.sourceId, partIndex: 0, offset: 0 }).status, "absent");
+		return a.sourceId;
+	};
+	stream.advance(live);
+	const original = issue();
+	stream.advance({ ...live, parts: [...parts.slice(0, 3), { type: "text", text: "second tail" }] });
+	const last = stream.read({ sourceId: original, partIndex: 3, offset: 6 });
+	assert.equal(last.status, "live");
+	assert.equal(last.text, " tail");
+	stream.advance({ ...live, parts: [{ type: "text", text: "changed" }] });
+	stream.advance({ ...live, parts: [...parts.slice(0, 3), { type: "text", text: "second tail" }] });
+	assert.equal(stream.read({ sourceId: original }).status, "absent");
+	const restored = issue();
+	stream.advance({ ...live, attempt: 2 });
+	assert.equal(stream.read({ sourceId: restored }).status, "absent");
+	const retry = issue();
+	stream.advance({ ...live, attempt: 2, turn: 1 });
+	assert.equal(stream.read({ sourceId: retry }).status, "absent");
+	const turn = issue();
+	stream.advance(undefined);
+	stream.commit(10, "41", parts);
+	await Promise.resolve();
+	stream.commit(9, "42", parts);
+	assert.equal(stream.read({ sourceId: turn }).status, "absent");
+	stream.advance(live);
+	const revised = issue();
+	stream.advance(undefined);
+	stream.commit(9, "43", [{ type: "text", text: "new" }]);
+	assert.equal(stream.read({ sourceId: revised }).status, "absent");
+	let first = "";
+	for (let i = 0; i < 33; i++) {
+		stream.advance(live);
+		const sourceId = issue();
+		stream.advance(undefined);
+		stream.commit(9, String(i + 77), parts);
+		assert.deepEqual(stream.read({ sourceId }), {
+			status: "stored",
+			sourceId,
+			entryId: String(i + 77),
+			messageIndex: 0,
+		});
+		if (!i) first = sourceId;
+	}
+	assert.equal(stream.read({ sourceId: first }).status, "absent");
+	stream.advance({ ...live, parts: [{ type: "text", text: "z".repeat(1048577) }] });
+	assert.equal(stream.read({}).status, "absent");
+});
 
 test("Transcript ranges: original escapes, cross-64KiB hit, inherited clocks, omitted data, cancellation and gaps", async () => {
 	const m = await runtimeFixture();
