@@ -304,11 +304,13 @@ export async function startPocket(options: PocketProductOptions) {
 		const personDefaults = createPersonModelDefaults({ runtime, people });
 		const selectionRoots = (ceiling: readonly string[] = profiles) =>
 			runtime.directorySelectionRoots(ceiling);
+		const retryDefaults = runtime.generationRetry;
 		const workspaceFor = (runtime: Runtime) =>
 			createPocketWorkspace({
 				runtime,
 				people,
 				catalog: { namespace: "pocket.workspace", maxPending: 32 },
+				retryDefaults,
 				profileCeiling: () => profiles,
 				directoryRoots: selectionRoots,
 				creationDefaults: async (actor, input) => {

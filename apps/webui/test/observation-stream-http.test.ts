@@ -4,6 +4,18 @@ import { setTimeout as delay } from "node:timers/promises";
 import { POCKET_VERSION, decodePocketEvent, type PocketEvent } from "@pakka/protocol/pocket";
 import { applyPocketObservation } from "@pakka/client/pocket";
 import { fixture } from "./fixture.ts";
+import { previewCooldown } from "../src/observation-stream.ts";
+
+test("busy preview backlogs coalesce boundedly and recover immediately when drained", () => {
+	assert.equal(previewCooldown(0, 2, true), 0);
+	assert.equal(previewCooldown(0, 100, false), 0);
+	let pause = previewCooldown(0, 32, true);
+	assert.ok(pause > 0);
+	for (let i = 0; i < 20; i++) pause = previewCooldown(pause, 32, true);
+	assert.equal(pause, 50);
+	assert.equal(previewCooldown(pause, 32, false), 0);
+	assert.equal(previewCooldown(pause, 4, true), 0);
+});
 
 async function capture(m: Awaited<ReturnType<typeof fixture>>, query: URLSearchParams) {
 	const controller = new AbortController();

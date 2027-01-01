@@ -89,6 +89,71 @@ export async function createWebUiServices(options: {
 			current(actor);
 			let result: WebUiResult;
 			switch (command.op) {
+				case "generation-retry.settings":
+				case "generation-retry.read":
+				case "generation-retry.write":
+				case "generation-retry.lookup": {
+					const person = people.current(actor);
+					const target =
+						command.op === "generation-retry.read"
+							? command.target
+							: command.op === "generation-retry.settings"
+								? command.scope.kind === "personal"
+									? null
+									: command.scope.target
+								: command.change.kind === "action"
+									? command.change.target
+									: command.change.scope.kind === "personal"
+										? null
+										: command.change.scope.target;
+					const owner =
+						!target || target.sessionId === runtime.view().sessionId ? runtime : sessions?.runtimeFor(target);
+					if (!owner) throw new WebUiServiceRefusal("UNSUPPORTED");
+					const authorize = () => {
+						current(actor);
+						if (command.op === "generation-retry.lookup") return;
+						if (target) people.checkReadGrant(actor, target);
+						if (command.op === "generation-retry.write" && target) {
+							if (command.change.kind === "policy") {
+								if (people.current(actor).role !== "admin") throw new WebUiServiceRefusal("FORBIDDEN");
+							} else {
+								people.check(actor, "steer", people.resourceId(target));
+								options.workspace.checkScheduledInput(person.id, target);
+							}
+						}
+					};
+					authorize();
+					const port = owner.generationRetry;
+					if (command.op === "generation-retry.settings") {
+						result = {
+							kind: "generation-retry-settings",
+							scope: command.scope,
+							...(await port.settings(person.id, target, authorize)),
+							maxAttempts: 20,
+							maxFixedSeconds: 600,
+							writable: !target || person.role === "admin",
+						};
+					} else if (command.op === "generation-retry.read") {
+						result = {
+							kind: "generation-retry",
+							target: command.target,
+							...(await port.read(person.id, command.target, command.entryIds ?? [], authorize)),
+						};
+					} else {
+						result = {
+							kind: "generation-retry-receipt",
+							change: command.change,
+							status: await port.decide(
+								person.id,
+								command.change,
+								command.op === "generation-retry.lookup",
+								authorize,
+							),
+						};
+					}
+					authorize();
+					break;
+				}
 				case "notification.lookup": {
 					if (!options.notifications) throw new WebUiServiceRefusal("UNSUPPORTED");
 					const original = command.original,
@@ -247,9 +312,11 @@ export async function createWebUiServices(options: {
 								"input.lookup",
 								"input.history",
 								"primary-work.read",
+								"generation-retry.read",
 								"modAdmissionApi:1",
 								...(options.materialApi === 1 ? ["materialApi:1"] : []),
 								"resource.resolve",
+								"resource.assistant-text",
 								"resource.search",
 								"resource.window",
 								"resource.history",
@@ -271,6 +338,9 @@ export async function createWebUiServices(options: {
 					break;
 				case "resource.resolve":
 					result = { kind: "resource", resolution: await history.resolve(actor, command.reference, signal) };
+					break;
+				case "resource.assistant-text":
+					result = await history.assistantText(actor, command, signal);
 					break;
 				case "resource.search":
 				case "resource.window":

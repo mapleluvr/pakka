@@ -129,6 +129,24 @@ export function createResourceHistory(options: {
 		throw error;
 	}
 	return Object.freeze({
+		assistantText: (
+			actor: PocketAuthority,
+			command: Extract<WebUiCommand, { op: "resource.assistant-text" }>,
+			signal?: AbortSignal,
+		): Promise<WebUiResults["resource.assistant-text"]> =>
+			run<WebUiResults["resource.assistant-text"]>(
+				actor,
+				command.reference,
+				signal,
+				async (reference, check) => {
+					const current = loaded(reference);
+					const { op: _op, reference: _ref, ...query } = command;
+					const page = current?.owner.readAssistantText(current.target, check, query) ?? {
+						status: "absent" as const,
+					};
+					return { kind: "resource-assistant-text", reference, ...page };
+				},
+			).catch(failure),
 		resolve: async (
 			actor: PocketAuthority,
 			raw: ConversationReference,

@@ -918,6 +918,31 @@ export interface ConversationHistoryPage {
 }
 /** Exact stable positions in committed transcript history. They never carry access. */
 export type TranscriptPosition = { readonly entryId: string; readonly field: number };
+export interface AssistantTextRequest {
+	readonly sourceId?: string;
+	readonly partIndex?: number;
+	/** UTF-16 code units within this live text part. Stored references use their own source byte offsets. */
+	readonly offset?: number;
+}
+export type AssistantTextResult =
+	| { readonly status: "absent" }
+	| {
+			readonly status: "stored";
+			readonly sourceId: string;
+			readonly entryId: string;
+			readonly messageIndex: 0;
+	  }
+	| {
+			readonly status: "live";
+			readonly sourceId: string;
+			readonly partIndex: number;
+			readonly offset: number;
+			readonly text: string;
+			readonly nextOffset: number;
+			readonly more: boolean;
+			readonly nextPartIndex?: number;
+	  };
+
 export type TranscriptRequest =
 	| {
 			readonly kind: "window";
@@ -1051,6 +1076,8 @@ export interface CatalogSnapshot {
 	readonly members: readonly CatalogMember[];
 }
 export interface CatalogEnroll extends ConversationSpec {
+	/** Snapshot this creator’s personal retry policy on enrollment. */
+	readonly initialRetryPolicy?: import("./generation-retry.ts").RetryPolicy;
 	/** Optional precondition on the effective explicit, inherited or profile directory of this member. */
 	readonly expectedCwd?: string;
 	/** Initial model/cwd, committed with the new Conversation; does not replace the base preset. */
@@ -1372,6 +1399,7 @@ export interface PrimaryContinuation {
 	readonly cut?: true;
 }
 export interface PrimaryWorkPort {
+	readonly generationRetry: import("./generation-retry.ts").RetryPort;
 	primaryWork(
 		target: ConversationRef,
 		query: PrimaryWorkQuery,
@@ -1445,6 +1473,11 @@ export interface Runtime extends PrimaryWorkPort {
 	prepareExecution(ref: ConversationRef, check: () => void): Promise<void>;
 	/** Bounded passive display projection, independent of the execution frame and complete archive. */
 	/** Passive, bounded original transcript access. No live state, execution frame or writer effects. */
+	readAssistantText(
+		ref: ConversationRef,
+		check: () => void,
+		request: AssistantTextRequest,
+	): AssistantTextResult;
 	readTranscript(
 		ref: ConversationRef,
 		check: () => void,

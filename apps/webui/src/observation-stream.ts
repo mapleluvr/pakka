@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 
 import type { ServerResponse } from "node:http";
 import type { ConversationRef } from "@pakka/agent";
@@ -25,6 +26,12 @@ export interface PocketObservationStreamOptions {
 	readonly reconnected: boolean;
 }
 
+/** Back off this connection only when expensive work has already been
+ * overtaken. Keep the membership and patch base stable under load. */
+export function previewCooldown(previous: number, elapsed: number, behind: boolean) {
+	return behind && elapsed >= 12 ? Math.min(50, previous ? previous * 2 : 8) : 0;
+}
+
 /** One bounded, backpressured multiplexed observer. It never starts/resumes execution. */
 export async function streamPocketObservation(options: PocketObservationStreamOptions): Promise<void> {
 	const { response: res, signal, people, actor } = options;
@@ -39,8 +46,10 @@ export async function streamPocketObservation(options: PocketObservationStreamOp
 	const streamId = randomUUID();
 	let sequence = 0,
 		lastSent = Date.now();
+	const stop = new AbortController();
+	const lifetime = AbortSignal.any([signal, stop.signal]);
 	const check = () => {
-		if (signal.aborted || res.destroyed || res.writableEnded) throw new Error("Observation ended");
+		if (lifetime.aborted || res.destroyed || res.writableEnded) throw new Error("Observation ended");
 		people.current(actor);
 		for (const state of states) people.check(actor, "read", people.resourceId(state.ref));
 	};
@@ -51,7 +60,7 @@ export async function streamPocketObservation(options: PocketObservationStreamOp
 				const finish = (error?: Error) => {
 					clearTimeout(timer);
 					res.off("drain", drained);
-					signal.removeEventListener("abort", aborted);
+					lifetime.removeEventListener("abort", aborted);
 					if (error) reject(error);
 					else resolve();
 				};
@@ -59,8 +68,8 @@ export async function streamPocketObservation(options: PocketObservationStreamOp
 					aborted = () => finish(new Error("Observation ended"));
 				const timer = setTimeout(() => finish(new Error("Slow observer requires a fresh snapshot")), 1000);
 				res.once("drain", drained);
-				signal.addEventListener("abort", aborted, { once: true });
-				if (signal.aborted || res.destroyed || res.writableEnded) aborted();
+				lifetime.addEventListener("abort", aborted, { once: true });
+				if (lifetime.aborted || res.destroyed || res.writableEnded) aborted();
 			});
 			check();
 		}
@@ -82,8 +91,7 @@ export async function streamPocketObservation(options: PocketObservationStreamOp
 		sequence = current;
 		return current;
 	};
-	const stop = new AbortController();
-	const leases: ReturnType<PocketPeople["lease"]>[] = [];
+	let cooldown = 0;
 	let pending = false;
 	let notify: (() => void) | undefined;
 	const wake = () => {
@@ -91,7 +99,7 @@ export async function streamPocketObservation(options: PocketObservationStreamOp
 		notify?.();
 	};
 	const wait = async () => {
-		if (!pending && !signal.aborted && !stop.signal.aborted) {
+		if (!pending && !lifetime.aborted) {
 			await new Promise<void>((resolve) => {
 				const timer = setTimeout(resolve, options.pollMs);
 				notify = () => {
@@ -107,9 +115,8 @@ export async function streamPocketObservation(options: PocketObservationStreamOp
 		check();
 		// Coalesce live hints; authoritative snapshots and patches remain the wire protocol.
 		for (const state of states) {
-			const lease = people.lease(actor, "read", { resourceId: people.resourceId(state.ref), ttlMs: 600000 });
-			leases.push(lease);
-			const events = client.observe(state.ref, AbortSignal.any([signal, stop.signal, lease.signal]));
+			const reading = people.watchRead(actor, people.resourceId(state.ref), lifetime);
+			const events = client.observe(state.ref, reading);
 			void (async () => {
 				try {
 					for await (const event of events) {
@@ -131,11 +138,16 @@ export async function streamPocketObservation(options: PocketObservationStreamOp
 		});
 		res.flushHeaders();
 		if (options.reconnected) await emit({ kind: "resnapshot" });
-		while (!signal.aborted && !stop.signal.aborted) {
+		while (!lifetime.aborted) {
 			check();
+			const start = performance.now();
+			let progress = false;
 			for (const state of states) {
 				const revision = client.observationRevision(state.ref);
 				if (state.previous === undefined || state.revision !== revision) {
+					// Capture before awaiting I/O: a resync during publication must
+					// leave this revision invalid, even when its number is unchanged.
+					state.revision = revision;
 					const nativeSnapshot = options.preview
 						? await client.preview(state.ref, { limit: 32, maxBytes: 128 * 1024 }, check)
 						: await client.read(state.ref);
@@ -157,9 +169,8 @@ export async function streamPocketObservation(options: PocketObservationStreamOp
 						if (patch) state.sequence = await emit({ kind: "conversation.patch", patch });
 					} else if (JSON.stringify(state.previous) !== JSON.stringify(snapshot))
 						state.sequence = await emit({ kind: "conversation", snapshot });
+					progress ||= options.preview && snapshot.live.busy;
 					state.previous = snapshot;
-					// A commit during the read is not consumed: the next turn sees its newer marker.
-					state.revision = revision;
 				}
 				if (options.collaboration && !people.mode().personal) {
 					const snapshot = await options.collaboration.bind(actor).snapshot(state.ref);
@@ -172,6 +183,8 @@ export async function streamPocketObservation(options: PocketObservationStreamOp
 				}
 			}
 			if (Date.now() - lastSent >= 15000) await write(": heartbeat\n\n");
+			cooldown = previewCooldown(cooldown, performance.now() - start, pending && progress);
+			if (cooldown) await delay(cooldown, undefined, { signal: lifetime });
 			await wait();
 		}
 	} catch {
@@ -186,7 +199,6 @@ export async function streamPocketObservation(options: PocketObservationStreamOp
 		}
 	} finally {
 		stop.abort();
-		for (const lease of leases) lease.close();
 		for (const state of states) {
 			state.previous = undefined;
 			state.human = "";

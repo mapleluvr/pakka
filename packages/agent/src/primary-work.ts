@@ -3,6 +3,7 @@ import type { ContextFrame, PrimaryAttempt, PrimaryWork, JsonObject } from "./ty
 export type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 export type WorkRecord = {
 	workId: string;
+	retry?: import("./generation-retry.ts").RetryHistory;
 	first: string;
 	leaf: string | null;
 	runInputs: string[];

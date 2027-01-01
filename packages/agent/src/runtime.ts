@@ -100,6 +100,7 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 	let closing: Promise<void> | undefined;
 	runtime = Object.freeze({
 		root: () => root,
+		generationRetry: port.generationRetry,
 		primaryWork: port.primaryWork,
 		continuePrimary: port.continuePrimary,
 		refreshContextSources: port.refreshContextSources,
@@ -137,6 +138,11 @@ export async function createRuntime(options: RuntimeOptions): Promise<Runtime> {
 		observationRevision: (ref: ConversationRef, check: () => void) => port.observationRevision(ref, check),
 		prepareHistory: port.prepareHistory,
 		prepareExecution: (ref: ConversationRef, check: () => void) => port.prepareExecution(ref, check),
+		readAssistantText: (
+			ref: ConversationRef,
+			check: () => void,
+			request: import("./types.ts").AssistantTextRequest,
+		) => port.readAssistantText(ref, check, request),
 		readTranscript: (
 			ref: ConversationRef,
 			check: () => void,

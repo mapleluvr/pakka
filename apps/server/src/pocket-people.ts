@@ -69,6 +69,8 @@ export interface PocketAuthorityLease {
 	close(): void;
 }
 export interface PocketPeople {
+	/** Cancellation only, scoped to one live reader. Each disclosure still requires a read check. */
+	watchRead(actor: PocketAuthority, resourceId: string, lifetime: AbortSignal): AbortSignal;
 	/** A bounded, actively revocable scope for native asynchronous operations. */
 	lease(
 		actor: PocketAuthority,
@@ -512,7 +514,12 @@ export async function inspectPocketOwner(maintenance: StorageMaintenance) {
 }
 export async function recoverPocketOwner(
 	maintenance: StorageMaintenance,
-	input: { readonly recoveryId: string; readonly token: string; readonly now?: number; readonly loginAuthority?: PocketLoginAuthority },
+	input: {
+		readonly recoveryId: string;
+		readonly token: string;
+		readonly now?: number;
+		readonly loginAuthority?: PocketLoginAuthority;
+	},
 ): Promise<PocketOwnerRecovery> {
 	const now = input.now ?? Date.now();
 	if (!/^[0-9a-f-]{36}$/.test(input.recoveryId) || !/^[A-Za-z0-9_-]{43}$/.test(input.token) || !isTime(now))
@@ -916,53 +923,73 @@ async function openPeople(
 			return session.issued;
 		}, owner);
 	});
+	function watch(
+		actor: PocketAuthority,
+		permission: PocketPermission,
+		resource: string | undefined,
+		ttlMs: number | null,
+	): PocketAuthorityLease {
+		const { s } = bound(actor, permission, resource);
+		if (
+			authorityWatchers.size >= MAX_SESSIONS ||
+			(ttlMs !== null && (!Number.isSafeInteger(ttlMs) || ttlMs < 1 || ttlMs > 600000))
+		)
+			throw new Error("Invalid bounded WebUI authorization scope");
+		const deadline = ttlMs === null ? s.expiresAt : Math.min(s.expiresAt, time() + ttlMs);
+		const controller = new AbortController();
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		let unsubscribe: (() => void) | undefined;
+		function close() {
+			if (controller.signal.aborted) return;
+			authorityWatchers.delete(recheck);
+			if (timer) clearTimeout(timer);
+			unsubscribe?.();
+			controller.abort(new Error("WebUI authorization ended"));
+		}
+		function check() {
+			try {
+				if (controller.signal.aborted || time() >= deadline) deny();
+				bound(actor, permission, resource);
+			} catch {
+				close();
+				deny();
+			}
+		}
+		function recheck() {
+			try {
+				check();
+			} catch {
+				/* Cancellation is delivered by the signal. */
+			}
+		}
+		// A login may last 30 days; Node treats a larger-than-int32 timeout as 1 ms.
+		function arm() {
+			const remaining = deadline - time();
+			if (remaining <= 0) return close();
+			timer = setTimeout(remaining > 0x7fffffff ? arm : close, Math.min(remaining, 0x7fffffff));
+			timer.unref();
+		}
+		authorityWatchers.add(recheck);
+		try {
+			unsubscribe = runtime.root().subscribe(recheck);
+			arm();
+		} catch (error) {
+			close();
+			throw error;
+		}
+		return Object.freeze({ id: s.id, signal: controller.signal, check, close });
+	}
 	return Object.freeze({
 		lease: (
 			actor: PocketAuthority,
 			permission: PocketPermission,
 			options: { resourceId?: string; ttlMs?: number } = {},
-		): PocketAuthorityLease => {
-			const { s } = bound(actor, permission, options.resourceId);
-			const ttlMs = options.ttlMs ?? 600000;
-			if (
-				!Number.isSafeInteger(ttlMs) ||
-				ttlMs < 1 ||
-				ttlMs > 600000 ||
-				authorityWatchers.size >= MAX_SESSIONS
-			)
-				throw new Error("Invalid bounded WebUI authorization scope");
-			const deadline = Math.min(s.expiresAt, time() + ttlMs);
-			const controller = new AbortController();
-			let timer: ReturnType<typeof setTimeout> | undefined;
-			let unsubscribe: (() => void) | undefined;
-			function close() {
-				if (controller.signal.aborted) return;
-				authorityWatchers.delete(recheck);
-				if (timer) clearTimeout(timer);
-				unsubscribe?.();
-				controller.abort(new Error("WebUI authorization ended"));
-			}
-			function check() {
-				try {
-					if (controller.signal.aborted || time() >= deadline) deny();
-					bound(actor, permission, options.resourceId);
-				} catch {
-					close();
-					deny();
-				}
-			}
-			function recheck() {
-				try {
-					check();
-				} catch {
-					/* Cancellation is delivered by the signal. */
-				}
-			}
-			authorityWatchers.add(recheck);
-			unsubscribe = runtime.root().subscribe(recheck);
-			timer = setTimeout(close, Math.max(1, deadline - time()));
-			timer.unref();
-			return Object.freeze({ id: s.id, signal: controller.signal, check, close });
+		): PocketAuthorityLease => watch(actor, permission, options.resourceId, options.ttlMs ?? 600000),
+		watchRead: (actor: PocketAuthority, resourceId: string, lifetime: AbortSignal) => {
+			lifetime.throwIfAborted();
+			const observer = watch(actor, "read", resourceId, null);
+			lifetime.addEventListener("abort", observer.close, { once: true, signal: observer.signal });
+			return observer.signal;
 		},
 		mode: () => {
 			ready();

@@ -4,9 +4,12 @@ import { createPocketPeople, createPocketWorkspace } from "@pakka/server/pocket"
 import { POCKET_VERSION, decodePocketResponse } from "@pakka/protocol/pocket";
 import { createPocketHttp } from "../src/http.ts";
 
-export async function fixture(transport: { readonly maxConnections?: number } = {}) {
+export async function fixture(
+	transport: { readonly maxConnections?: number; readonly pollMs?: number } = {},
+	clock: { readonly now?: () => number; readonly sessionTtlMs?: number } = {},
+) {
 	const m = await runtimeFixture();
-	const people = await createPocketPeople({ runtime: m.runtime, namespace: "people" });
+	const people = await createPocketPeople({ runtime: m.runtime, namespace: "people", ...clock });
 	const session = await people.initializeOwner("Owner");
 	const actor = await people.authenticate(session.token);
 	const workspace = createPocketWorkspace({

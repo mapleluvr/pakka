@@ -135,6 +135,8 @@ function refreshTool(getRuntime: () => Runtime, checkRefresh: (ref: Conversation
 
 ## 主请求核对与续行
 
+已派发失败后的手动和自动补发见[主生成重试](GENERATION-RETRY.md)。每次派发独立占用主请求预算。下述原请求核对和未派发续行保留各自的适用条件。
+
 给定当前 `ConversationRef`，`runtime.primaryWork(ref, query, check)` 返回 `PrimaryWork | null`。空查询选最近工作；`receiptId` 取 Host 接纳回执或 Catalog delivery 的 **id**，`workId` 固定这项工作，`continuationId` 查续行。同传的标识都要匹配。未找到关联时返回 null；不把升级前的回执推定为未发送。使用当前目标的同步读授权，取得证据前和发布前都核对。查询不准备模型、不启动任务、不排空队列，也不调用投递或恢复。按需调用 `prepareHistory(ref, check)` 装载完整历史 frame，再通过有权的策略读取；lazy 模式下只查工作本身保持冷态。完整装载可能占用与历史相称的时间和内存。
 
 - 原生输入 placement 关联工作与回执。尚在队列的输入保持原队列语义；进入 generation 的 steer 按原顺序纳入。每组工具以 assistant entry 和 result entry 列出，`complete` 表示配对完整；实际外部效果由工具的回执核对。模型、目录等变更轮换引用后用新的有效引用查询同一 Conversation。
@@ -231,6 +233,8 @@ try {
 受信任 bootstrap 使用 `runtime.readConversation(ref, check, { limit, beforeEntryId })` 取得冻结的 `ConversationSnapshot`：已提交消息、display records、live tools 和 usage。只投影所选 Conversation，不返回原生 handles、system/config/provider identity。异步读取完成后重验 `check`。每页最多 256 entries，JSON envelope 上限 2 MiB；`entriesTruncated` 表示还有更早记录。使用响应的 `olderBeforeId` 作为下一页的 `beforeEntryId` 读取更早记录。读取只作授权观察，不启动模型或提交存储。
 
 在当前 Conversation 上，`runtime.readTranscript(ref, check, request, signal?)` 按 `TranscriptRequest` 返回 `TranscriptResult`。用 `kind: "window"` 读取指定条目前后或最新一页；用 `kind: "search"` 搜索已提交的公开正文。可信调用方按原关键词、目标和权限绑定续查位置 `position` 与 `version`，每次核对覆盖和缺口。未加载来源的 `readStoredConversation` 也接收这两类查询，沿用已有只读源校验。两端均不准备执行帧、不恢复写入。面向客户端的游标封装、字段与可用时间见[按命中查阅历史](CONVERSATION-READING.md)。
+
+受信宿主调用同步的 `runtime.readAssistantText(ref, check, request)`，以 `AssistantTextRequest` 请求 `AssistantTextResult`。每次核验引用与当前读权限。返回的 live 位置是 UTF-16 码元，stored 只提供原条目落点。精确范围、回收及公开服务约定见[助手正文](ASSISTANT-TEXT.md)。
 
 ### 冷观察、预览与完整内容
 

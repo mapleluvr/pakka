@@ -1,0 +1,11 @@
+# 主生成重试核验 · 2026-12-30
+
+本地 Windows，基线 `b6d6f853a181b826cef9f63af0bdebcc8614a1b0` 上的 Intelligent UI 与本轮重试改动。R3 原始 616 输入集合 SHA-256 `a6ef934bd18ae8aa10004cc633c520d78f142bae642ba3e786327823a730e3dc`，七包 release.json SHA-256 `926a1582d3d9891e6b6654fe0237efb7fe49e57e443364ff51a363265f51ba52`。独立安装核对 14,910 项。相对 R2 仅 Agent 归档变化，服务协议与 Client 相同。
+
+- 变更分类：Client 边界测试覆盖封闭解码与原命令核对；WebUI 实宿主测试覆盖身份、排程和原生持久化；独立子进程用实际终止验证崩溃，HTTP 回环核算请求次数。临时实验保留在本地，不将长等待或重复矩阵加入仓内日常用例。
+- R2 完整 release（279 文件，4 workers）：1,028 过、1 失败、2 跳过。失败为 pocket-browser 的 completed click 跨重开用例在首次 snapshot 返回 authority/origin denied，未到重开。未更改该测试或放宽浏览器授权；同一用例分别在修复前和 R3 聚焦复测通过，首次失败原因未确定。R3 未重跑整套。
+- R3 官方 pack、check、OpenSpec strict、6 文件聚焦回归通过（73 过，2 跳过）：重试、primary-request、webui-services、stored-history、launcher、pocket-browser。覆盖工具后仅补生成、并发唯一胜者、撤权、子 Session 默认、改口、停止、两种预算、旧回执与跨页计数。
+- 已安装 R3，合成配置和原生库，三个本地响应模拟器：Chat Completions 固定 5 秒 × 20，21 次 HTTP、每次只有一条用户输入、20 次补发；Responses 指数实测间隔 2046/4045/8072 ms；Messages 两次固定补发。重开读取匹配归档。另核 TPM 暂缓与真余额拒绝、仅思考中断、停止、可见正文未决、单次 500/502/504。未连接外部模型，未推断真实计费。
+- 主 Agent 自查降级：等待中杀死隔离写进程，按原 claim 核对退出并恢复后到期仅补一次；已收到第二次 HTTP 而未回包时终止，同一原库重开 R2 曾误报 running，R3 为 unknown，合计 2 次、保留补发 1、无动作、无第三次派发。进入历史仍可核对。未测真实供应商和 GUI 实机。
+
+受限本地证据包 `pakka-generation-retry-R3-20261230.zip`（346,386 B）整体 SHA-256 `ff62d68d089563ed7fe72ada33a462528c28342c4c4ed9e444fccd066ac194fe`。
