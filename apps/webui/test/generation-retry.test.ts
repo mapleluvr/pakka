@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { fork } from "node:child_process";
 import { recoverStorageWriter } from "@pakka/agent";
+import { listenHttp } from "@pakka/server/http-listener";
 import { mkdir, mkdtemp, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
@@ -16,7 +17,8 @@ import {
 } from "@pakka/client/webui";
 import { startPocket } from "../src/bootstrap.ts";
 
-async function setup(codes: number[], max = 48) {
+type Outcome = number | "disconnect" | "tool-fragment" | { error: string };
+async function setup(codes: Outcome[], max = 48) {
 	const dir = await mkdtemp(join(tmpdir(), "replacement-"));
 	const calls: string[] = [];
 	let tools = 0;
@@ -25,6 +27,12 @@ async function setup(codes: number[], max = 48) {
 		for await (const x of req) b += x;
 		calls.push(b);
 		const code = codes.shift() ?? 200;
+		if (code === "disconnect") return res.destroy();
+		if (typeof code === "object") {
+			res.writeHead(200, { "content-type": "text/event-stream" });
+			res.end(`data: ${JSON.stringify({ error: { message: code.error } })}\n\n`);
+			return;
+		}
 		if (code === 429 || code === 431) {
 			res.writeHead(429, { "content-type": "application/json", "Retry-After": "2" });
 			res.end(
@@ -37,7 +45,7 @@ async function setup(codes: number[], max = 48) {
 			);
 			return;
 		}
-		if (code >= 300) {
+		if (typeof code === "number" && code >= 300) {
 			res.writeHead(code, { "content-type": "application/json" });
 			res.end(JSON.stringify({ error: { type: "server_error", message: "overloaded" } }));
 			return;
@@ -56,6 +64,15 @@ async function setup(codes: number[], max = 48) {
 					"\n\n",
 			);
 		send({ role: "assistant" });
+		if (code === "tool-fragment") {
+			send({
+				tool_calls: [
+					{ index: 0, id: "partial", type: "function", function: { name: "stamp", arguments: "{" } },
+				],
+			});
+			setTimeout(() => res.destroy(), 160);
+			return;
+		}
 		if (code === 2 || code === 3) {
 			send(code === 2 ? { reasoning_content: "read-only" } : { content: "partial answer" });
 			setTimeout(() => res.destroy(), 160);
@@ -74,10 +91,7 @@ async function setup(codes: number[], max = 48) {
 		}
 		res.end("data: [DONE]\n\n");
 	});
-	model.listen(0, "127.0.0.1");
-	await once(model, "listening");
-	const addr = model.address();
-	assert.ok(addr && typeof addr === "object");
+	const addr = await listenHttp(model, { host: "127.0.0.1" });
 	const runtime = {
 		cwd: dir,
 		dataDir: join(dir, "data"),
@@ -306,29 +320,91 @@ test("Retry-After reserves no click: a temporary TPM quota and a billing denial 
 	await q.until("done");
 	assert.equal(h.calls.length, 4);
 	await q.submit("gateway");
-	const gateway = await q.until("failed");
-	assert.deepEqual(gateway.actions, ["now"]);
-	assert.equal(gateway.dueAt, null);
+	const gateway = await q.until("waiting");
+	assert.deepEqual(gateway.actions, ["now", "stop"]);
+	assert.ok(gateway.dueAt);
+	assert.equal((await q.until("done")).automatic, 1);
 });
-test("observed answer fragments are not an automatic retry; unresolved work does not block a separate user input", async (t) => {
-	const h = await setup([2, 3, 200]);
+test("fallback respects the original retry budget across in-stream errors and a missing status after a completed tool", async (t) => {
+	const h = await setup([1, { error: "Service temporarily unavailable. [code=20000]" }, "disconnect", 200]);
 	t.after(h.close);
 	const q = await h.open();
 	await q.set(fixed);
 	await q.submit();
-	const thought = await q.until("failed");
+	const current = (await q.read()).current!;
+	assert.equal(current.state, "waiting");
+	const done = await q.until("done");
+	assert.deepEqual(
+		done.attempts.map((step) => step.trigger),
+		["initial", "automatic", "automatic"],
+	);
+	assert.equal(done.automatic, 2);
+	assert.equal(h.calls.length, 4);
+	assert.equal(h.tools(), 1);
+	for (const body of h.calls.slice(1)) assert.equal(body.split("SAVED-ONLY-ONCE").length, 2);
+});
+
+test("a settled but unfamiliar stream error remains manually recoverable with automatic retry off", async (t) => {
+	const h = await setup([{ error: "backend error 817" }, 200]);
+	t.after(h.close);
+	const q = await h.open();
+	await q.submit();
+	const failed = (await q.read()).current!;
+	assert.equal(failed.dueAt, null);
+	assert.deepEqual(failed.actions, ["now"]);
+	assert.equal(
+		(await q.client.request({ op: "generation-retry.write", change: q.action(failed) })).status,
+		"accepted",
+	);
+	assert.equal((await q.until("done")).retries, 1);
+	assert.equal(h.calls.length, 2);
+});
+
+test("explicit stream refusals do not spend retries", async (t) => {
+	const errors = [
+		["invalid_api_key", "auth"],
+		["insufficient_quota", "quota"],
+		["maximum context length exceeded", "context"],
+		["invalid_request_error", "rejected"],
+	] as const;
+	const h = await setup(errors.map(([error]) => ({ error })));
+	t.after(h.close);
+	const q = await h.open();
+	await q.set(fixed);
+	for (const [message, reason] of errors) {
+		await q.submit(message);
+		const item = (await q.read()).current!;
+		assert.equal(item.reason, reason);
+		assert.deepEqual(item.actions, []);
+		assert.equal(item.dueAt, null);
+	}
+	assert.equal(h.calls.length, errors.length);
+});
+
+test("observed answer and tool fragments block fallback; thinking alone can resume until superseded", async (t) => {
+	const h = await setup([2, 3, "tool-fragment", 200]);
+	t.after(h.close);
+	const q = await h.open();
+	await q.set(fixed);
+	await q.submit();
+	const thought = (await q.read()).current!;
 	assert.equal(thought.reason, "interrupted");
-	assert.deepEqual(thought.actions, ["now"]);
-	await q.submit("partial");
-	const body = await q.until("unknown");
-	assert.deepEqual(body.actions, []);
+	assert.equal(thought.state, "waiting");
+	assert.deepEqual(thought.actions, ["now", "stop"]);
+	for (const prompt of ["partial", "incomplete tool"]) {
+		await q.submit(prompt);
+		const body = (await q.read()).current!;
+		assert.equal(body.state, "unknown");
+		assert.deepEqual(body.actions, []);
+	}
+	assert.equal(h.tools(), 0);
 	const next = await q.submit("new request");
 	assert.equal(next.status, "done");
 	assert.equal(
 		(await q.client.request({ op: "generation-retry.write", change: q.action(thought) })).status,
 		"rejected",
 	);
-	assert.equal(h.calls.length, 3);
+	assert.equal(h.calls.length, 4);
 });
 
 test(
@@ -345,10 +421,7 @@ test(
 			res.writeHead(503, { "content-type": "application/json" });
 			res.end(JSON.stringify({ error: { type: "server_error", message: "overloaded" } }));
 		});
-		provider.listen(0, "127.0.0.1");
-		await once(provider, "listening");
-		const addr = provider.address();
-		assert.ok(addr && typeof addr === "object");
+		const addr = await listenHttp(provider, { host: "127.0.0.1" });
 		const child = fork(new URL("./generation-retry-child.ts", import.meta.url), [cwd, String(addr.port)], {
 			execArgv: ["--experimental-strip-types"],
 			silent: true,
