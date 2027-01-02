@@ -34,6 +34,29 @@
 
 Node 的 `publicOrigin`、trusted proxy 和 TLS 约束保持原实现：带 forwarding/trusted-peer 元数据的代理模式需要显式 HTTPS public origin；本地 HTTP origin 模式不靠伪造这些头部绕过要求。客户端、HTTP boundary 和受权服务缺一不可。
 
+### 核对原操作
+
+工作台、服务和扩展 RPC 的失败都可以通过同一公开类型读取。兼容旧版或前置校验没有诊断的情况：
+
+```ts
+import { PocketRemoteError, type PocketDiagnostic } from "@pakka/client/pocket";
+
+function diagnostic(error: unknown): PocketDiagnostic | undefined {
+	return error instanceof PocketRemoteError ? error.diagnostic : undefined;
+}
+```
+
+- `channel` 标识 `pocket`、`webui` 或 `extension-rpc`。`stage` 从 `prepare`、`transport`、`body`、`decode`、`correlate` 到 `service` 或 `adopt`，表示失败所在环节。`reason` 描述本机取消、截止、绑定、传输、正文、解码、版本、原号、服务身份、命令结果、HTTP 状态或服务错误。枚举以导出类型为准。只记录这些有限字段；异常对象还含原号，不能整件转存为诊断事件。
+- `handedOff` 只确认调用过配置的 fetch；`httpStatus` 是 Client 可见的响应状态或 null，响应也可能由宿主桥接层形成。`correlation` 为 `unverified`、`mismatch` 或 `matched`。例如 503 携占位号时保留状态与错号，不能据此认领服务拒绝。合法匹配的服务错误沿用原 code 与 outcome。对未握手或丢失绑定的本机拒绝，先查 `prepare/binding`，不能据此裁定服务端撤权。
+- `cancellation` 保留首次来源 `caller`、`deadline` 或 null。准备时已取消为 `UNKNOWN/denied`，本次未交给端口；等候中断而无可核对结果为 `UNKNOWN/unknown`。本机截止只限定等待，不能推断远端执行、停止或计费。没有诊断时保留旧版已知结果，未证实的原因留空。
+- 已放弃的读取即使收到匹配空页，也不能替换当前视图。调用方在返回后仍须核当前登录、绑定代次、目标与请求轮次。已通过完整校验的写回执按原意图收存；调用方中止本身不会抹掉已交付的合格回执。失去响应时优先查原号；误配、空结果、失权都不能成为重发依据。
+
+`conversation.lookup` 核对 `conversation.set` 时，使用原目标（包括当时的 profile 和 incarnation）、原号与原输入。服务在当前管理权限下，按 Session、Conversation 和 key 定位账本，再按本人、原号和原指纹核对。改名后换代、后来再次改名均可返回历史版本；重写目标或参数会改变指纹。要提交下一次修改，另取当前完整目标和版本。
+
+核对主生成时，先从本人原回执取得工作，按 workId 和 attemptId 关联[重试记录](GENERATION-RETRY.md)。工作级 unresolved、某次重试的原因和本次动作资格各有含义。后续尝试成功不结算更早的未决尝试；当前记录已经变化时，按原条目再查。未覆盖的尝试和外部效果保持待核。
+
+模型目录也有不同的读取成本：`model-catalog.read` 返回宿主投影；`provider-models.list` 可向已配置提供商发起新请求；`model-reference.read` 在首次、过期或主动刷新时可能取用公共参考目录并复用在途请求；`model-catalog.refresh` 受网络与宿主离线策略约束。保存设置、载入宿主与取回外部清单分别核对。再次列举或刷新须按新取用处理。
+
 ## 3. 新服务操作
 
 `createPocketClient()` 与 `createWebUiServiceClient()` 支持实例级 `options.fetch`。终端可在同一 origin 下绑定自己的 Cookie 和 CSRF，浏览器默认使用原生 fetch。

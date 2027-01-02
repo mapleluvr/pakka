@@ -1,5 +1,5 @@
 import { deviceTransport, remoteTransportMode, validateTransportOptions } from "./device-transport.ts";
-import { PocketRemoteError } from "./pocket.ts";
+import { checkStart, PocketRemoteError, rpcAttempt } from "./rpc-attempt.ts";
 import { identity } from "@pakka/protocol";
 import type { PocketClientOptions, PocketRequestOptions } from "./pocket.ts";
 import type { AgentRef } from "@pakka/protocol/pocket";
@@ -133,16 +133,11 @@ export function bindExtensionService(
 				signal: optionsFor(options).signal!,
 			});
 		},
-		call(action, value = {}, options = {}) {
+		async call(action, value = {}, options = {}) {
 			const requestId = options.requestId ?? globalThis.crypto.randomUUID();
+			checkStart("extension-rpc", requestId, input.signal.aborted ? input.signal : options.signal);
 			const backend = input.backend();
-			if (
-				input.signal.aborted ||
-				options.signal?.aborted ||
-				backend?.facet !== "backend" ||
-				backend.manifest.id !== extension ||
-				backend.phase !== "ready"
-			)
+			if (backend?.facet !== "backend" || backend.manifest.id !== extension || backend.phase !== "ready")
 				return Promise.reject(new PocketRemoteError("UNSUPPORTED", "denied", requestId));
 			return correlated(
 				client.call(
@@ -219,73 +214,108 @@ export function createExtensionClient(
 	): Promise<ExtensionResult> {
 		const requestId = input.requestId ?? globalThis.crypto.randomUUID(),
 			encoded = decodeExtensionRequest({ version: EXTENSION_VERSION, requestId, command });
+		const rpc = rpcAttempt("extension-rpc", requestId, input.signal);
 		const personId = options.personId?.() ?? null;
 		const expectedServer = options.serverId?.() ?? serverId;
-		if (input.signal?.aborted || (independent && (!identity(personId) || !identity(expectedServer))))
-			throw new PocketRemoteError("FORBIDDEN", "denied", requestId);
-		const controller = new AbortController(),
-			abort = () => controller.abort();
-		input.signal?.addEventListener("abort", abort, { once: true });
-		const timer = setTimeout(abort, timeoutMs);
+		if (independent && (!identity(personId) || !identity(expectedServer)))
+			rpc.fail("prepare", "binding", "FORBIDDEN");
 		try {
 			const transport = deviceTransport(options);
-			const response = await (options.fetch ?? fetch)(url, {
-				method: "POST",
-				headers: {
-					"Content-Type": "application/json",
-					...transport.headers,
-					...(independent ? { "X-Pakka-Person": personId!, "X-Pakka-Server": expectedServer! } : {}),
+			const { raw, ok } = await rpc.send(
+				options.fetch ?? fetch,
+				url,
+				{
+					method: "POST",
+					headers: {
+						"Content-Type": "application/json",
+						...transport.headers,
+						...(independent ? { "X-Pakka-Person": personId!, "X-Pakka-Server": expectedServer! } : {}),
+					},
+					body: JSON.stringify(encoded),
+					credentials: transport.credentials,
+					cache: "no-store",
+					redirect: "error",
 				},
-				body: JSON.stringify(encoded),
-				credentials: transport.credentials,
-				cache: "no-store",
-				redirect: "error",
-				signal: controller.signal,
-			});
-			const reader = response.body?.getReader();
-			if (!reader) throw new Error("Missing extension body");
-			const decoder = new TextDecoder("utf-8", { fatal: true });
-			let text = "",
-				bytes = 0;
-			try {
-				for (;;) {
-					const chunk = await reader.read();
-					if (chunk.done) break;
-					bytes += chunk.value.byteLength;
-					if (bytes > 2097152) {
-						await reader.cancel();
-						throw new Error("Extension response capacity");
-					}
-					text += decoder.decode(chunk.value, { stream: true });
-				}
-				text += decoder.decode();
-			} finally {
-				reader.releaseLock();
-			}
-			let raw: unknown;
-			try {
-				raw = JSON.parse(text);
-			} catch {
-				throw new Error("Malformed extension JSON");
-			}
+				timeoutMs,
+				2097152,
+			);
+			rpc.checkVersion(raw, EXTENSION_VERSION);
 			const decoded = decodeExtensionResponse(raw, requestId);
+			if (expectedServer && decoded.serverId !== expectedServer) rpc.fail("correlate", "identity");
 			if (
-				(expectedServer && decoded.serverId !== expectedServer) ||
 				(options.personId && options.personId() !== personId) ||
 				(options.serverId && options.serverId() !== expectedServer)
 			)
-				throw new Error("Changed extension binding");
+				rpc.fail("correlate", "binding");
+			rpc.match();
 			if ("error" in decoded)
-				throw new PocketRemoteError(decoded.error.code, decoded.error.outcome, requestId);
-			if (!response.ok) throw new Error("Unconfirmed extension status");
+				return rpc.fail("service", "service", decoded.error.code, decoded.error.outcome);
+			if (!ok) rpc.fail("correlate", "http");
+			const op = encoded.command,
+				result = decoded.result;
+			if (!matches(op, result, personId)) rpc.fail("correlate", "result");
+			if (
+				op.op !== "call" &&
+				op.op !== "control" &&
+				!(op.op === "material" && (op.input.action === "publish" || op.input.action === "revoke"))
+			)
+				rpc.current("adopt");
 			serverId = decoded.serverId;
 			return decoded.result;
 		} catch (error) {
-			if (error instanceof PocketRemoteError) throw error;
-			throw new PocketRemoteError("UNKNOWN", "unknown", requestId);
+			return rpc.failed(error);
 		} finally {
-			clearTimeout(timer);
-			input.signal?.removeEventListener("abort", abort);
+			rpc.finish();
+		}
+	}
+	function matches(command: ExtensionCommandEnvelope, result: ExtensionResult, actor: string | null) {
+		if (result.kind === "operation" && actor && result.operation.actorId !== actor) return false;
+		switch (command.op) {
+			case "list":
+				return result.kind === "registrations";
+			case "admission":
+				return result.kind === "admission";
+			case "material":
+				return result.kind === "material" && result.value.action === command.input.action;
+			case "operation":
+				return result.kind === "operation" && result.operation.id === command.id;
+			case "operationByRequest":
+				return (
+					result.kind === "operation" &&
+					result.operation.extension === command.request.extension &&
+					result.operation.requestId === command.request.requestId
+				);
+			case "call": {
+				const { call } = command;
+				if (
+					result.kind !== "operation" ||
+					result.operation.extension !== call.extension ||
+					result.operation.action !== call.action ||
+					result.operation.requestId !== call.requestId
+				)
+					return false;
+				const action = declarations
+					.get(call.extension + ":" + call.generation)
+					?.manifest.actions.find((row) => row.id === call.action);
+				if (result.operation.state === "done" && action) decodeValue(action.output, result.operation.value);
+				return true;
+			}
+			case "control":
+			case "controlByRequest": {
+				if (result.kind !== (command.op === "control" ? "control" : "control-operation")) return false;
+				const row = result.receipt;
+				if (!row) return command.op === "controlByRequest";
+				const original = command.op === "control" ? command.change : command.original;
+				return (
+					row.extension === original.extension &&
+					row.facet === original.facet &&
+					row.requestId === original.requestId &&
+					(!options.personId || row.actorId === actor) &&
+					(command.op === "controlByRequest" ||
+						(row.action === command.change.action &&
+							row.expectedGeneration === command.change.expectedGeneration))
+				);
+			}
 		}
 	}
 	const unknown = (requestId?: string): never => {
@@ -299,6 +329,7 @@ export function createExtensionClient(
 	return Object.freeze({
 		materials: materialClient(request, () => options.personId?.() ?? null),
 		admission: async (target: AgentRef, offers: readonly ModOffer[], input: PocketRequestOptions = {}) => {
+			checkStart("extension-rpc", input.requestId ?? "unconfirmed", input.signal);
 			const key = scope(target),
 				previous = selections.get(key);
 			const turn: { proof?: string; ready?: Promise<unknown>; actions?: ModAdmission["actions"] } = {};
@@ -308,7 +339,7 @@ export function createExtensionClient(
 			const command = structuredClone({ op: "admission" as const, target, offers, channel });
 			const selection = async () => {
 				if (previous?.ready) await previous.ready.catch(() => {});
-				if (selections.get(key) !== turn || input.signal?.aborted) return unknown(input.requestId);
+				if (selections.get(key) !== turn) return unknown(input.requestId);
 				const result = await request(command, input);
 				if (
 					result.kind !== "admission" ||
@@ -389,38 +420,17 @@ export function createExtensionClient(
 				? selection.proof
 				: undefined;
 			const result = await request({ op: "call", call, ...(proof ? { proof, channel } : {}) }, input);
-			if (
-				result.kind !== "operation" ||
-				result.operation.extension !== call.extension ||
-				result.operation.action !== call.action ||
-				result.operation.requestId !== call.requestId
-			)
-				return unknown(input.requestId);
-			const action = declarations
-				.get(call.extension + ":" + call.generation)
-				?.manifest.actions.find((row) => row.id === call.action);
-			if (result.operation.state === "done" && action) {
-				try {
-					decodeValue(action.output, result.operation.value);
-				} catch {
-					return unknown(input.requestId);
-				}
-			}
+			if (result.kind !== "operation") return unknown(input.requestId);
 			return correlated(result.operation, input);
 		},
 		operation: async (id: string, input: PocketRequestOptions = {}) => {
 			const result = await request({ op: "operation", id }, input);
-			if (result.kind !== "operation" || result.operation.id !== id) return unknown(input.requestId);
+			if (result.kind !== "operation") return unknown(input.requestId);
 			return correlated(result.operation, input);
 		},
 		operationByRequest: async (original: ExtensionOperationRequest, input: PocketRequestOptions = {}) => {
 			const result = await request({ op: "operationByRequest", request: original }, input);
-			if (
-				result.kind !== "operation" ||
-				result.operation.extension !== original.extension ||
-				result.operation.requestId !== original.requestId
-			)
-				return unknown(input.requestId);
+			if (result.kind !== "operation") return unknown(input.requestId);
 			return correlated(result.operation, input);
 		},
 		control: async (change: ExtensionFacetControl, input: PocketRequestOptions = {}) => {
@@ -428,15 +438,7 @@ export function createExtensionClient(
 				{ op: "control", change },
 				{ ...input, requestId: input.requestId ?? change.requestId },
 			);
-			if (
-				result.kind !== "control" ||
-				result.receipt.extension !== change.extension ||
-				result.receipt.facet !== change.facet ||
-				result.receipt.requestId !== change.requestId ||
-				result.receipt.action !== change.action ||
-				result.receipt.expectedGeneration !== change.expectedGeneration ||
-				(options.personId && result.receipt.actorId !== options.personId())
-			)
+			if (result.kind !== "control" || (options.personId && result.receipt.actorId !== options.personId()))
 				return unknown(input.requestId ?? change.requestId);
 			if (change.facet === "backend")
 				for (const [key, row] of declarations)
@@ -447,13 +449,7 @@ export function createExtensionClient(
 			const result = await request({ op: "controlByRequest", original }, input);
 			if (result.kind !== "control-operation") return unknown(input.requestId);
 			const receipt = result.receipt;
-			if (
-				receipt &&
-				(receipt.extension !== original.extension ||
-					receipt.facet !== original.facet ||
-					receipt.requestId !== original.requestId ||
-					(options.personId && receipt.actorId !== options.personId()))
-			)
+			if (receipt && options.personId && receipt.actorId !== options.personId())
 				return unknown(input.requestId);
 			return receipt;
 		},

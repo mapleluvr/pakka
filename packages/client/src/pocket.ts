@@ -7,13 +7,7 @@ import {
 	POCKET_MAX_BYTES,
 } from "@pakka/protocol/pocket";
 import { identity } from "@pakka/protocol";
-import type {
-	AgentRef,
-	PocketCommand,
-	PocketResult,
-	PocketErrorCode,
-	PocketSnapshot,
-} from "@pakka/protocol/pocket";
+import type { AgentRef, PocketCommand, PocketResult, PocketSnapshot } from "@pakka/protocol/pocket";
 export type * from "@pakka/protocol/pocket";
 export interface PocketClientOptions {
 	readonly endpoint: string;
@@ -37,18 +31,8 @@ export interface PocketClient {
 	/** Explicit fresh authorization read. Does not replay any earlier command. */
 	reconnect(options?: PocketRequestOptions): Promise<Extract<PocketClientResult, { kind: "list" }>>;
 }
-export class PocketRemoteError extends Error {
-	readonly code: PocketErrorCode;
-	readonly outcome: "denied" | "unknown";
-	readonly requestId: string;
-	constructor(code: PocketErrorCode, outcome: "denied" | "unknown", requestId: string) {
-		super(outcome === "denied" ? "WebUI request refused" : "WebUI operation outcome unconfirmed");
-		this.name = "PocketRemoteError";
-		this.code = code;
-		this.outcome = outcome;
-		this.requestId = requestId;
-	}
-}
+import { PocketRemoteError, rpcAttempt } from "./rpc-attempt.ts";
+export { PocketRemoteError, type PocketDiagnostic } from "./rpc-attempt.ts";
 const sameRef = (a: AgentRef, b: AgentRef): boolean =>
 	a.key === b.key &&
 	a.sessionId === b.sessionId &&
@@ -339,29 +323,41 @@ function correlated(command: PocketCommand, result: PocketResult, personId?: str
 			return result.kind === "updated";
 	}
 }
-async function readBody(response: Response): Promise<string> {
-	const reader = response.body?.getReader();
-	if (!reader) throw new Error("Missing WebUI response");
-	const decoder = new TextDecoder("utf-8", { fatal: true });
-	let bytes = 0,
-		text = "";
-	try {
-		for (;;) {
-			const chunk = await reader.read();
-			if (chunk.done) break;
-			bytes += chunk.value.byteLength;
-			if (bytes > POCKET_MAX_BYTES) {
-				await reader.cancel();
-				throw new Error("WebUI response capacity");
-			}
-			text += decoder.decode(chunk.value, { stream: true });
-		}
-		return text + decoder.decode();
-	} finally {
-		reader.releaseLock();
-	}
-}
-/** Fetch-only, same-origin cookie client. No provider configuration, Node globals or automatic mutation replay. */
+// A valid receipt from an effectful request remains evidence even if the caller
+// has left. A read (including a lookup) must still be wanted at adoption.
+const effects: ReadonlySet<PocketCommand["op"]> = new Set([
+	"navigation.update",
+	"session.reopen",
+	"session.create",
+	"notification.subscribe",
+	"notification.unsubscribe",
+	"notification.preferences",
+	"creation.directory.create",
+	"directory.create",
+	"configure.agent",
+	"credential.replace",
+	"credential.clear",
+	"conversation.set",
+	"create",
+	"configure",
+	"fork",
+	"collaboration.post",
+	"collaboration.note",
+	"collaboration.react",
+	"collaboration.pin",
+	"collaboration.driver",
+	"collaboration.presence",
+	"display",
+	"submit",
+	"withdraw",
+	"invite",
+	"session.rotate",
+	"abort",
+	"person.set",
+	"person.revoke",
+	"invite.revoke",
+	"session.logout",
+]); /** Fetch-only, same-origin cookie client. No provider configuration, Node globals or automatic mutation replay. */
 export function createPocketClient(options: PocketClientOptions): PocketClient {
 	validateTransportOptions(options);
 	let endpoint: URL;
@@ -396,57 +392,54 @@ export function createPocketClient(options: PocketClientOptions): PocketClient {
 		const requestId = input.requestId ?? globalThis.crypto.randomUUID();
 		if (!identity(requestId)) throw new Error("Invalid WebUI request identity");
 		const encoded = decodePocketRequest({ version: POCKET_VERSION, requestId, command });
-		const generation = command.op === "hello" ? ++bindingGeneration : bindingGeneration;
-		if (input.signal?.aborted || (independent && command.op !== "hello" && (!personId || !serverId)))
-			throw new PocketRemoteError("FORBIDDEN", "denied", requestId);
-		const controller = new AbortController(),
-			abort = () => controller.abort();
-		input.signal?.addEventListener("abort", abort, { once: true });
-		const timer = setTimeout(abort, timeoutMs);
+		const rpc = rpcAttempt("pocket", requestId, input.signal);
+		if (independent && command.op !== "hello" && (!personId || !serverId))
+			rpc.fail("prepare", "binding", "FORBIDDEN");
 		try {
 			const transport = deviceTransport(options);
-			const response = await (options.fetch ?? fetch)(url, {
-				method: "POST",
-				headers: {
-					"Content-Type": "application/json",
-					...transport.headers,
-					...(command.op === "hello" ? { "X-Pakka-Node": "1" } : {}),
-					...(independent && command.op !== "hello"
-						? { "X-Pakka-Person": personId!, "X-Pakka-Server": serverId! }
-						: {}),
+			rpc.current("prepare");
+			const generation = command.op === "hello" ? ++bindingGeneration : bindingGeneration;
+			const { raw, ok } = await rpc.send(
+				options.fetch ?? fetch,
+				url,
+				{
+					method: "POST",
+					headers: {
+						"Content-Type": "application/json",
+						...transport.headers,
+						...(command.op === "hello" ? { "X-Pakka-Node": "1" } : {}),
+						...(independent && command.op !== "hello"
+							? { "X-Pakka-Person": personId!, "X-Pakka-Server": serverId! }
+							: {}),
+					},
+					body: JSON.stringify(encoded),
+					redirect: "error",
+					credentials: transport.credentials,
+					cache: "no-store",
 				},
-				body: JSON.stringify(encoded),
-				signal: controller.signal,
-				redirect: "error",
-				credentials: transport.credentials,
-				cache: "no-store",
-			});
-			let raw: unknown;
-			try {
-				raw = JSON.parse(await readBody(response));
-			} catch {
-				throw new PocketRemoteError("UNKNOWN", "unknown", requestId);
-			}
+				timeoutMs,
+				POCKET_MAX_BYTES,
+			);
+			rpc.checkVersion(raw, POCKET_VERSION);
 			const decoded = decodePocketResponse(raw, requestId);
-			if (independent && generation !== bindingGeneration)
-				throw new PocketRemoteError("UNKNOWN", "unknown", requestId);
+			if (independent && generation !== bindingGeneration) rpc.fail("correlate", "binding");
 			if (command.op !== "hello" && serverId && decoded.serverId !== serverId)
-				throw new PocketRemoteError("UNKNOWN", "unknown", requestId);
+				rpc.fail("correlate", "identity");
+			rpc.match();
 			if ("error" in decoded)
-				throw new PocketRemoteError(decoded.error.code, decoded.error.outcome, requestId);
-			if (!response.ok || !correlated(command, decoded.result, personId))
-				throw new PocketRemoteError("UNKNOWN", "unknown", requestId);
+				return rpc.fail("service", "service", decoded.error.code, decoded.error.outcome);
+			if (!ok) rpc.fail("correlate", "http");
+			if (!correlated(encoded.command, decoded.result, personId)) rpc.fail("correlate", "result");
+			if (!effects.has(encoded.command.op)) rpc.current("adopt");
 			if (decoded.result.kind === "hello") {
 				serverId = decoded.serverId;
 				personId = decoded.result.person.id;
 			}
 			return Object.freeze({ ...decoded.result, serverId: decoded.serverId, rpcRequestId: requestId });
 		} catch (error) {
-			if (error instanceof PocketRemoteError) throw error;
-			throw new PocketRemoteError("UNKNOWN", "unknown", requestId);
+			return rpc.failed(error);
 		} finally {
-			clearTimeout(timer);
-			input.signal?.removeEventListener("abort", abort);
+			rpc.finish();
 		}
 	}
 	return Object.freeze({
