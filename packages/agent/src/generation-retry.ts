@@ -129,47 +129,61 @@ export function retryDelay(value: string | undefined, now: number): number | nul
 	const at = /^\d+$/.test(raw) ? now + 1000 * Number(raw) : Date.parse(raw);
 	return Number.isNaN(at) ? null : !Number.isSafeInteger(at) ? Number.MAX_SAFE_INTEGER : Math.max(now, at);
 }
-// Positive transient evidence must be a single HTTP refusal. Text only narrows it.
+// Eligibility belongs to the settled generation. HTTP is evidence for a refusal
+// or backoff, not a prerequisite for recovering from a stream/transport failure.
 export function classifyRetry(
 	statuses: readonly number[],
 	retryAfter: string | undefined,
-	empty: boolean,
+	outcome: "error" | "stopped" | "ineligible",
 	detail: string,
-	interrupted: boolean,
-	stopped: boolean,
 ): Failure {
-	const state = (reason: RetryFailure, automatic = false, manual = false): Failure => ({
-		reason,
-		automatic,
-		manual,
-		notBefore: retryDelay(retryAfter, Date.now()),
-	});
-	if (stopped) return state("stopped", false, true);
-	if (statuses.length !== 1) return state("unknown");
-	const status = statuses[0]!;
-	if (status === 200 && interrupted) return state("interrupted", false, true);
-	if (!empty) return state("unknown");
-	if (status === 401 || status === 403) return state("auth");
+	const state = (reason: RetryFailure): Failure => {
+		const automatic = reason === "interrupted" || reason === "overload" || reason === "rate-limit";
+		return {
+			reason,
+			automatic,
+			manual: automatic || reason === "stopped",
+			notBefore: retryDelay(retryAfter, Date.now()),
+		};
+	};
+	if (outcome === "ineligible" || statuses.length > 1) return state("unknown");
+	if (outcome === "stopped") return state("stopped");
+	const status = statuses[0];
+	const error = detail.toLowerCase().replace(/[_-]/g, " ");
 	if (
-		status === 402 ||
-		/insufficient[_ ]quota|credit|balance|billing|payment|spending|budget|funds|余额|账单|欠费/i.test(detail)
-	)
-		return state("quota");
-	if (
-		/quota|额度/i.test(detail) &&
-		!(
-			status === 429 &&
-			/\b(?:tpm|rpm|rps|tps)\b|(?:requests|tokens)[ _-]+per[ _-]+(?:minute|second)|每分钟|每秒/i.test(detail)
+		status === 401 ||
+		status === 403 ||
+		/(?:incorrect|invalid|missing) api key|authentication (?:error|failed)|unauthorized|permission denied/.test(
+			error,
 		)
 	)
+		return state("auth");
+	const rate = /\b(?:tpm|rpm|rps|tps)\b|(?:requests|tokens) per (?:minute|second)|每分钟|每秒/.test(error);
+	if (
+		status === 402 ||
+		/insufficient (?:quota|funds|credits?|balance)|credits? (?:exhausted|depleted)|billing hard limit|payment required|余额不足|欠费/.test(
+			error,
+		) ||
+		(!rate &&
+			/quota (?:exceeded|exhausted|depleted)|exceeded (?:your )?(?:current )?quota|额度(?:不足|耗尽)/.test(
+				error,
+			))
+	)
 		return state("quota");
-	if (status === 429) return state("rate-limit", true, true);
-	// A gateway may have forwarded the request: manual only, no claim about billing.
-	if ([500, 502, 504].includes(status)) return state("interrupted", false, true);
-	if (status === 503 || status === 529) return state("overload", true, true);
-	if (status === 400 || status === 413 || status === 422)
-		return state(/context|token/i.test(detail) ? "context" : "rejected");
-	return state("unknown");
+	if (
+		status === 413 ||
+		/context (?:length|window) exceeded|maximum context length|prompt (?:is )?too long|上下文(?:过长|超限)/.test(
+			error,
+		)
+	)
+		return state("context");
+	if (status === 429) return state("rate-limit");
+	if (
+		(status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 409) ||
+		/invalid request|model not found|content policy violation/.test(error)
+	)
+		return state("rejected");
+	return state(status === 503 || status === 529 ? "overload" : "interrupted");
 }
 export function settleChain(chain: RetryChain, event: RetryStep) {
 	const spent = chain.steps.filter((s) => s.trigger === "automatic").length;

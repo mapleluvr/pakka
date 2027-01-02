@@ -4646,13 +4646,17 @@ async function primaryErrorTail(
 }
 
 type PrimaryStreamCall = Models["streamSimple"];
+type PrimaryProgress = "empty" | "partial" | "output";
+function hasPrimaryOutput(message: AssistantMessage) {
+	return message.content.some((p) => p.type !== "thinking" && (p.type !== "text" || p.text.length > 0));
+}
 interface PrimaryDispatch {
 	actual?: Model<Api>;
 	payload: (body: unknown, model: Model<Api>) => Promise<unknown>;
 	settle: (
 		message: AssistantMessage,
 		statuses: readonly number[],
-		partial: boolean,
+		progress: PrimaryProgress,
 		setup: boolean,
 		retryAfter?: string,
 	) => Promise<boolean>;
@@ -4678,7 +4682,7 @@ function primaryModelsGuard(base: Models): Models {
 					for (let step = 0; step < 2; step++) {
 						const statuses: number[] = [];
 						let retryAfter: string | undefined;
-						let partial = false;
+						let progress: PrimaryProgress = "empty";
 						// Pi Models runs transformHeaders after resolving auth and before entering
 						// the provider. Track that boundary separately on the adjusted attempt.
 						let setup = true;
@@ -4706,11 +4710,20 @@ function primaryModelsGuard(base: Models): Models {
 						for await (const event of inner) {
 							if (event.type !== "error") setup = false;
 							if (event.type === "error" || event.type === "done") continue;
-							if (event.partial.content.length) partial = true;
+							// A provider may omit previously streamed fragments from its final error.
+							if (progress !== "output") {
+								if (
+									event.type.startsWith("toolcall_") ||
+									(event.type === "text_delta" && event.delta) ||
+									hasPrimaryOutput(event.partial)
+								)
+									progress = "output";
+								else if (event.partial.content.length) progress = "partial";
+							}
 							output.push(event);
 						}
 						const message = await inner.result();
-						if ((await gate.settle(message, statuses, partial, setup, retryAfter)) && step === 0) continue;
+						if ((await gate.settle(message, statuses, progress, setup, retryAfter)) && step === 0) continue;
 						if (message.stopReason === "error" || message.stopReason === "aborted")
 							output.push({ type: "error", reason: message.stopReason, error: message });
 						else
@@ -5197,8 +5210,9 @@ export class DurableAdapter {
 						return undefined;
 					}
 				},
-				settle: async (message, statuses, partial, setup, retryAfter) => {
+				settle: async (message, statuses, progress, setup, retryAfter) => {
 					if (denied) return false;
+					const partial = progress !== "empty";
 					const setupFailure =
 						!dispatched &&
 						setup &&
@@ -5235,16 +5249,12 @@ export class DurableAdapter {
 								: "transport";
 					}
 					const ended = attempt.status === "response";
-					const readOnly = message.content.every((p) => p.type === "thinking");
-					const eligible = matched && !message.deferred && readOnly;
-					const classification = classifyRetry(
-						statuses,
-						retryAfter,
-						eligible && !partial && emptyPrimaryError(attempt, message),
-						message.errorMessage ?? "",
-						eligible && message.content.length > 0 && message.stopReason === "error",
-						eligible && message.stopReason === "aborted",
-					);
+					const failed = message.stopReason === "error" || message.stopReason === "aborted";
+					let outcome: "ineligible" | "error" | "stopped" = "ineligible";
+					if (matched && failed && !message.deferred && progress !== "output" && !hasPrimaryOutput(message)) {
+						outcome = signal.aborted || message.stopReason === "aborted" ? "stopped" : "error";
+					}
+					const classification = classifyRetry(statuses, retryAfter, outcome, message.errorMessage ?? "");
 					let nextDue: number | null = null;
 					await this.#recordPrimary(workId, attempt, (w) => {
 						const chain = w.retry?.chains.at(-1);
@@ -7271,7 +7281,7 @@ export class DurableAdapter {
 			!terminal ||
 			terminal.entryId !== leaf ||
 			!["error", "aborted"].includes(terminal.message.stopReason) ||
-			terminal.message.content.some((p) => p.type !== "thinking")
+			hasPrimaryOutput(terminal.message)
 		)
 			return item;
 		if (!route || route.#disposed || route.#failedReason || route.#run) return item;
