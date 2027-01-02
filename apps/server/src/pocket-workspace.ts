@@ -723,8 +723,11 @@ export function createPocketWorkspace(options: PocketWorkspaceOptions): PocketWo
 					authorize();
 					const snapshot = await catalog.snapshot();
 					authorize();
+					// Lookup locates the retained ledger by stable resource. The original
+					// binding remains part of the fingerprint checked before returning it.
+					const matches = lookupOnly ? sameResource : sameRef;
 					const row = snapshot.members.find(
-						(row) => row.data.kind === "pocket-workspace" && sameRef(row.ref, ref),
+						(row) => row.data.kind === "pocket-workspace" && matches(row.ref, ref),
 					);
 					if (!row) return denied();
 					const currentState = metadata(row),

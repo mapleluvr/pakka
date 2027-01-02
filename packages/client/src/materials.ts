@@ -63,7 +63,11 @@ export function materialClient(
 ): MaterialClient {
 	const call = async (input: MaterialCommand, options: PocketRequestOptions): Promise<MaterialResult> => {
 		const result = await request({ op: "material", input }, options);
-		if (result.kind !== "material" || result.value.action !== input.action || options.signal?.aborted)
+		if (
+			result.kind !== "material" ||
+			result.value.action !== input.action ||
+			(options.signal?.aborted && input.action !== "publish" && input.action !== "revoke")
+		)
 			unknown(options);
 		const value = result.value;
 		if ("handle" in value && person() !== null && value.handle.actorId !== person()) unknown(options);

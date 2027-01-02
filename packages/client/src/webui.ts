@@ -19,7 +19,8 @@ import {
 	type WebUiResult,
 	type WebUiResults,
 } from "@pakka/protocol/webui";
-import { PocketRemoteError, type PocketClientOptions, type PocketRequestOptions } from "./pocket.ts";
+import type { PocketClientOptions, PocketRequestOptions } from "./pocket.ts";
+import { rpcAttempt } from "./rpc-attempt.ts";
 import { identity } from "@pakka/protocol";
 import { isRecord } from "@pakka/protocol/extensions";
 export type * from "@pakka/protocol/webui";
@@ -449,29 +450,18 @@ export async function notificationSubscriptionKey(
 	const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(value)));
 	return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
-async function readBody(response: Response): Promise<unknown> {
-	const reader = response.body?.getReader();
-	if (!reader) throw new Error("Missing service response");
-	const decoder = new TextDecoder("utf-8", { fatal: true });
-	let body = "",
-		bytes = 0;
-	try {
-		for (;;) {
-			const chunk = await reader.read();
-			if (chunk.done) break;
-			bytes += chunk.value.byteLength;
-			if (bytes > WEBUI_SERVICE_MAX_BYTES) {
-				await reader.cancel();
-				throw new Error("Service response capacity exceeded");
-			}
-			body += decoder.decode(chunk.value, { stream: true });
-		}
-		return JSON.parse(body + decoder.decode());
-	} finally {
-		reader.releaseLock();
-	}
-}
-/** Inert until explicitly called. Cookie/CSRF are supplied by the host; writes are never retried. */
+const writes: ReadonlySet<WebUiCommand["op"]> = new Set([
+	"notebook.write",
+	"collaboration.write",
+	"conversation-configuration.write",
+	"conversation-profile.write",
+	"agent-presets.write",
+	"people.write",
+	"session-budget.write",
+	"generation-retry.write",
+	"model-connections.write",
+	"model-defaults.write",
+]); /** Inert until explicitly called. Cookie/CSRF are supplied by the host; writes are never retried. */
 export function createWebUiServiceClient(
 	options: PocketClientOptions & {
 		readonly personId: () => string | null;
@@ -505,39 +495,38 @@ export function createWebUiServiceClient(
 		input: PocketRequestOptions = {},
 	): Promise<WebUiResults[C["op"]]> {
 		const requestId = input.requestId ?? globalThis.crypto.randomUUID();
-		if (input.signal?.aborted) throw new PocketRemoteError("FORBIDDEN", "denied", requestId);
+		const rpc = rpcAttempt("webui", requestId, input.signal);
 		const personId = options.personId();
 		const expectedServer = options.serverId();
-		if (!identity(personId) || !identity(expectedServer))
-			throw new PocketRemoteError("FORBIDDEN", "denied", requestId);
+		if (!identity(personId) || !identity(expectedServer)) return rpc.fail("prepare", "binding", "FORBIDDEN");
 		const encoded = decodeWebUiRequest({
 			api: WEBUI_SERVICE_API,
 			requestId,
 			binding: { personId, serverId: expectedServer },
 			command,
 		});
-		const controller = new AbortController(),
-			abort = () => controller.abort();
-		input.signal?.addEventListener("abort", abort, { once: true });
-		const timeout = setTimeout(abort, timeoutMs);
 		try {
 			const transport = deviceTransport(options);
-			const response = await (options.fetch ?? fetch)(endpoint.href, {
-				method: "POST",
-				credentials: transport.credentials,
-				redirect: "error",
-				cache: "no-store",
-				headers: {
-					"Content-Type": "application/json",
-					...transport.headers,
-					...(remoteTransportMode(options)
-						? { "X-Pakka-Person": personId, "X-Pakka-Server": expectedServer }
-						: {}),
+			const { raw: body, ok } = await rpc.send(
+				options.fetch ?? fetch,
+				endpoint.href,
+				{
+					method: "POST",
+					credentials: transport.credentials,
+					redirect: "error",
+					cache: "no-store",
+					headers: {
+						"Content-Type": "application/json",
+						...transport.headers,
+						...(remoteTransportMode(options)
+							? { "X-Pakka-Person": personId, "X-Pakka-Server": expectedServer }
+							: {}),
+					},
+					body: JSON.stringify(encoded),
 				},
-				body: JSON.stringify(encoded),
-				signal: controller.signal,
-			});
-			const body = await readBody(response);
+				timeoutMs,
+				WEBUI_SERVICE_MAX_BYTES,
+			);
 			if (
 				isRecord(body) &&
 				Number.isSafeInteger(body.api) &&
@@ -548,26 +537,16 @@ export function createWebUiServiceClient(
 				options.personId() === personId
 			)
 				// An unsupported peer cannot certify a write's outcome; never retry it as a fresh operation.
-				throw new PocketRemoteError("VERSION_MISMATCH", "unknown", requestId);
+				rpc.fail("decode", "version", "VERSION_MISMATCH", "unknown");
 			const decoded = decodeWebUiResponse(body, requestId);
-			if (
-				decoded.serverId !== expectedServer ||
-				options.serverId() !== expectedServer ||
-				options.personId() !== personId
-			)
-				throw new Error("Service identity changed");
+			if (decoded.serverId !== expectedServer) rpc.fail("correlate", "identity");
+			if (options.serverId() !== expectedServer || options.personId() !== personId)
+				rpc.fail("correlate", "binding");
+			rpc.match();
 			if ("error" in decoded)
-				throw new PocketRemoteError(decoded.error.code, decoded.error.outcome, requestId);
-			if (
-				encoded.command.op.startsWith("generation-retry.") ||
-				encoded.command.op === "primary-work.read" ||
-				encoded.command.op === "resource.assistant-text" ||
-				encoded.command.op === "resource.search" ||
-				encoded.command.op === "resource.window"
-			)
-				controller.signal.throwIfAborted();
-			if (!response.ok || !correlate(encoded.command, decoded.result, personId))
-				throw new Error("Uncorrelated service result");
+				return rpc.fail("service", "service", decoded.error.code, decoded.error.outcome);
+			if (!ok) rpc.fail("correlate", "http");
+			if (!correlate(encoded.command, decoded.result, personId)) rpc.fail("correlate", "result");
 			if (
 				command.op === "notification.lookup" &&
 				command.original.op === "notification.subscribe" &&
@@ -576,19 +555,16 @@ export function createWebUiServiceClient(
 			) {
 				const key = await notificationSubscriptionKey(command.original.input.subscription);
 				if (!decoded.result.status.devices.some((device) => device.subscriptionKey === key))
-					throw new Error("Wrong notification subscription result");
-				controller.signal.throwIfAborted();
+					rpc.fail("correlate", "result");
 				if (options.serverId() !== expectedServer || options.personId() !== personId)
-					throw new Error("Service identity changed");
+					rpc.fail("correlate", "binding");
 			}
-			// SAFETY: the closed result decoder and correlate checked the command's exact result kind and identities.
+			if (!writes.has(encoded.command.op)) rpc.current("adopt"); // SAFETY: the closed result decoder and correlate checked the command's exact result kind and identities.
 			return decoded.result as WebUiResults[C["op"]];
 		} catch (error) {
-			if (error instanceof PocketRemoteError) throw error;
-			throw new PocketRemoteError("UNKNOWN", "unknown", requestId);
+			return rpc.failed(error);
 		} finally {
-			clearTimeout(timeout);
-			input.signal?.removeEventListener("abort", abort);
+			rpc.finish();
 		}
 	}
 	return Object.freeze({ request });

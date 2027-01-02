@@ -122,7 +122,7 @@ async function product(beforeReload?: () => Promise<void>) {
 			const value = decodeWebUiResponse(await response.json(), requestId);
 			return { status: response.status, value };
 		}
-		async function work(command: PocketCommand): Promise<PocketResult> {
+		async function workReply(command: PocketCommand) {
 			const requestId = crypto.randomUUID();
 			const response = await fetch(origin + "/pakka-webui/rpc", {
 				method: "POST",
@@ -136,12 +136,15 @@ async function product(beforeReload?: () => Promise<void>) {
 				},
 				body: JSON.stringify({ version: POCKET_VERSION, requestId, command }),
 			});
-			const value = decodePocketResponse(await response.json(), requestId);
-			assert.equal(response.status, 200);
+			return { status: response.status, value: decodePocketResponse(await response.json(), requestId) };
+		}
+		async function work(command: PocketCommand): Promise<PocketResult> {
+			const { status, value } = await workReply(command);
+			assert.equal(status, 200);
 			assert.ok("result" in value);
 			return value.result;
 		}
-		return { actor, personId, service, work };
+		return { actor, personId, service, work, workReply };
 	}
 	assert.ok(app.initialOwner);
 	const owner = await login(app.initialOwner.token);
@@ -1071,6 +1074,76 @@ test("WebUI services: Person defaults apply only on first human creation and pre
 		const list = await p.owner.work({ op: "list" });
 		assert.ok(list.kind === "list");
 		assert.equal(new Set(list.conversations.map((ref) => ref.sessionId)).size, 2);
+		assert.equal(p.f.requests.length, 0);
+	} finally {
+		await p.close();
+	}
+});
+
+test("WebUI metadata: exact receipt after rebinding survives reopen; current authority and new effects stay separate", async () => {
+	const p = await product();
+	try {
+		const invitation = await p.app.people.invite(p.owner.actor, {
+			requestId: "metadata-admin",
+			role: "admin",
+			resources: "*",
+			ttlMs: 60000,
+		});
+		assert.ok(invitation.token);
+		const admin = await p.login((await p.app.people.redeem(invitation.token, "Metadata admin")).token);
+		const rows = await admin.work({ op: "list" });
+		assert.ok(rows.kind === "list");
+		const target = rows.conversations[0]!;
+		const original = {
+			op: "conversation.set" as const,
+			target,
+			input: { name: "First title", expectedVersion: 0, archived: false, requestId: "original-title" },
+		};
+		const saved = await admin.work(original);
+		assert.ok(saved.kind === "metadata");
+		const query = { op: "conversation.lookup" as const, original };
+		const inspect = async () => {
+			const found = await admin.work(query);
+			assert.ok(found.kind === "conversation.operation");
+			assert.deepEqual(found.result, saved.metadata);
+		};
+		await inspect();
+		const rotated = result(
+			await p.owner.service({
+				op: "conversation-configuration.write",
+				change: { requestId: "rotate", target, selection: { kind: "profile", profile: "default" } },
+			}),
+			"conversation-configuration-receipt",
+		).receipt.ref;
+		assert.notEqual(rotated.incarnation, target.incarnation);
+		assert.equal(rotated.profile, target.profile);
+		await inspect();
+		await p.reopen();
+		await inspect();
+		const hidden = await p.owner.work(query);
+		assert.ok(hidden.kind === "conversation.operation");
+		assert.equal(hidden.result, null);
+		for (const mismatch of [
+			{ ...original, target: rotated },
+			{ ...original, target: { ...target, profile: "different" } },
+			{ ...original, input: { ...original.input, name: "Changed" } },
+		]) {
+			const wrong = await admin.workReply({ ...query, original: mismatch });
+			assert.equal(wrong.status, 409);
+			assert.ok("error" in wrong.value && wrong.value.error.code === "CONFLICT");
+		}
+		const next = {
+			...original,
+			input: { ...original.input, name: "New title", expectedVersion: 1, requestId: "new-title" },
+		};
+		const refused = await admin.workReply(next);
+		assert.ok("error" in refused.value);
+		const current = await admin.work({ ...next, target: rotated });
+		assert.ok(current.kind === "metadata" && current.metadata.version === 2);
+		await inspect();
+		await p.owner.work({ op: "person.set", personId: admin.personId, role: "viewer", resources: "*" });
+		const denied = await admin.workReply(query);
+		assert.ok("error" in denied.value);
 		assert.equal(p.f.requests.length, 0);
 	} finally {
 		await p.close();
